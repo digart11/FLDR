@@ -4,6 +4,26 @@ All notable changes to FLDR are documented here.
 
 ## [Unreleased]
 
+## [1.1.0]
+
+### File operations and reliability
+
+- Improved Fast Recycle for eligible local operations, including Recycle Bin quota handling and nested folders.
+- Reduced unnecessary transfer-panel interruptions in supported Windows file operations.
+
+### Native Windows integration
+
+- Corrected native Windows icon sizing in Large and Extra Large grid views.
+- Improved loading of native Windows context menu entries.
+- Added native Places icons and improved recognition and names for supported cloud folders. Bundled provider artwork uses a neutral cloud-folder icon.
+
+### Workspace
+
+- Added List and Grid layouts for Places.
+- Added control over active-pane highlighting in split views.
+- Refined the defaults for new setups.
+- Fixed File Dock scrolling when the staged list exceeds the available panel height.
+
 ## [1.0.1]
 
 ### File operations

@@ -6,102 +6,74 @@
 
 **Your files. Your workspace.**
 
-FLDR is a portable, open-source file manager for Windows 11. Browse in tabs, choose a view that suits each folder, and preview files without opening another app. Use split panes when you need two locations side by side, compare their contents without changing either, and pick up your workspace where you left it.
+A Windows file manager that adapts to the work in front of you. Keep a project open across tabs and panes, give each folder the view it needs, and switch between saved workspaces with their own layouts, bookmarks and appearance.
 
-**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Changelog](CHANGELOG.md) · [License](LICENSE)
+**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Explore the showcase](SHOWCASE.md) · [Changelog](CHANGELOG.md)
 
-![FLDR split view: a detailed file list on the left and a grid of photo thumbnails on the right](images/fldr-split.png)
+**Portable · Open source · No account required**
 
-## Get started
+![FLDR showing project folders beside a grid of photo thumbnails](images/fldr-split.png)
 
-1. Download the **Windows x64 ZIP** under **Assets** on the [latest release page](https://github.com/digart11/FLDR/releases/latest).
-2. Extract the **entire ZIP** into a folder of your choice and run **`FLDR.exe`**. There’s no FLDR installer.
-3. If Windows reports a missing Visual C++ runtime, install the [Microsoft Visual C++ Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+## Your Workspace. Your Way.
 
-**Requires Windows 11 x64 and the Microsoft Visual C++ x64 runtime.** Settings and profiles are stored separately from the executable. FLDR can run alongside File Explorer; assigning it to `Win+E` is optional. The setting uses a shared Explorer command, so it can also redirect pinned Explorer taskbar shortcuts. Turn it off in FLDR to restore the previous handler.
+Keep research, assets and deliverables together in one window. Split it when two locations need to stay in view, or pull a tab into its own window. Save a workspace for each project and return to the layout you left.
 
-## Work the way you organize
+Choose **Miller Columns** to follow a folder path without losing sight of its parents, **Tree** to expand a hierarchy in place, or **Grid, List and Details** to suit what’s in the folder. FLDR can remember a folder’s view and sort order.
 
-| When you want to… | Use FLDR to… |
-| --- | --- |
-| Keep the source and destination in sight | Split the window, open more folders in tabs, or pull a tab into a separate window. Restore your windows, tabs and layouts when you return. Park files in the File Dock while you navigate to their destination. |
-| Find a file without retracing your steps | Use indexed fuzzy search in Finder, jump to a folder, follow breadcrumbs, or use the command palette and drag-and-drop navigation. |
-| See the details that matter in each folder | Switch between Grid, List, Details, Miller columns and Tree. Save folder-specific views and sorting, and tune themes, icon packs, alternating rows, spacing and layouts. |
-| Work with Windows files and shared folders | Use Windows copy, move, delete and context menus, plus Fast Recycle for eligible files. Browse SMB servers and shares; FLDR recognizes Dropbox and Seafile folders for their icons. |
-| Look inside an archive | Browse supported ZIP, RAR, 7z and TAR files without leaving the workspace. |
+## Extensive Visual Customization
 
-## Compare folders without changing them
+Build a bright, compact workspace for dense lists, a quiet solid-dark layout for everyday browsing, or a colored glass theme for visual projects. Adjust themes, transparency, icons, spacing, row stripes, separators and pane emphasis. Save different looks with different workspace profiles.
 
-See what matches, what differs, and what’s present on only one side. Compare metadata, or enable SHA-256 to check file contents. Comparison is non-recursive and doesn’t sync or modify either folder.
+| Glass and large icons | Dark Details with alternating rows |
+| :---: | :---: |
+| ![FLDR Large Icons on a colored glass surface](images/fldr-large-icons.png) | ![FLDR Details view with alternating rows](images/fldr-details.png) |
 
-![FLDR folder comparison showing matching, different and one-sided items](images/fldr-compare.png)
+[See the appearance controls](SHOWCASE.md#appearance-and-workspaces)
 
-## Preview before you open
+## Quick Preview
 
-Press **Space** on a selected file to preview supported images, media, documents, code and archives. For photo and design work, FLDR also handles PSD thumbnails and previews and selected camera RAW formats, including CR2 and CR3 where supported.
+Open an expanded preview of supported photos, design files and documents without launching their editors. Inspect a PSD or supported camera RAW, check a document, or choose the right shot before opening it.
 
-![FLDR displaying a full-size photo preview over the file browser](images/fldr-preview.png)
+## File Information Inspector
 
-<details>
-<summary>More screenshots: main view, Details, Large Icons and appearance</summary>
+Keep the right-hand Inspector open while you browse. See exact file size, location and dates alongside the file list. Supported photos can show camera metadata, and folders can show calculated sizes and item counts.
 
-### Main view
-![FLDR’s main file-browser window](images/fldr-main.png)
+![Docked File Information Inspector beside the file list](images/fldr-preview.png)
 
-### Details view
-![Details view with alternating row colors](images/fldr-details.png)
+*The docked Inspector follows your selection without covering the file list.*
 
-### Large Icons
-![Large Icons view with folder sizes beneath the icons](images/fldr-large-icons.png)
+## Advanced File Management
 
-### Appearance
-![FLDR appearance settings for themes and file-list styling](images/fldr-settings.png)
+### File Dock
 
-</details>
+Collect files from several locations in a temporary sidebar shelf. Navigate to the destination first, then copy or move the set when you’re ready. Parking files leaves the originals where they are.
 
-## Local-first and built for everyday folders
+### Folder Compare
 
-There’s no telemetry, commercial entitlement check, automatic updater or automatic cloud mounting. FLDR doesn’t require cloud sync or replacement of File Explorer. Native Windows file operations are available without another tool.
+See what differs and what exists on only one side without changing either folder. Use SHA-256 when you need to distinguish a metadata match from identical file contents.
 
-FLDR uses Windows Imaging Component (WIC) for optimized JPEG thumbnails and defers loading inactive restored tabs. It also reduces startup indexing, background work and unnecessary settings writes, with improvements to directory listings, folder-size calculations and recycling eligible files.
+![FLDR showing matching, different and one-sided entries in Folder Compare](images/fldr-compare.png)
 
-<details>
-<summary>Development benchmark context</summary>
+### Finder and Folder Statistics
 
-| Development workload | Before | After |
-| --- | ---: | ---: |
-| 24 MP JPEG thumbnail | 240 ms | 42 ms |
-| EXIF portrait JPEG thumbnail | 342 ms | 43 ms |
-| Screenshot thumbnail | 56 ms | 9 ms |
-| Directory listing, 20,000 entries | 107 ms | 100 ms |
+Find a file from a fragment of its name. Check how much space a folder uses and how many files and subfolders it contains before you move or archive it. [See Folder Statistics in the showcase](SHOWCASE.md#collect-compare-and-organize).
 
-The project also tested a 20,000-file Fast Recycle run and verified the restored files by hash. These are specific development tests, not guarantees for other hardware, storage, folder contents or file types.
+[Explore Branch View, Batch Rename, Tags, archive browsing and more](SHOWCASE.md)
 
-</details>
+## Performance
 
-## Keyboard shortcuts
+**Fast Recycle** uses an optimized path for eligible local operations. FLDR also defers loading inactive restored tabs and uses Windows imaging for optimized JPEG thumbnails, so opening a saved workspace doesn’t require loading every folder at once.
 
-Change shortcuts in Settings.
+## Native Windows Integration
 
-| Shortcut | Action |
-| --- | --- |
-| `Space` | Preview the selected file |
-| `Ctrl+Shift+P` | Open the command palette |
-| `Ctrl+K` | Jump to a folder |
-| `Ctrl+T` / `Ctrl+W` | Open / close a tab |
-| `Ctrl+Shift+T` | Reopen a closed tab |
-| `Ctrl+Tab` | Switch tabs |
-| `Ctrl+1` through `Ctrl+9` | Switch to a numbered tab |
-| `Ctrl+Shift+S` | Split horizontally |
-| `Ctrl+Alt+S` | Split vertically |
+Use Windows Shell context menus and native file handling, with no separate copy manager required. Browse SMB shares and local cloud folders, and see supported Windows shortcut and cloud status badges. FLDR runs alongside File Explorer; Win+E integration is optional.
 
-## Source, license and credits
+## Download and run
 
-FLDR is an independent project based on [Atlas](https://github.com/neondeex/atlas-filemanager), written in Rust and distributed under the **GNU Affero General Public License v3.0 or later**. It is not an official Atlas release.
+Download the **Windows x64 ZIP** under **Assets**, extract the entire archive, and run **FLDR.exe**. No installer, mandatory account or automatic telemetry reporting. Settings stay separate from the executable.
 
-- The original project is credited to the Atlas contributors.
-- Earlier modifications are credited to **LW** as documented in [NOTICE](NOTICE).
-- FLDR modifications and branding are credited to **digART**.
-- Third-party fonts, icons, libraries and bundled utilities retain their respective licenses. See [NOTICE](NOTICE), [LICENSE](LICENSE) and [third-party legal notices](legal).
+**Requires Windows 11 x64 and the Microsoft Visual C++ x64 runtime.**
 
-[Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Report an issue](https://github.com/digart11/FLDR/issues)
+## Source and credits
+
+FLDR is an independent project based on [Atlas](https://github.com/neondeex/atlas-filemanager), licensed under **GNU AGPL v3.0 or later**. Original Atlas contributors, LW’s earlier modifications, digART’s FLDR modifications and branding, and third-party licenses are credited in [NOTICE](NOTICE), [LICENSE](LICENSE) and the [legal notices](legal).
