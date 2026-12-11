@@ -662,6 +662,22 @@ impl App {
         let Some(menu) = self.ctx_menu.as_mut() else {
             return false;
         };
+        if (menu.loading || menu.stale)
+            && menu.opened_at.elapsed() >= std::time::Duration::from_secs(5)
+        {
+            #[cfg(windows)]
+            if let Some(handle) = &self.shell_menu {
+                handle.send(crate::shell_menu::ShellMenuRequest::Dismiss {
+                    id: menu.menu_id,
+                });
+            }
+            menu.native.clear();
+            menu.loading = false;
+            menu.stale = false;
+            menu.cache_key = None;
+            return true;
+        }
+
         let visible = self.command_shortcut_capture.is_none()
             && (menu.input.blink_epoch.elapsed().as_millis() / 530) % 2 == 0;
         let changed = visible != menu.blink_visible;
@@ -707,7 +723,8 @@ impl App {
                         }
                         continue;
                     }
-                    let stale = self.ctx_menu.as_ref().map(|m| m.menu_id) != Some(id);
+                    let stale = !self.ctx_menu.as_ref().is_some_and(|m|
+                        m.menu_id == id && (m.loading || m.stale));
                     if stale {
                         handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
                         continue;
@@ -1013,6 +1030,31 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(menu) = self.ctx_menu.as_ref()
+            .filter(|m| m.loading || m.stale)
+        {
+            let focus = menu.focus.clone();
+            let view = cx.entity();
+            let left_view = view.clone();
+
+            return gpui::deferred(
+                div()
+                    .id("ctx-menu-scrim")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .track_focus(&focus)
+                    .on_mouse_down(MouseButton::Left, move |_e, _w, cx| {
+                        left_view.update(cx, |this, cx| this.close_ctx_menu(cx));
+                    })
+                    .on_mouse_down(MouseButton::Right, move |_e, _w, cx| {
+                        view.update(cx, |this, cx| this.close_ctx_menu(cx));
+                    }),
+            )
+            .priority(2)
+            .into_any_element();
+        }
+
         let (fg, muted, border, accent, accent_fg, bg, radius) = {
             let t = cx.theme();
             (
@@ -1042,16 +1084,7 @@ impl App {
             }
         }
         let state = self.ctx_menu.as_ref();
-        let reveal_ms = if self.state.settings.disable_animations {
-            f32::MAX
-        } else {
-            state.map_or(f32::MAX, |s| s.opened_at.elapsed().as_secs_f32() * 1000.0)
-        };
-        let reveal_duration = crate::ui::motion::MENU_REVEAL_MS
-            + crate::ui::motion::MENU_STAGGER_MS * crate::ui::motion::MENU_STAGGER_CAP as u64;
-        if reveal_ms < reveal_duration as f32 {
-            window.request_animation_frame();
-        }
+        let reveal_ms = f32::MAX;
         let (anchor, selected) = state
             .map(|s| (s.anchor, s.selected))
             .unwrap_or((Point::default(), 0));
@@ -1372,6 +1405,13 @@ impl App {
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         let shift = ev.keystroke.modifiers.shift;
         let key = ev.keystroke.key.as_str();
+
+        if self.ctx_menu.as_ref().is_some_and(|m| m.loading || m.stale) {
+            if key == "escape" {
+                self.close_ctx_menu(cx);
+            }
+            return true;
+        }
 
         #[cfg(windows)]
         if self.ctx_menu.as_ref().is_some_and(|m| m.right_drop.is_some())

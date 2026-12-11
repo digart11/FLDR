@@ -13,20 +13,68 @@ use std::collections::HashSet;
 use std::path::{Component, Path, Prefix};
 
 pub(crate) struct NetworkEditor {
-    existing: Option<NetworkLocation>,
+    target: SidebarEdit,
     label: Entity<InputState>,
-    path: Entity<InputState>,
+    path: Option<Entity<InputState>>,
     error: Option<&'static str>,
+}
+
+enum SidebarEdit {
+    AddNetwork,
+    RenameNetwork(NetworkLocation),
+    CloudDisplay { profile: String, key: String },
 }
 
 impl NetworkEditor {
     pub(crate) fn focus(&self, window: &Window, cx: &gpui::App) -> FocusHandle {
         let label = self.label.read(cx).focus_handle(cx);
-        if self.existing.is_some() || label.is_focused(window) {
-            label
-        } else {
-            self.path.read(cx).focus_handle(cx)
-        }
+        self.path.as_ref().filter(|_| !label.is_focused(window))
+            .map_or(label, |path| path.read(cx).focus_handle(cx))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CloudLabel {
+    key: String,
+    pub(crate) name: String,
+    pub(crate) tooltip: String,
+    custom: bool,
+}
+
+impl CloudLabel {
+    pub(crate) fn new(app: &App, key: String, original: &str, provider: &str) -> Self {
+        let prefs = app.state.profiles.active().scoped::<SidebarFeature>();
+        let alias = prefs.cloud_display_names.get(&key);
+        let name = alias.cloned().unwrap_or_else(|| original.to_owned());
+        let original_tooltip = format!("{provider} · {original}");
+        let tooltip = alias.map_or_else(|| original_tooltip.clone(), |alias| format!("{alias}\n{original_tooltip}"));
+        Self { key, name, tooltip, custom: alias.is_some() }
+    }
+
+    pub(crate) fn menu(&self, menu: PopupMenu, app: &Entity<App>) -> PopupMenu {
+        let key = self.key.clone();
+        let name = self.name.clone();
+        let view = app.clone();
+        let menu = menu.item(PopupMenuItem::new(rust_i18n::t!("cloud_display_rename"))
+            .on_click(move |_, window, cx| view.update(cx, |app, cx| {
+                app.network_editor = Some(NetworkEditor {
+                    target: SidebarEdit::CloudDisplay {
+                        profile: app.state.profiles.active().id.clone(),
+                        key: key.clone(),
+                    },
+                    label: crate::ui::text_input::single_line(window, cx, "", name.clone()),
+                    path: None,
+                    error: None,
+                });
+                cx.notify();
+            })));
+        let key = self.key.clone();
+        let view = app.clone();
+        menu.item(PopupMenuItem::new(rust_i18n::t!("cloud_display_reset")).disabled(!self.custom)
+            .on_click(move |_, _, cx| view.update(cx, |app, cx| {
+                app.set_cloud_display_name(&key, None);
+                cx.notify();
+            })))
     }
 }
 
@@ -234,7 +282,7 @@ pub(crate) fn customization_menu(
         .read(cx)
         .discovered_places
         .iter()
-        .filter(|p| matches!(p.icon.as_str(), "dropbox" | "seafile"))
+        .filter(|p| p.cloud_provider().is_some())
     {
         let Some(key) = entry.key() else { continue };
         let hidden = prefs.hidden_provider_folders.contains(&key);
@@ -270,6 +318,16 @@ pub(crate) fn customization_menu(
 }
 
 impl App {
+    pub(crate) fn set_cloud_display_name(&mut self, key: &str, name: Option<String>) {
+        let mut prefs = self.state.profiles.active().scoped::<SidebarFeature>();
+        if let Some(name) = name {
+            prefs.cloud_display_names.insert(key.to_owned(), name);
+        } else {
+            prefs.cloud_display_names.remove(key);
+        }
+        self.save_sidebar_preferences(&prefs);
+    }
+
     fn save_sidebar_preferences(&mut self, prefs: &SidebarPreferences) {
         self.state
             .profiles
@@ -317,13 +375,13 @@ impl App {
             .map_or("", |location| location.name.as_str());
         self.network_editor = Some(NetworkEditor {
             label: crate::ui::text_input::single_line(window, cx, "Name", label),
-            path: crate::ui::text_input::single_line(
+            path: existing.is_none().then(|| crate::ui::text_input::single_line(
                 window,
                 cx,
                 r"\\server\share",
                 path.map_or_else(String::new, |p| p.display().to_string()),
-            ),
-            existing,
+            )),
+            target: existing.map_or(SidebarEdit::AddNetwork, SidebarEdit::RenameNetwork),
             error: None,
         });
         cx.notify();
@@ -334,15 +392,29 @@ impl App {
             return;
         };
         let name = editor.label.read(cx).value().trim().to_owned();
-        let path = if let Some(existing) = &editor.existing {
-            existing.path.clone()
-        } else {
-            let text = editor.path.read(cx).value();
-            match super::navigation_policy::edited_path(&text, Path::new("")) {
-                Ok(path) if is_network_target(&path) => path,
-                _ => {
-                    editor.error = Some("Enter a UNC server, share or mapped network path");
+        let path = match &editor.target {
+            SidebarEdit::CloudDisplay { profile, key } => {
+                if name.is_empty() {
+                    editor.error = Some("cloud_display_required");
                     return;
+                }
+                let key = key.clone();
+                if self.state.profiles.active().id == *profile {
+                    self.set_cloud_display_name(&key, Some(name));
+                }
+                self.network_editor = None;
+                return;
+            }
+            SidebarEdit::RenameNetwork(existing) => existing.path.clone(),
+            SidebarEdit::AddNetwork => {
+                let Some(input) = &editor.path else { return };
+                let text = input.read(cx).value();
+                match super::navigation_policy::edited_path(&text, Path::new("")) {
+                    Ok(path) if is_network_target(&path) => path,
+                    _ => {
+                        editor.error = Some("Enter a UNC server, share or mapped network path");
+                        return;
+                    }
                 }
             }
         };
@@ -376,10 +448,10 @@ impl App {
         let Some(editor) = self.network_editor.as_ref() else {
             return div().into_any_element();
         };
-        let title = if editor.existing.is_some() {
-            "Rename network location"
-        } else {
-            "Add network location"
+        let title = match &editor.target {
+            SidebarEdit::RenameNetwork(_) => "Rename network location".into(),
+            SidebarEdit::AddNetwork => "Add network location".into(),
+            SidebarEdit::CloudDisplay { .. } => rust_i18n::t!("cloud_display_rename"),
         };
         let theme = cx.theme();
         let (popover, fg, border, accent, accent_fg, danger) = (
@@ -412,12 +484,12 @@ impl App {
                 cx.notify();
             }))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-            .when(editor.existing.is_none(), |panel| {
-                panel.child(crate::ui::text_input::bordered(&editor.path))
+            .when_some(editor.path.as_ref(), |panel, path| {
+                panel.child(crate::ui::text_input::bordered(path))
             })
             .child(crate::ui::text_input::bordered(&editor.label))
             .when_some(editor.error, |panel, error| {
-                panel.child(div().text_color(danger).child(error))
+                panel.child(div().text_color(danger).child(rust_i18n::t!(error).into_owned()))
             })
             .child(
                 h_flex()

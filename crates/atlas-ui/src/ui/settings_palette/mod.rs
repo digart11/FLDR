@@ -99,6 +99,7 @@ pub(crate) enum Unit {
     Percent,
     Mb,
     Order,
+    Number,
 }
 
 pub(crate) struct Slider {
@@ -132,6 +133,7 @@ impl Slider {
             Unit::Px => format!("{value:.0} px"),
             Unit::Percent => format!("{:.0}%", value * 100.0),
             Unit::Mb => format!("{value:.0} MB"),
+            Unit::Number => format!("{value:.0}"),
             Unit::Order => if value < 0.5 { rust_i18n::t!("toolbar_hidden").into_owned() }
                 else { rust_i18n::t!("toolbar_position", position = format!("{value:.0}")).into_owned() },
         }
@@ -1032,6 +1034,33 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
                 default: Some(|s| s.dim_inactive_panes),
             },
         },
+        SettingDef {
+            id: "active-pane-highlight",
+            category: Category::Appearance,
+            icon: AtlasIcon::SplitHorizontal,
+            title: "settings_active_pane_highlight",
+            desc: Some("settings_active_pane_highlight_desc"),
+            keywords: "active split pane highlight tint background focus",
+            control: Control::Toggle {
+                get: |app| app.state.settings.active_pane_highlight,
+                set: |app, on| app.state.settings.active_pane_highlight = on,
+                default: Some(|s| s.active_pane_highlight),
+            },
+        },
+        SettingDef {
+            id: "active-pane-highlight-strength",
+            category: Category::Appearance,
+            icon: AtlasIcon::SplitHorizontal,
+            title: "settings_active_pane_highlight_strength",
+            desc: None,
+            keywords: "active pane highlight strength intensity opacity",
+            control: Control::Slider(Slider {
+                min: 1.0, max: 10.0, step: 1.0, unit: Unit::Number,
+                get: |app| app.state.settings.active_pane_highlight_strength,
+                set: |app, value| app.state.settings.active_pane_highlight_strength = value,
+                default: Some(|s| s.active_pane_highlight_strength), live: true,
+            }),
+        },
         // ── Files & navigation ──────────────────────────────────────────────
         SettingDef {
             id: "default-view",
@@ -1346,6 +1375,27 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             },
         },
         // ── Layout ──────────────────────────────────────────────────────────
+        SettingDef {
+            id: "places-layout",
+            category: Category::Layout,
+            icon: AtlasIcon::Grid,
+            title: "places_layout",
+            desc: None,
+            keywords: "places sidebar layout list icons grid",
+            control: Control::Segmented {
+                labels: || vec![t("places_layout_list"), t("places_layout_icons")],
+                icons: &[AtlasIcon::List, AtlasIcon::Grid],
+                get: |app| usize::from(app.state.settings.places_layout == atlas_model::settings::PlacesLayout::Icons),
+                set: |app, value| {
+                    app.state.settings.places_layout = if value == 0 {
+                        atlas_model::settings::PlacesLayout::List
+                    } else {
+                        atlas_model::settings::PlacesLayout::Icons
+                    };
+                },
+                default: Some(|s| usize::from(s.places_layout == atlas_model::settings::PlacesLayout::Icons)),
+            },
+        },
         SettingDef {
             id: "show-sidebar",
             category: Category::Layout,

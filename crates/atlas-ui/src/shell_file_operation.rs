@@ -6,6 +6,7 @@ use atlas_model::ops::{OpError, OpErrorKind, Resolution, TransferKind};
 use crate::delete_diagnostics::{self as diag, Key};
 #[path = "fast_recycle.rs"]
 mod fast_recycle;
+pub(crate) use fast_recycle::prewarm_quota;
 #[path = "native_transfer.rs"]
 mod native_transfer;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -954,6 +955,7 @@ pub(crate) async fn delete_files(
     use atlas_model::app_state::BgResult;
     let total = paths.len() as u64;
     let worker_tx = tx.clone();
+    let runtime = tokio::runtime::Handle::current();
     let result = tokio::task::spawn_blocking(move || {
         // Explicit STA, independent of Tokio's worker apartment state.
         std::thread::Builder::new().name("fileop-native-delete".into())
@@ -970,6 +972,11 @@ pub(crate) async fn delete_files(
                     return (completed, vec![OpError { path: PathBuf::new(), kind: OpErrorKind::Cancelled }], undo);
                 }
                 if confirmed && diag::matches(id) { diag::confirm(); }
+                let progress_tx = worker_tx.clone();
+                runtime.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let _ = progress_tx.send(BgResult::ShowDeleteProgress(id));
+                });
                 if recycle && !fast_recycle::enabled() { diag::hit(Key::fast_disabled); }
                 if (recycle || fast_permanent) && !independent { diag::hit(Key::overlapping); }
                 let recycle_apartment = (recycle && independent && fast_recycle::enabled()

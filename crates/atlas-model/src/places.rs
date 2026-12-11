@@ -17,6 +17,16 @@ pub struct Place {
 }
 
 impl Place {
+    pub fn cloud_provider(&self) -> Option<&'static str> {
+        match self.icon.as_str() {
+            "seafile" => Some("Seafile"),
+            "dropbox" => Some("Dropbox"),
+            "onedrive" => Some("OneDrive"),
+            "google-drive" => Some("Google Drive"),
+            _ => None,
+        }
+    }
+
     pub fn key(&self) -> Option<String> {
         match &self.target {
             PlaceTarget::Folder(path) => normalized_path(&path.to_string_lossy()),
@@ -57,6 +67,7 @@ pub struct SidebarPreferences {
     pub visible_legacy_sections: Vec<crate::profiles::SectionKind>,
     pub hide_file_dock: bool,
     pub hidden_provider_folders: std::collections::BTreeSet<String>,
+    pub cloud_display_names: std::collections::BTreeMap<String, String>,
     pub network_locations: Vec<NetworkLocation>,
     pub hidden_network_shortcuts: std::collections::BTreeSet<String>,
 }

@@ -39,10 +39,8 @@ pub fn discover() -> Vec<Place> {
         });
     if let Some(dir) = data_dir.filter(|path| local_drive(path)) {
         let db = dir.join("repo.db");
-        places.extend(seafile_worktrees(&db).into_iter().map(|path| {
-            let label = format!("Seafile — {}", crate::util::display::display_name(&path));
-            place(label, path, "seafile")
-        }));
+        places.extend(seafile_worktrees(&db).into_iter()
+            .map(|(path, label)| place(label, path, "seafile")));
     }
     places.extend(registered_roots());
     places.retain(|entry| match &entry.target {
@@ -105,14 +103,14 @@ fn dropbox_places(data: &[u8]) -> Vec<Place> {
         .collect()
 }
 
-fn seafile_worktrees(db: &Path) -> Vec<PathBuf> {
-    // Open only the local repository database and select the worktree property.
+fn seafile_worktrees(db: &Path) -> Vec<(PathBuf, String)> {
+    // The head commit carries the library name even for renamed worktrees.
     let Ok(conn) = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return Vec::new();
     };
     let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
     let Ok(mut query) = conn.prepare(
-        "SELECT DISTINCT p.value FROM RepoProperty p
+        "SELECT DISTINCT p.value, p.repo_id FROM RepoProperty p
          JOIN Repo r ON r.repo_id = p.repo_id
          WHERE p.key = 'worktree'
            AND NOT EXISTS (SELECT 1 FROM DeletedRepo d WHERE d.repo_id = p.repo_id)
@@ -120,12 +118,39 @@ fn seafile_worktrees(db: &Path) -> Vec<PathBuf> {
     ) else {
         return Vec::new();
     };
-    let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from)) else {
+    let Ok(rows) = query.query_map([], |row| Ok((PathBuf::from(row.get::<_, String>(0)?), row.get::<_, String>(1)?))) else {
         return Vec::new();
     };
+    let Some(data) = db.parent() else { return Vec::new() };
+    let branches = Connection::open_with_flags(data.join("branch.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
     rows.filter_map(Result::ok)
-        .filter(|p| p.is_absolute())
+        .filter(|(path, _)| path.is_absolute())
+        .map(|(path, repo)| {
+            let label = branches.as_ref().and_then(|branches| seafile_library_name(&conn, branches, data, &repo))
+                .unwrap_or_else(|| crate::util::display::display_name(&path));
+            (path, label)
+        })
         .collect()
+}
+
+fn seafile_library_name(repo_db: &Connection, branches: &Connection, data: &Path, repo: &str) -> Option<String> {
+    if repo.len() != 36 || !repo.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        return None;
+    }
+    let branch: String = repo_db.query_row(
+        "SELECT branch_name FROM RepoBranch WHERE repo_id = ?1", [repo], |row| row.get(0)
+    ).ok()?;
+    let commit: String = branches.query_row(
+        "SELECT commit_id FROM Branch WHERE repo_id = ?1 AND name = ?2", [repo, &branch], |row| row.get(0)
+    ).ok()?;
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (prefix, tail) = commit.split_at(2);
+    let bytes = read_small(&data.join("storage").join("commits").join(repo).join(prefix).join(tail))?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let name = json.get("repo_name")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn registered_roots() -> Vec<Place> {
@@ -155,6 +180,7 @@ fn registered_roots() -> Vec<Place> {
                 _ => return None,
             };
             let path = PathBuf::from(root.Path().ok()?.Path().ok()?.to_os_string());
+            let label = if icon == "seafile" { crate::util::display::display_name(&path) } else { label.to_owned() };
             Some(place(label, path, icon))
         })
         .collect()
@@ -254,8 +280,32 @@ mod tests {
         let before = fs::read(&db).unwrap();
         assert_eq!(
             seafile_worktrees(&db),
-            [PathBuf::from(r"D:\Existing Library")]
+            [(PathBuf::from(r"D:\Existing Library"), "Existing Library".into())]
         );
         assert_eq!(fs::read(&db).unwrap(), before);
+    }
+
+    #[test]
+    fn seafile_display_name_comes_from_the_library_head() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = "11111111-1111-1111-1111-111111111111";
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let db = fixture.path().join("repo.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE Repo (repo_id TEXT PRIMARY KEY);
+            CREATE TABLE RepoProperty (repo_id TEXT, key TEXT, value TEXT);
+            CREATE TABLE DeletedRepo (repo_id TEXT PRIMARY KEY);
+            CREATE TABLE RepoBranch (repo_id TEXT PRIMARY KEY, branch_name TEXT);").unwrap();
+        conn.execute("INSERT INTO Repo VALUES (?1)", [repo]).unwrap();
+        conn.execute("INSERT INTO RepoProperty VALUES (?1, 'worktree', 'D:\\Local Folder')", [repo]).unwrap();
+        conn.execute("INSERT INTO RepoBranch VALUES (?1, 'local')", [repo]).unwrap();
+        let branches = Connection::open(fixture.path().join("branch.db")).unwrap();
+        branches.execute_batch("CREATE TABLE Branch (name TEXT, repo_id TEXT, commit_id TEXT);").unwrap();
+        branches.execute("INSERT INTO Branch VALUES ('local', ?1, ?2)", [repo, commit]).unwrap();
+        let objects = fixture.path().join("storage").join("commits").join(repo).join(&commit[..2]);
+        fs::create_dir_all(&objects).unwrap();
+        fs::write(objects.join(&commit[2..]), r#"{"repo_name":"Cloud"}"#).unwrap();
+
+        assert_eq!(seafile_worktrees(&db), [(PathBuf::from(r"D:\Local Folder"), "Cloud".into())]);
     }
 }

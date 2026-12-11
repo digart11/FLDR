@@ -4,8 +4,8 @@
 1 ICON "FLDR-icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,0,1,0
-PRODUCTVERSION 1,0,1,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "digART\0"
             VALUE "FileDescription", "FLDR file manager\0"
-            VALUE "FileVersion", "1.0.1\0"
+            VALUE "FileVersion", "1.1.0\0"
             VALUE "InternalName", "FLDR\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 LW. Portions copyright their respective owners.\0"
             VALUE "OriginalFilename", "FLDR.exe\0"
             VALUE "ProductName", "FLDR\0"
-            VALUE "ProductVersion", "1.0.1\0"
+            VALUE "ProductVersion", "1.1.0\0"
         END
     END
     BLOCK "VarFileInfo"

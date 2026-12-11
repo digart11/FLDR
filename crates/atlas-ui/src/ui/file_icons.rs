@@ -18,14 +18,28 @@ pub(crate) struct FileIconRef {
 pub(crate) enum IconTexture {
     Single(Arc<RenderImage>),
     Multi(Arc<crate::icon_theme::MultiResIcon>),
+    NativeGrid(Arc<crate::icon_theme::MultiResIcon>),
 }
 
 impl IconTexture {
+    fn select_native_grid(multi: &crate::icon_theme::MultiResIcon, logical_px: f32) -> Arc<RenderImage> {
+        if logical_px <= 32.0 { multi.small.clone() }
+        else if logical_px <= 64.0 { multi.medium.clone() }
+        else { multi.full.clone() }
+    }
+
+    pub(crate) fn native_grid_for_size(&self, logical_px: f32) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::NativeGrid(multi) => Some(Self::select_native_grid(multi, logical_px)),
+            _ => None,
+        }
+    }
     #[inline]
     pub(crate) fn for_size(&self, px: f32) -> Arc<RenderImage> {
         match self {
             Self::Single(tex) => tex.clone(),
             Self::Multi(multi) => multi.for_size(px),
+            Self::NativeGrid(multi) => Self::select_native_grid(multi, px),
         }
     }
 
@@ -34,7 +48,7 @@ impl IconTexture {
     pub(crate) fn single(&self) -> Arc<RenderImage> {
         match self {
             Self::Single(tex) => tex.clone(),
-            Self::Multi(multi) => multi.full.clone(),
+            Self::Multi(multi) | Self::NativeGrid(multi) => multi.full.clone(),
         }
     }
 }
@@ -172,6 +186,9 @@ impl App {
         }
         #[cfg(target_os = "windows")]
         if !matches!(kind, FileKind::Dir) && self.native_file_icons() {
+            if let Some(tex) = self.shell_grid_icon(path) {
+                return FileIcon::IconTexture(IconTexture::NativeGrid(tex));
+            }
             if let Some(tex) = self.shell_type_icon(path) {
                 return FileIcon::IconTexture(IconTexture::Multi(tex));
             }

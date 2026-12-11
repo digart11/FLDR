@@ -220,7 +220,7 @@ Source: https://github.com/dtolnay/async-trait
 Notice: LICENSE-APACHE — 85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179
 Notice: LICENSE-MIT — 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
 
-atlas 1.0.0 [cargo; windows-release]
+atlas 1.1.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -234,7 +234,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — 0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e
 
-atlas-core 1.0.0 [cargo; windows-release]
+atlas-core 1.1.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -248,7 +248,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — 0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e
 
-atlas-model 1.0.0 [cargo; windows-release]
+atlas-model 1.1.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -269,7 +269,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — 0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e
 
-atlas-ui 1.0.0 [cargo; windows-release]
+atlas-ui 1.1.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.

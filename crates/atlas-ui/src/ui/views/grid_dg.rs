@@ -926,6 +926,13 @@ impl Element for GridDgElement {
                                 FileIcon::IconTexture(tex) => {
                                     let sz = ((cell.visual_w * GRID_TEXTURE_ICON_MAX).min(icon_slot.h))
                                         .round();
+                                    let native = tex.native_grid_for_size(sz);
+                                    let sz = if let Some(image) = native.as_ref() {
+                                        let natural = image.size(0);
+                                        let edge = natural.width.0.max(natural.height.0) as f32;
+                                        (edge / window.scale_factor().max(0.01))
+                                            .min(cell.visual_w * 0.9).min(icon_slot.h)
+                                    } else { sz };
                                     let half = (sz * 0.5).round();
                                     let cx_pos = f32::from(icon_center.x).round();
                                     let cy_pos = f32::from(icon_center.y).round();
@@ -933,7 +940,7 @@ impl Element for GridDgElement {
                                         origin: point(px(cx_pos - half), px(cy_pos - half)),
                                         size: size(px(sz), px(sz)),
                                     };
-                                    let resolved = tex.for_size(sz);
+                                    let resolved = native.unwrap_or_else(|| tex.for_size(sz));
                                     let _ = window.paint_image(
                                         icon_bounds,
                                         icon_bounds,
@@ -977,6 +984,13 @@ impl Element for GridDgElement {
                                 o.shortcut && cell.interactive
                             }) {
                                 let icon_side = folder_icon_side(cell.visual_w, icon_slot.h, &cell.icon);
+                                let icon_side = if let FileIcon::IconTexture(tex) = &cell.icon {
+                                    if let Some(image) = tex.native_grid_for_size(icon_side.round()) {
+                                        let natural = image.size(0);
+                                        (natural.width.0.max(natural.height.0) as f32 / window.scale_factor().max(0.01))
+                                            .min(cell.visual_w * 0.9).min(icon_slot.h)
+                                    } else { icon_side }
+                                } else { icon_side };
                                 let side = (icon_side * 0.24).min(14.0);
                                 if side > 0.0 {
                                     overlay.paint(Bounds {
@@ -1657,7 +1671,7 @@ impl App {
         for path in &folder_icon_paths { self.request_shell_folder_icon_for_path(path); }
         #[cfg(target_os = "windows")]
         for path in &type_icon_paths {
-            self.request_shell_type_icon(path);
+            self.request_shell_grid_icon(path);
         }
         #[cfg(not(target_os = "windows"))]
         drop(type_icon_paths);

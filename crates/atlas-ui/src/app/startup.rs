@@ -80,6 +80,8 @@ impl App {
         let mut profiles = seed.as_mut().and_then(|seed| seed.profiles.take()).unwrap_or_else(load_profiles);
         let legacy_session_writer = seed.as_ref().is_none_or(|seed| seed.legacy_session_writer);
         let skip_listing = seed.as_ref().is_some_and(|seed| seed.skip_listing);
+        #[cfg(windows)]
+        if !skip_listing { crate::shell_file_operation::prewarm_quota(); }
         tracing::info!(
             total_ms = startup_started.elapsed().as_millis(),
             phase_ms = app_new_started.elapsed().as_millis(),

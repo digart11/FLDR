@@ -23,6 +23,7 @@ pub(crate) struct RowInk {
     subtitle: bool,
     progress: Option<(f32, Hsla)>,
     centered: bool,
+    stacked: bool,
 }
 
 impl RowInk {
@@ -36,6 +37,7 @@ impl RowInk {
             subtitle: false,
             progress: None,
             centered: false,
+            stacked: false,
         }
     }
     pub fn detail(mut self, label: String, color: Hsla, subtitle: bool) -> Self {
@@ -51,12 +53,17 @@ impl RowInk {
         self.centered = true;
         self
     }
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
     pub fn into_element(self) -> impl IntoElement {
         let windows = self.windows;
         let color = self.color;
         let leading = self.leading;
         let has_leading = !matches!(leading, RowIcon::None);
         let centered = self.centered;
+        let stacked = self.stacked;
         let subtitle = self.subtitle;
         let progress = self.progress;
         canvas(
@@ -69,11 +76,11 @@ impl RowInk {
                 }
                 let zoom = f32::from(window.rem_size()) / crate::ui::BASE_PX;
                 let font = window.text_style().font();
-                let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+                let font_size = if stacked { px(10.0 * zoom) } else { window.text_style().font_size.to_pixels(window.rem_size()) };
                 let width = f32::from(bounds.size.width);
                 let height = f32::from(bounds.size.height);
-                let icon_size = (if windows { 18.0 } else { 16.0 }) * zoom;
-                let prefix = if !has_leading {
+                let icon_size = (if stacked { 28.0 } else if windows { 18.0 } else { 16.0 }) * zoom;
+                let prefix = if !has_leading || stacked {
                     0.0
                 } else {
                     icon_size + (if windows { 10.0 } else { 8.0 }) * zoom
@@ -95,20 +102,27 @@ impl RowInk {
                 let detail_width = detail.as_ref().filter(|_| !subtitle).map_or(0.0, |line| {
                     crate::ui::surface::line_width(line) + 8.0 * zoom
                 });
-                let label = shape_text_truncated(
-                    &self.label,
-                    &font,
-                    font_size,
-                    color,
-                    (width - prefix - detail_width).max(0.0),
-                    window,
-                );
+                let (label, second_label) = if stacked {
+                    let mut lines = crate::ui::surface::wrap_text_lines(
+                        &self.label, &font, font_size, color,
+                        width.max(0.0), 2, window,
+                    ).into_iter();
+                    let first = lines.next().unwrap_or_else(|| {
+                        shape_text_truncated("", &font, font_size, color, width, window)
+                    });
+                    (first, lines.next())
+                } else {
+                    (shape_text_truncated(
+                        &self.label, &font, font_size, color,
+                        (width - prefix - detail_width).max(0.0), window,
+                    ), None)
+                };
                 Some((
-                    label, detail, width, height, icon_size, prefix, zoom, font_size,
+                    label, second_label, detail, width, height, icon_size, prefix, zoom, font_size,
                 ))
             },
             move |bounds, ink, window, cx| {
-                let Some((label, detail, width, height, icon_size, prefix, zoom, font_size)) = ink
+                let Some((label, second_label, detail, width, height, icon_size, prefix, zoom, font_size)) = ink
                 else {
                     return;
                 };
@@ -120,12 +134,12 @@ impl RowInk {
                 window.paint_layer(bounds, |window| {
                     let content_h =
                         (height - if progress.is_some() { 7.0 * zoom } else { 0.0 }).max(0.0);
-                    let icon_x = if centered {
+                    let icon_x = if centered || stacked {
                         (width - icon_size) * 0.5
                     } else {
                         0.0
                     };
-                    let icon_y = (content_h - icon_size) * 0.5;
+                    let icon_y = if stacked { 3.0 * zoom } else { (content_h - icon_size) * 0.5 };
                     let icon_slot = Slot::new(icon_x, icon_y, icon_size, icon_size);
                     match &leading {
                         RowIcon::Theme(icon, color) => paint_theme_icon(
@@ -171,19 +185,35 @@ impl RowInk {
                     }
                     if !centered {
                         let text_h = f32::from(font_size) * 1.25;
-                        let y = if subtitle && detail.is_some() {
+                        let y = if stacked {
+                            icon_y + icon_size + 3.0 * zoom
+                        } else if subtitle && detail.is_some() {
                             (content_h - text_h - 15.0 * zoom) * 0.5
                         } else {
                             (content_h - text_h) * 0.5
                         };
                         let _ = label.paint(
-                            point(bounds.left() + px(prefix), bounds.top() + px(y)),
+                            point(bounds.left() + px(if stacked {
+                                (width - crate::ui::surface::line_width(&label)).max(0.0) * 0.5
+                            } else { prefix }), bounds.top() + px(y)),
                             px(text_h),
                             TextAlign::Left,
                             None,
                             window,
                             cx,
                         );
+                        if let Some(second) = second_label {
+                            let x = (width - crate::ui::surface::line_width(&second)).max(0.0) * 0.5;
+                            let _ = second.paint(
+                                point(bounds.left() + px(x), bounds.top() + px(y + text_h)),
+                                px(text_h),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+
                         if let Some(detail) = detail {
                             let detail_w = crate::ui::surface::line_width(&detail);
                             let x = if subtitle {

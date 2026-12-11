@@ -22,7 +22,9 @@ impl App {
             .renaming_remote_id
             .as_deref()
             .and_then(|id| self.state.cloud.remote(id))
-            .map(|r| r.name.clone())
+            .map(|r| crate::ui::sidebar_network::CloudLabel::new(
+                self, format!("remote:{}", r.id), &r.name, r.kind.label()
+            ).name)
             .unwrap_or_default();
         self.rename_remote_input
             .get_or_insert_with(|| crate::ui::text_input::single_line(window, cx, "", seed))

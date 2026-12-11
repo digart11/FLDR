@@ -47,6 +47,7 @@ pub struct DirectoryEntry {
     pub attributes: u32,
     pub size: u64,
     pub modified: i64,
+    pub changed: i64,
     pub file_id: [u8; 16],
     pub reparse_tag: u32,
 }
@@ -241,6 +242,7 @@ fn parse_directory_records(bytes: &[u8], emit: &mut impl FnMut(DirectoryEntry)) 
                 attributes: u32_at(56),
                 size: i64::from_le_bytes(data[40..48].try_into().unwrap()).max(0) as u64,
                 modified: i64::from_le_bytes(data[24..32].try_into().unwrap()),
+                changed: i64::from_le_bytes(data[32..40].try_into().unwrap()),
                 file_id: data[72..88].try_into().unwrap(),
                 reparse_tag: u32_at(68),
             });

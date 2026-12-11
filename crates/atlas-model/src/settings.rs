@@ -61,13 +61,20 @@ pub enum InspectorPlacement {
     ActiveTab,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum PlacesLayout {
+    #[default]
+    List,
+    Icons,
+}
+
 /// The subset of view/layout knobs that are saved *per profile* (sizes, view
 /// mode, panel visibility, zoom). [`Settings`] holds the live working copy the UI
 /// reads; switching profiles swaps this block in and out via
 /// [`Settings::workspace`] / [`Settings::apply_workspace`], so call sites keep
 /// reading `settings.*` unchanged.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
+#[serde(default = "Workspace::saved_defaults")]
 pub struct Workspace {
     pub file_selection_opacity: f32,
     pub shortcut_target_opacity: f32,
@@ -91,6 +98,20 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
+            file_selection_opacity: 0.12,
+            shortcut_target_opacity: 0.12,
+            sidebar_width: 234.0,
+            font_size: 10.0,
+            font_family: ".SystemUIFont".to_string(),
+            global_zoom: 0.9,
+            ..Self::saved_defaults()
+        }
+    }
+}
+
+impl Workspace {
+    pub(crate) fn saved_defaults() -> Self {
+        Self {
             file_selection_opacity: 0.30,
             shortcut_target_opacity: 0.25,
             show_hidden: false,
@@ -112,7 +133,7 @@ impl Default for Workspace {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
+#[serde(default = "Settings::saved_defaults")]
 pub struct Settings {
     pub photo_information: InformationLevel,
     pub media_information: InformationLevel,
@@ -138,6 +159,7 @@ pub struct Settings {
     pub drop_zone_expanded: bool,
     pub sidebar_places_height: Option<f32>,
     pub sidebar_drives_height: Option<f32>,
+    pub places_layout: PlacesLayout,
     pub toolbar_labels: bool,
     pub toolbar_order: Vec<String>,
     #[serde(default)]
@@ -186,8 +208,9 @@ pub struct Settings {
     pub autosave_session: bool,
     /// Visually de-emphasize panes other than the focused pane.
     pub dim_inactive_panes: bool,
-    /// Background opacity for Glass themes (0.20 to 1.00, default 0.80).
-    #[serde(default = "default_glass_opacity")]
+    pub active_pane_highlight: bool,
+    pub active_pane_highlight_strength: f32,
+    /// Background opacity for Glass themes (0.20 to 1.00).
     pub glass_opacity: f32,
     /// Element spacing / gap in grid view (points, default 16.0).
     #[serde(default = "default_grid_spacing")]
@@ -255,7 +278,7 @@ impl RingPrefs {
 }
 
 pub fn default_glass_opacity() -> f32 {
-    0.80
+    0.20
 }
 
 pub fn default_grid_spacing() -> f32 {
@@ -348,6 +371,32 @@ impl Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        let mut settings = Self {
+            photo_information: InformationLevel::Extended,
+            media_information: InformationLevel::Extended,
+            other_information: InformationLevel::Extended,
+            automatic_folder_statistics: false,
+            folder_statistics_ssd: false,
+            comfortable_details_rows: true,
+            detail_column_separators: true,
+            detail_separator_strength: 0.33,
+            alternating_row_strength: 0.01,
+            sidebar_places_height: Some(276.0),
+            sidebar_drives_height: Some(212.0),
+            character_key_action: CharacterKeyAction::SelectTypedItem,
+            disable_animations: true,
+            dim_inactive_panes: true,
+            glass_opacity: default_glass_opacity(),
+            ..Self::saved_defaults()
+        };
+        settings.apply_workspace(&Workspace::default());
+        settings
+    }
+}
+
+impl Settings {
+    // Missing fields in an existing settings file retain the previous defaults.
+    fn saved_defaults() -> Self {
         Self {
             file_selection_opacity: 0.30,
             shortcut_target_opacity: 0.25,
@@ -368,6 +417,7 @@ impl Default for Settings {
             drop_zone_expanded: false,
             sidebar_places_height: None,
             sidebar_drives_height: None,
+            places_layout: PlacesLayout::List,
             toolbar_labels: false,
             toolbar_order: ["copy", "cut", "paste", "rename", "delete", "new-folder", "new-text-file", "properties", "terminal", "size", "branch"]
                 .into_iter().map(str::to_owned).collect(),
@@ -400,7 +450,9 @@ impl Default for Settings {
             eco_mode: true,
             autosave_session: true,
             dim_inactive_panes: false,
-            glass_opacity: default_glass_opacity(),
+            active_pane_highlight: true,
+            active_pane_highlight_strength: 4.0,
+            glass_opacity: 0.80,
             grid_spacing: default_grid_spacing(),
             getting_started_seen: false,
             vim_mode: false,
@@ -412,6 +464,7 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn comfortable_details_rows_default_and_persist() {
         let old: Settings = serde_json::from_str(r#"{"font_size":13.0}"#).unwrap();

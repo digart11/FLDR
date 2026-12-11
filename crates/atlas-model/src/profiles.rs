@@ -392,7 +392,7 @@ pub struct Profile {
     pub pinned_commands: Vec<String>,
     /// Per-profile view/layout knobs (sizes, view mode, panel visibility, zoom).
     /// Swapped in/out of the live [`crate::settings::Settings`] on profile switch.
-    #[serde(default)]
+    #[serde(default = "crate::settings::Workspace::saved_defaults")]
     pub workspace: crate::settings::Workspace,
     /// Namespaced store for feature/extension state scoped to this profile. The
     /// official extension point — see [`ProfilePrefs`] / [`ProfileScoped`].

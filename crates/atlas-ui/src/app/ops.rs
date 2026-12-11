@@ -862,6 +862,17 @@ impl App {
             .state
             .ops
             .start_op_labeled(paths.len(), rust_i18n::t!("op_deleting").to_string());
+        if let Some(op) = self.state.ops.active_ops.get_mut(&op_id) {
+            op.auto_show_popup = false;
+        }
+        #[cfg(not(windows))]
+        {
+            let progress_tx = self.tx.clone();
+            self.rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                let _ = progress_tx.send(atlas_model::app_state::BgResult::ShowDeleteProgress(op_id));
+            });
+        }
         #[cfg(windows)]
         crate::delete_diagnostics::begin(op_id, diagnostic_start, &paths, fast_permanent && !to_trash);
         let tx = self.tx.clone();

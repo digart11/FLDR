@@ -39,9 +39,9 @@ use gpui::{
 };
 use gpui_component::dock::{Panel, PanelControl, PanelEvent};
 use gpui_component::menu::{ContextMenuExt, PopupMenu};
-#[cfg(feature = "provider-host")]
 use gpui_component::menu::PopupMenuItem;
 use crate::ui::sidebar_ink::{RowInk, RowIcon, icon_or_texture};
+use crate::ui::sidebar_network::CloudLabel;
 use gpui_component::popover::{Popover, PopoverState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
@@ -224,6 +224,7 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
     serde_json::to_string(&state.profiles.active().scoped::<atlas_model::places::PlacesFeature>()).unwrap_or_default().hash(&mut hasher);
     serde_json::to_string(&state.profiles.active().scoped::<atlas_model::places::SidebarFeature>()).unwrap_or_default().hash(&mut hasher);
     state.settings.sidebar_collapsed.hash(&mut hasher);
+    state.settings.places_layout.hash(&mut hasher);
     state.settings.drop_zone_expanded.hash(&mut hasher);
     state.settings.sidebar_places_height.map(f32::to_bits).hash(&mut hasher);
     state.settings.sidebar_drives_height.map(f32::to_bits).hash(&mut hasher);
@@ -320,11 +321,7 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
         place.icon.hash(&mut hasher);
         if let atlas_model::places::PlaceTarget::Folder(path) = &place.target {
             path.hash(&mut hasher);
-            let icon = if place.icon == "seafile" {
-                app.grid_thumbnail(&AtlasApp::seafile_icon_key(path))
-            } else {
-                app.grid_thumbnail(path)
-            };
+            let icon = app.grid_thumbnail(path);
             icon.map(|image| image.id).hash(&mut hasher);
         }
     }
@@ -1902,7 +1899,7 @@ fn sidebar_drop_zone(
                                 div()
                                     .id("sidebar-drop-zone-items")
                                     .size_full()
-                                    .flex()
+                                    .flex().flex_col()
                                     .overflow_y_scroll()
                                     .restrict_scroll_to_axis()
                                     .track_scroll(scroll)
@@ -2300,15 +2297,9 @@ pub(crate) fn sidebar_shell_tex(
 fn place_shell_tex(
     app: &Entity<AtlasApp>,
     path: &std::path::Path,
-    icon: &str,
-    windows_theme: bool,
     cx: &gpui::App,
 ) -> Option<Arc<gpui::RenderImage>> {
-    if icon == "seafile" {
-        app.read(cx).grid_thumbnail(&AtlasApp::seafile_icon_key(path))
-    } else {
-        sidebar_shell_tex(app, path, windows_theme || icon == "dropbox", cx)
-    }
+    sidebar_shell_tex(app, path, cfg!(target_os = "windows"), cx)
 }
 
 #[inline]
@@ -2356,8 +2347,10 @@ fn ph_icon(name: &str) -> AtlasIcon {
         "film-strip" => AtlasIcon::Video,
         "folder" => AtlasIcon::Folder,
         "cloud" => AtlasIcon::Cloud,
-        "dropbox" => AtlasIcon::Cloud,
-        "seafile" => AtlasIcon::Cloud,
+        "dropbox" => AtlasIcon::Dropbox,
+        "onedrive" => AtlasIcon::OneDrive,
+        "google-drive" => AtlasIcon::GoogleDrive,
+        "seafile" => AtlasIcon::Seafile,
         "globe-simple" => AtlasIcon::GlobeSimple,
         "hard-drives" => AtlasIcon::HardDrive,
         "hard-drive" => AtlasIcon::HardDrive,
@@ -2396,13 +2389,14 @@ fn render_collapsed_sections(
                 if before && places.iter().any(|(p, _)| !p.hidden) { col = col.child(collapsed_divider()); }
                 for (entry, discovered) in places.into_iter().filter(|(p, _)| !p.hidden) {
                     let icon = crate::ui::sidebar_places::icon(&entry);
+                    let cloud = crate::ui::sidebar_places::cloud_label(&entry, app.read(cx));
                     let prefix = if discovered { "rail-discovered" } else { "rail-place" };
                     let id = SharedString::from(format!("{prefix}-{}", entry.key().unwrap_or_default()));
                     match entry.target {
                         atlas_model::places::PlaceTarget::Folder(path) => {
                             let active = current.is_some_and(|c| c == path.as_path());
-                            let shell_tex = place_shell_tex(app, &path, icon, windows_theme, cx);
-                            col = col.child(collapsed_nav_row(id, entry.label, icon, path, shell_tex, app, style, active));
+                            let shell_tex = place_shell_tex(app, &path, cx);
+                            col = col.child(collapsed_nav_row(id, entry.label, icon, path, shell_tex, app, style, active, cloud));
                         }
                         atlas_model::places::PlaceTarget::RecycleBin => {
                             let active = matches!(current_location, Some(Location::RecycleBin));
@@ -2518,6 +2512,7 @@ fn render_collapsed_sections(
                         app,
                         style,
                         active,
+                        None,
                     ));
                     section_has_items = true;
                 }
@@ -2538,7 +2533,8 @@ fn render_collapsed_sections(
                         app.read(cx).state.cloud.remotes.clone();
                     for remote in remotes {
                         let connected = app.read(cx).state.cloud.connected_ftp.contains(&remote.id);
-                        col = col.child(collapsed_cloud_remote_row(remote, app, style, connected));
+                        let label = remote_sidebar_label(&remote, app.read(cx));
+                        col = col.child(collapsed_cloud_remote_row(remote, label, app, style, connected));
                         section_has_items = true;
                     }
                 }
@@ -2625,9 +2621,16 @@ fn collapsed_nav_row(
     app: &Entity<AtlasApp>,
     style: SidebarStyle,
     active: bool,
+    cloud: Option<CloudLabel>,
 ) -> impl IntoElement {
-    let provider_icon = matches!(icon_name, "dropbox" | "seafile");
-    let request_shell_icon = icon_name != "globe-simple" && !is_unc_path(&path);
+    let provider_icon = cloud.is_some();
+    let native_place_icon = id.starts_with("place-")
+        || id.starts_with("discovered-")
+        || id.starts_with("rail-place-")
+        || id.starts_with("rail-discovered-");
+    let request_shell_icon = icon_name != "globe-simple"
+        && (native_place_icon || !provider_icon || icon_name == "seafile")
+        && !is_unc_path(&path);
     let SidebarStyle {
         hover,
         active_bg,
@@ -2640,13 +2643,14 @@ fn collapsed_nav_row(
     let place_key = atlas_model::places::normalized_path(&path.to_string_lossy()).unwrap_or_default();
     let place_app = app.clone();
     let app = app.clone();
-    let tooltip = label.clone();
+    let tooltip = cloud.as_ref().map_or(label, |cloud| cloud.tooltip.clone());
     let hover_id = DragHoverId::Sidebar(id.to_string());
     let drop_path = path.clone();
     let drop_path_external = path.clone();
     let drop_app = app.clone();
     let drop_app_external = app.clone();
     let shell_path = path.clone();
+    let cloud_path = path.clone();
     let shell_app = app.clone();
     let ctx_app = app.clone();
     let ctx_path = path.clone();
@@ -2675,9 +2679,9 @@ fn collapsed_nav_row(
         .child(RowInk::new(String::new(), icon_or_texture(ph_icon(icon_name), shell_tex, icon_color), fg, windows_theme).centered().into_element())
         .on_prepaint_child(move |_bounds, _window, cx| {
             #[cfg(target_os = "windows")]
-            if (windows_theme || provider_icon) && request_shell_icon {
+            if (windows_theme || provider_icon || native_place_icon) && request_shell_icon {
                 shell_app.update(cx, |this, _cx| {
-                    if icon_name == "seafile" {
+                    if icon_name == "seafile" && !native_place_icon {
                         this.request_seafile_icon(&shell_path);
                     } else {
                         this.request_shell_thumbnail_or_icon(&shell_path);
@@ -2729,7 +2733,7 @@ fn collapsed_nav_row(
             });
         })
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-            if is_place { return; }
+            if is_place || provider_icon { return; }
             ctx_app.update(cx, |this, cx| {
                 this.open_ctx_menu(vec![ctx_path.clone()], ev.position, window, cx);
                 cx.notify();
@@ -2737,7 +2741,9 @@ fn collapsed_nav_row(
             cx.stop_propagation();
         })
         .map(move |row| {
-            if is_place {
+            if let Some(cloud) = cloud {
+                row.context_menu(move |menu, _, _| cloud_menu(menu, &place_app, &cloud, &cloud_path)).into_any_element()
+            } else if is_place {
                 row.context_menu(move |menu, _, _| crate::ui::sidebar_places::menu_for_entry(menu, &place_app, place_key.clone(), false)).into_any_element()
             } else { row.into_any_element() }
         })
@@ -3047,6 +3053,7 @@ fn collapsed_drive_row(
         app,
         style,
         active,
+        None,
     )
 }
 
@@ -3116,6 +3123,7 @@ fn collapsed_removable_device_row(
 #[cfg(feature = "provider-host")]
 fn collapsed_cloud_remote_row(
     remote: atlas_model::cloud_model::CloudRemote,
+    label: CloudLabel,
     app: &Entity<AtlasApp>,
     style: SidebarStyle,
     connected: bool,
@@ -3142,7 +3150,8 @@ fn collapsed_cloud_remote_row(
     let remote_id = remote.id.clone();
     let is_ftp = remote.kind.is_ftp();
     let id = SharedString::from(format!("rail-cloud-{}", remote.id));
-    let label = if is_ftp { format!("{} · {}", remote.name, remote.kind.label()) } else { remote.name.clone() };
+    let tooltip = label.tooltip.clone();
+    let provider_icon = remote_sidebar_icon(&remote.kind);
     let hover_id = DragHoverId::Sidebar(id.to_string());
     let row = h_flex()
         .id(id)
@@ -3155,8 +3164,8 @@ fn collapsed_cloud_remote_row(
         .cursor_pointer()
         .when(is_mounted, |s| s.bg(active_bg))
         .when(!is_mounted, |s| s.hover(|h| h.bg(hover)))
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .child(RowInk::new(String::new(), RowIcon::Theme(AtlasIcon::Cloud, if is_mounted { accent } else { fg.opacity(0.84) }), fg, windows_theme).centered().into_element())
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(RowInk::new(String::new(), RowIcon::Theme(provider_icon, if is_mounted { accent } else { fg.opacity(0.84) }), fg, windows_theme).centered().into_element())
         .when(!is_ftp || connected, |row| row.on_prepaint_child(drag_hover_recorder(
             hover_id,
             DragHoverKind::Nav,
@@ -3169,13 +3178,10 @@ fn collapsed_cloud_remote_row(
                 cx.notify();
             });
         });
-    if is_ftp {
-        row.context_menu(move |menu, _, _| {
-            ftp_connection_menu(menu, &menu_app, remote_id.clone(), connected)
-        }).into_any_element()
-    } else {
-        row.into_any_element()
-    }
+    row.context_menu(move |menu, _, _| {
+        let menu = if is_ftp { ftp_connection_menu(menu, &menu_app, remote_id.clone(), connected) } else { menu };
+        label.menu(menu, &menu_app)
+    }).into_any_element()
 }
 
 fn render_section_body(
@@ -3197,26 +3203,34 @@ fn render_section_body(
     match kind {
         SectionKind::Places => {
             let places = crate::ui::sidebar_places::rows(app.read(cx));
+            let grid = app.read(cx).state.settings.places_layout == atlas_model::settings::PlacesLayout::Icons;
+            let mut entries = if grid {
+                h_flex().w_full().h_auto().flex_none().flex_wrap().gap_1()
+            } else {
+                v_flex().w_full().gap_1()
+            };
             for (entry, discovered) in places.into_iter().filter(|(p, _)| !p.hidden) {
                 let icon = crate::ui::sidebar_places::icon(&entry);
+                let cloud = crate::ui::sidebar_places::cloud_label(&entry, app.read(cx));
                 let prefix = if discovered { "discovered" } else { "place" };
                 let id = SharedString::from(format!("{prefix}-{}", entry.key().unwrap_or_default()));
                 match entry.target {
                     atlas_model::places::PlaceTarget::Folder(path) => {
                         let active = current.is_some_and(|c| c == path.as_path());
-                        let shell_tex = place_shell_tex(app, &path, icon, windows_theme, cx);
-                        col = col.child(nav_row(id, entry.label, icon, path, shell_tex, app, style, active));
+                        let shell_tex = place_shell_tex(app, &path, cx);
+                        entries = entries.child(nav_row(id, entry.label, icon, path, shell_tex, app, style, active, grid, cloud));
                     }
                     atlas_model::places::PlaceTarget::RecycleBin => {
                         let active = matches!(current_location, Some(Location::RecycleBin));
                         #[cfg(target_os = "windows")]
-                        let shell_tex = windows_theme.then(|| app.read(cx).shell_recycle_bin_icon()).flatten();
+                        let shell_tex = (windows_theme || grid).then(|| app.read(cx).shell_recycle_bin_icon()).flatten();
                         #[cfg(not(target_os = "windows"))]
                         let shell_tex = None;
-                        col = col.child(virtual_nav_row(id, entry.label, "trash", Location::RecycleBin, shell_tex, app, style, active));
+                        entries = entries.child(virtual_nav_row(id, entry.label, "trash", Location::RecycleBin, shell_tex, app, style, active, grid));
                     }
                 }
             }
+            col = col.child(entries);
         }
         SectionKind::Bookmarks => {
             let bookmarks: Vec<(String, PathBuf)> = app
@@ -3360,6 +3374,8 @@ fn render_section_body(
                         app,
                         style,
                         active,
+                        false,
+                        None,
                     ).into_any_element();
                     items.push(crate::ui::sidebar_collection::ReferenceItem { path: key, label, content });
             }
@@ -3388,7 +3404,8 @@ fn render_section_body(
                     app.read(cx).state.cloud.remotes.clone();
                 for remote in remotes {
                     let connected = app.read(cx).state.cloud.connected_ftp.contains(&remote.id);
-                    col = col.child(cloud_remote_row(remote, app, style, connected));
+                    let label = remote_sidebar_label(&remote, app.read(cx));
+                    col = col.child(cloud_remote_row(remote, label, app, style, connected));
                 }
                 col = col.child(add_cloud_row(app, hover, muted, fg));
             }
@@ -4134,9 +4151,17 @@ fn nav_row(
     app: &Entity<AtlasApp>,
     style: SidebarStyle,
     active: bool,
+    grid: bool,
+    cloud: Option<CloudLabel>,
 ) -> impl IntoElement {
-    let provider_icon = matches!(icon_name, "dropbox" | "seafile");
-    let request_shell_icon = icon_name != "globe-simple" && !is_unc_path(&path);
+    let provider_icon = cloud.is_some();
+    let native_place_icon = id.starts_with("place-")
+        || id.starts_with("discovered-")
+        || id.starts_with("rail-place-")
+        || id.starts_with("rail-discovered-");
+    let request_shell_icon = icon_name != "globe-simple"
+        && (native_place_icon || !provider_icon || icon_name == "seafile")
+        && !is_unc_path(&path);
     let SidebarStyle {
         hover,
         active_bg,
@@ -4148,6 +4173,9 @@ fn nav_row(
     let is_place = id.starts_with("place-") || id.starts_with("rail-place-");
     let place_key = atlas_model::places::normalized_path(&path.to_string_lossy()).unwrap_or_default();
     let place_app = app.clone();
+    let cloud_path = path.clone();
+    let tooltip = cloud.as_ref().map(|cloud| cloud.tooltip.clone()).or_else(|| grid.then(|| label.clone()));
+    let label = cloud.as_ref().map_or(label, |cloud| cloud.name.clone());
     let app = app.clone();
     let hover_id = DragHoverId::Sidebar(id.to_string());
     let drop_path = path.clone();
@@ -4170,12 +4198,14 @@ fn nav_row(
             0.85,
         )
     };
+    let ink = RowInk::new(label, icon_or_texture(ph_icon(icon_name), shell_tex, icon_color), content, windows_theme);
     h_flex()
         .id(id)
         .w_full()
         .h(crate::ui::rem_px(if windows_theme { 28.0 } else { 24.0 }))
+        .when(grid, |row| row.w(crate::ui::rem_px(66.0)).max_w_full().h(crate::ui::rem_px(62.0)).flex_none())
         .block_mouse_except_scroll()
-        .px_2()
+        .px_2().when(grid, |row| row.px_1())
         .gap(crate::ui::rem_px(if windows_theme { 10.0 } else { 8.0 }))
         .items_center()
         .rounded(px(7.))
@@ -4185,12 +4215,13 @@ fn nav_row(
             s.bg(active_bg).font_weight(gpui::FontWeight::MEDIUM)
         })
         .when(!active, |s| s.hover(|h| h.bg(hover)))
-        .child(RowInk::new(label, icon_or_texture(ph_icon(icon_name), shell_tex, icon_color), content, windows_theme).into_element())
+        .when_some(tooltip, |row, tooltip| row.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)))
+        .child(if grid { ink.stacked() } else { ink }.into_element())
         .on_prepaint_child(move |_bounds, _window, cx| {
             #[cfg(target_os = "windows")]
-            if (windows_theme || provider_icon) && request_shell_icon {
+            if (windows_theme || provider_icon || grid || native_place_icon) && request_shell_icon {
                 shell_app.update(cx, |this, _cx| {
-                    if icon_name == "seafile" {
+                    if icon_name == "seafile" && !native_place_icon {
                         this.request_seafile_icon(&shell_path);
                     } else {
                         this.request_shell_thumbnail_or_icon(&shell_path);
@@ -4242,7 +4273,7 @@ fn nav_row(
             });
         })
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-            if is_place { return; }
+            if is_place || provider_icon { return; }
             ctx_app.update(cx, |this, cx| {
                 this.open_ctx_menu(vec![ctx_path.clone()], ev.position, window, cx);
                 cx.notify();
@@ -4250,7 +4281,9 @@ fn nav_row(
             cx.stop_propagation();
         })
         .map(move |row| {
-            if is_place {
+            if let Some(cloud) = cloud {
+                row.context_menu(move |menu, _, _| cloud_menu(menu, &place_app, &cloud, &cloud_path)).into_any_element()
+            } else if is_place {
                 row.context_menu(move |menu, _, _| crate::ui::sidebar_places::menu_for_entry(menu, &place_app, place_key.clone(), false)).into_any_element()
             } else { row.into_any_element() }
         })
@@ -4267,6 +4300,7 @@ fn virtual_nav_row(
     app: &Entity<AtlasApp>,
     style: SidebarStyle,
     active: bool,
+    grid: bool,
 ) -> impl IntoElement {
     let SidebarStyle {
         hover,
@@ -4296,8 +4330,9 @@ fn virtual_nav_row(
         .id(id)
         .w_full()
         .h(crate::ui::rem_px(if windows_theme { 28.0 } else { 24.0 }))
+        .when(grid, |row| row.w(crate::ui::rem_px(66.0)).max_w_full().h(crate::ui::rem_px(62.0)).flex_none().flex_col().gap_1())
         .block_mouse_except_scroll()
-        .px_2()
+        .px_2().when(grid, |row| row.px_1())
         .gap(crate::ui::rem_px(if windows_theme { 10.0 } else { 8.0 }))
         .items_center()
         .rounded(px(7.))
@@ -4308,7 +4343,7 @@ fn virtual_nav_row(
         })
         .when(!active, |s| s.hover(|h| h.bg(hover)))
         .child(if loc == Location::RecycleBin {
-            crate::ui::sidebar_feedback::RecycleIcon { app: app.clone(), texture: shell_tex, color: icon_color, windows: windows_theme, size: if windows_theme { 18.0 } else { 16.0 } }.into_any_element()
+            crate::ui::sidebar_feedback::RecycleIcon { app: app.clone(), texture: shell_tex, color: icon_color, windows: windows_theme, size: if grid { 28.0 } else if windows_theme { 18.0 } else { 16.0 } }.into_any_element()
         } else { match shell_tex {
             Some(tex) => img(tex)
                 .size(px(if windows_theme { 18.0 } else { 16.0 }))
@@ -4325,11 +4360,15 @@ fn virtual_nav_row(
             row.on_prepaint_child(move |_bounds, _window, cx| {
                 recycle_icon_app.update(cx, |this, _cx| {
                     this.request_recycle_bin_status(false);
-                    if windows_theme { this.request_shell_recycle_bin_icon(); }
+                    if windows_theme || grid { this.request_shell_recycle_bin_icon(); }
                 });
             })
         })
-        .child(RowInk::new(label, RowIcon::None, content, windows_theme).into_element())
+        .child(if grid {
+            div().w_full().text_size(crate::ui::rem_px(10.0)).text_center().truncate().child(label).into_any_element()
+        } else {
+            RowInk::new(label, RowIcon::None, content, windows_theme).into_element().into_any_element()
+        })
         .map(|row| {
             // Recycle Bin row doubles as a drop target (drop = send to trash).
             if loc == Location::RecycleBin {
@@ -4362,12 +4401,38 @@ fn virtual_nav_row(
         })
 }
 
+fn cloud_menu(menu: PopupMenu, app: &Entity<AtlasApp>, label: &CloudLabel, path: &std::path::Path) -> PopupMenu {
+    let menu = label.menu(menu, app);
+    let app = app.clone();
+    let path = path.to_path_buf();
+    menu.separator().item(PopupMenuItem::new("Folder actions…").on_click(move |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_ctx_menu(vec![path.clone()], window.mouse_position(), window, cx);
+            cx.notify();
+        });
+    }))
+}
+
+#[cfg(feature = "provider-host")]
+fn remote_sidebar_label(remote: &atlas_model::cloud_model::CloudRemote, app: &AtlasApp) -> CloudLabel {
+    CloudLabel::new(app, format!("remote:{}", remote.id), &remote.name, remote.kind.label())
+}
+
+#[cfg(feature = "provider-host")]
+fn remote_sidebar_icon(kind: &atlas_model::cloud_model::RemoteKind) -> AtlasIcon {
+    use atlas_model::cloud_model::RemoteKind;
+    match kind {
+        RemoteKind::GoogleDrive => AtlasIcon::GoogleDrive,
+        RemoteKind::OneDrive => AtlasIcon::OneDrive,
+        _ => AtlasIcon::GlobeSimple,
+    }
+}
+
 /// Row for a configured cloud remote. Status label on the right; click opens access/mount.
-/// Right-click menu: pending — needs dedicated gpui Action types (PopupMenu only accepts
-/// Box<dyn gpui::Action>, not closures). For now, use the Add button to manage remotes.
 #[cfg(feature = "provider-host")]
 fn cloud_remote_row(
     remote: atlas_model::cloud_model::CloudRemote,
+    label: CloudLabel,
     app: &Entity<AtlasApp>,
     style: SidebarStyle,
     connected: bool,
@@ -4380,14 +4445,15 @@ fn cloud_remote_row(
     use atlas_model::cloud_model::RemoteStatus;
 
     let id = remote.id.clone();
-    let name = remote.name.clone();
+    let name = label.name.clone();
     let status = remote.status.clone();
     let ftp = remote.kind.is_ftp();
     let connection_app = app.clone();
-    let connection_tip = ftp.then(|| format!("{} · {}", remote.kind.label(), if connected { "Session enabled" } else { "Click to connect" }));
+    let tooltip = label.tooltip.clone();
+    let provider_icon = remote_sidebar_icon(&remote.kind);
 
     let (status_label, status_color): (Option<String>, Option<Hsla>) = match &status {
-        RemoteStatus::Idle => (ftp.then(|| remote.kind.label().to_string()), None),
+        RemoteStatus::Idle => (None, None),
         RemoteStatus::Connecting => (
             Some(rust_i18n::t!("cloud_status_connecting").to_string()),
             Some(muted),
@@ -4448,8 +4514,8 @@ fn cloud_remote_row(
         .cursor_pointer()
         .text_color(fg)
         .when(!is_busy, |s| s.hover(|h| h.bg(hover)))
-        .when_some(connection_tip, |row, tip| row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
-        .child(RowInk::new(name, RowIcon::Theme(AtlasIcon::Cloud, icon_color), fg, style.windows_theme)
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(RowInk::new(name, RowIcon::Theme(provider_icon, icon_color), fg, style.windows_theme)
             .detail(status_label.unwrap_or_default(), status_color.unwrap_or(muted), false).into_element())
         .when_some(hover_action.clone(), |row, action| {
             match drop_dest.clone() {
@@ -4523,11 +4589,7 @@ fn cloud_remote_row(
                 let menu = if ftp {
                     ftp_connection_menu(menu, &connection_app, id2.clone(), connected)
                 } else { menu };
-                let menu = menu
-                    .menu(
-                        rust_i18n::t!("cloud_ctx_rename"),
-                        Box::new(StartRenameCloudRemote { id: id2.clone() }),
-                    )
+                let menu = label.menu(menu, &connection_app)
                     .menu(
                         rust_i18n::t!("cloud_ctx_remove"),
                         Box::new(RemoveCloudRemote { id: id2.clone() }),

@@ -20,7 +20,7 @@ pub(crate) const COMMANDS: &[CommandMeta] = &[
     CommandMeta::remappable("folder.calculate-size", Some("ctrl-alt-f3")),
     CommandMeta::remappable("files.convert", Some("ctrl-alt-c")),
     CommandMeta::remappable("tab.new", Some("ctrl-t")),
-    CommandMeta::remappable("tab.close", Some("ctrl-w")),
+    CommandMeta::remappable("tab.close", Some("ctrl-f4")),
     CommandMeta::remappable("tab.reopen", Some("ctrl-shift-t")),
     CommandMeta::remappable("tab.detach", None),
     CommandMeta::remappable("tab.next", Some("ctrl-tab")),

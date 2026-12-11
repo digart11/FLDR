@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "93199ba3d39a79eb3b629bd93d943977c3cafaa4bb02915a409434ff3c606333",
+  "cargoLockSha256": "0ee1b8647bc19bc92e27ecf6de10c32e6e04a0655d7b6c22c0b532717fccea40",
   "coverage": "All-feature workspace metadata, default Windows release graph, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -703,7 +703,7 @@
     },
     {
       "name": "atlas",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -741,7 +741,7 @@
     },
     {
       "name": "atlas-core",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -779,7 +779,7 @@
     },
     {
       "name": "atlas-model",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -836,7 +836,7 @@
     },
     {
       "name": "atlas-ui",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -14090,7 +14090,7 @@
   "missingNotices": [],
   "textCount": 446,
   "inputHashes": {
-    "Cargo.lock": "93199ba3d39a79eb3b629bd93d943977c3cafaa4bb02915a409434ff3c606333",
+    "Cargo.lock": "0ee1b8647bc19bc92e27ecf6de10c32e6e04a0655d7b6c22c0b532717fccea40",
     "legal/assets.json": "c8ed8be66f90356cc8073e32d78158af25d4a7694043c1fd1e4a2466bea7fb6c",
     "legal/notice-overrides.json": "49820c4019666b456c6d643c522afbb6830f6e21dfb24557a49712db0e39ada5"
   }

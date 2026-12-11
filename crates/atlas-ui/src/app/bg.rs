@@ -1368,6 +1368,11 @@ impl App {
                 BgResult::RecycleUndo(items) => {
                     self.state.ops.undo_stack.push(atlas_model::undo::UndoEntry::Recycled(items));
                 }
+                BgResult::ShowDeleteProgress(id) => {
+                    if let Some(op) = self.state.ops.active_ops.get_mut(&id) {
+                        op.auto_show_popup = true;
+                    }
+                }
                 BgResult::OpComplete {
                     id,
                     result,

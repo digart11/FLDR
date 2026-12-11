@@ -38,6 +38,10 @@ pub(crate) enum AtlasIcon {
     Audio,
     Video,
     Cloud,
+    Dropbox,
+    Seafile,
+    GoogleDrive,
+    OneDrive,
     FolderCompare,
     HardDrives,
     HardDrive,
@@ -155,6 +159,10 @@ impl AtlasIcon {
                 | Self::FolderOpen
                 | Self::FolderMeasure
                 | Self::FolderCompare
+                | Self::Dropbox
+                | Self::Seafile
+                | Self::GoogleDrive
+                | Self::OneDrive
         )
     }
 
@@ -172,6 +180,10 @@ impl AtlasIcon {
             Self::Audio | Self::Music => "icons/ph/music-notes.svg",
             Self::Video => "icons/ph/film-strip.svg",
             Self::Cloud => "icons/ph/cloud.svg",
+            Self::Dropbox => "icons/providers/dropbox.svg",
+            Self::Seafile => "icons/providers/seafile.svg",
+            Self::GoogleDrive => "icons/providers/google-drive.svg",
+            Self::OneDrive => "icons/providers/onedrive.svg",
             Self::FolderCompare => "icons/folder-compare.svg",
             Self::HardDrives => "icons/ph/hard-drives.svg",
             Self::HardDrive => "icons/ph/hard-drive.svg",
@@ -301,7 +313,7 @@ pub(crate) fn windows_icon_glyph(kind: AtlasIcon) -> &'static str {
         AtlasIcon::Image => "\u{E8B9}",
         AtlasIcon::Audio | AtlasIcon::Music => "\u{EC4F}",
         AtlasIcon::Video => "\u{E8B2}",
-        AtlasIcon::Cloud => "\u{E753}",
+        AtlasIcon::Cloud | AtlasIcon::Dropbox | AtlasIcon::Seafile | AtlasIcon::GoogleDrive | AtlasIcon::OneDrive => "\u{E753}",
         AtlasIcon::HardDrives | AtlasIcon::HardDrive | AtlasIcon::HardDriveSystem => "\u{EDA2}",
         AtlasIcon::Usb => "\u{E88E}",
         AtlasIcon::Trash => "\u{E74D}",

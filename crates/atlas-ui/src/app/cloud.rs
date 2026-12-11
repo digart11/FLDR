@@ -243,10 +243,9 @@ impl App {
                 if let Some(id) = self.state.cloud.renaming_remote_id.clone() {
                     let trimmed = new_name.trim().to_string();
                     if !trimmed.is_empty() {
-                        if let Some(r) = self.state.cloud.remote_mut(&id) {
-                            r.name = trimmed;
+                        if self.state.cloud.remote(&id).is_some() {
+                            self.set_cloud_display_name(&format!("remote:{id}"), Some(trimmed));
                         }
-                        atlas_core::util::config::save_cloud_remotes(&self.state.cloud.remotes);
                     }
                 }
                 self.state.cloud.renaming_remote_id = None;

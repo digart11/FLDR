@@ -1407,3 +1407,13 @@ sp_build_identity: Build identity
 sp_build_date: Build date (UTC)
 sp_build_configuration: Build configuration
 sp_copy_version: Copy Version Information
+
+settings_active_pane_highlight: "Active pane highlighting"
+settings_active_pane_highlight_desc: "Tint the background of the active split pane."
+settings_active_pane_highlight_strength: "Highlight strength"
+places_layout: "Places layout"
+places_layout_list: "List"
+places_layout_icons: "Icons"
+cloud_display_rename: "Rename display name"
+cloud_display_reset: "Reset display name"
+cloud_display_required: "Enter a display name."

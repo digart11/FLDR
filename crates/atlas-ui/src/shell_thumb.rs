@@ -119,10 +119,12 @@ pub(crate) fn seafile_sidebar_icon(folder: &Path, edge: u32) -> Option<(Vec<u8>,
     use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
         RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY};
 
-    if let Some(icon) = folder_icon_resource(folder)
-        .and_then(|(path, index)| resource_icon(&path, index, edge))
-    {
-        return Some(icon);
+    for directory in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(icon) = std::env::var_os(directory).and_then(|root| {
+            seafile_client_icon(&PathBuf::from(root).join("Seafile").join("seafile-applet.exe"), edge)
+        }) {
+            return Some(icon);
+        }
     }
     for view in [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY] {
         if let Some(icon) = registry_text(HKEY_CLASSES_ROOT, r"Applications\seafile-applet.exe\DefaultIcon", view)
@@ -140,7 +142,12 @@ pub(crate) fn seafile_sidebar_icon(folder: &Path, edge: u32) -> Option<(Vec<u8>,
             }
         }
     }
-    seafile_start_menu_icon(edge)
+    seafile_start_menu_icon(edge).or_else(|| {
+        folder_icon_resource(folder).and_then(|(path, index)| {
+            path.file_name()?.to_str()?.to_ascii_lowercase().contains("seafile")
+                .then(|| resource_icon(&path, index, edge)).flatten()
+        })
+    })
 }
 
 fn registry_text(
@@ -867,6 +874,88 @@ fn cloud_overlay_artwork(
     }
 
     Some((rgba, 52, 52))
+}
+
+/// Grid-only native file icons: keep the visible artwork at its source resolution.
+/// The three tiers correspond to the Windows 32, 48 and jumbo image lists.
+pub(crate) fn shell_grid_icon_tiers(path: &Path) -> Vec<(Vec<u8>, usize, usize)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::MAX_PATH;
+    use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW,
+        SHGFI_SYSICONINDEX, SHGFI_PIDL, SHGetImageList, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO};
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+
+    fn extract(path: &Path) -> Option<Vec<(Vec<u8>, usize, usize)>> {
+        if atlas_core::vault::live::is_private(path) || atlas_core::fs::preview::is_cloud_placeholder(path) {
+            return None;
+        }
+        ensure_com_init();
+        let wide: Vec<u16> = path.as_os_str().encode_wide()
+            .map(|c| if c == 47 { 92 } else { c }).chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut info = SHFILEINFOW::default();
+            let mut flags = SHGFI_SYSICONINDEX;
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            let mut argument = PCWSTR(wide.as_ptr());
+            if wide.len() > MAX_PATH as usize {
+                SHParseDisplayName(argument, None, &mut pidl, 0, None).ok()?;
+                if pidl.is_null() { return None; }
+                argument = PCWSTR(pidl.cast());
+                flags |= SHGFI_PIDL;
+            }
+            let result = SHGetFileInfoW(argument, FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut info), size_of::<SHFILEINFOW>() as u32, flags);
+            if !pidl.is_null() { CoTaskMemFree(Some(pidl.cast())); }
+            if !info.hIcon.0.is_null() { let _ = DestroyIcon(info.hIcon); }
+            if result == 0 || info.iIcon < 0 { return None; }
+
+            let mut tiers = Vec::with_capacity(3);
+            for list_id in [SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO] {
+                let list: IImageList = SHGetImageList(list_id as i32).ok()?;
+                let icon = list.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+                let mut ii = ICONINFO::default();
+                let got = GetIconInfo(icon, &mut ii);
+                let _ = DestroyIcon(icon);
+                if got.is_err() { return None; }
+
+                // bitmap_pixels takes ownership of its HBITMAP.
+                let color = if ii.hbmColor.0.is_null() { None } else { bitmap_pixels(ii.hbmColor) };
+                let mask = if ii.hbmMask.0.is_null() {
+                    None
+                } else if color.as_ref().is_some_and(|(rgba, _, _)| rgba.chunks_exact(4).all(|p| p[3] == 255)) {
+                    bitmap_pixels(ii.hbmMask)
+                } else {
+                    let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+                    None
+                };
+                let (mut rgba, w, h) = color?;
+                if let Some((mask, _, _)) = mask.filter(|(_, mw, mh)| *mw == w && *mh == h) {
+                    for (pixel, mp) in rgba.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                        if mp[0] > 127 { pixel[3] = 0; }
+                    }
+                }
+                // Crop transparent padding and center in the smallest square.
+                // Copy pixels without resampling: a 42px icon remains 42px.
+                let (x, y, aw, ah) = visible_bbox(&rgba, w, h)?;
+                let edge = aw.max(ah);
+                let dx = (edge - aw) / 2;
+                let dy = (edge - ah) / 2;
+                let mut square = vec![0u8; edge * edge * 4];
+                for row in 0..ah {
+                    let from = ((y + row) * w + x) * 4;
+                    let to = ((dy + row) * edge + dx) * 4;
+                    square[to..to + aw * 4].copy_from_slice(&rgba[from..from + aw * 4]);
+                }
+                tiers.push((square, edge, edge));
+            }
+            Some(tiers)
+        }
+    }
+    extract(path).unwrap_or_default()
 }
 
 fn shell_overlay_index(path: &Path) -> Option<u8> {

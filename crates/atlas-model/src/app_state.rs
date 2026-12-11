@@ -172,6 +172,7 @@ pub enum BgResult {
         bytes_total: u64,
         current_file: PathBuf,
     },
+    ShowDeleteProgress(u64),
     OpComplete {
         id: u64,
         /// Per-item failures; a user cancel is one `OpErrorKind::Cancelled` entry.

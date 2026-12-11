@@ -1511,8 +1511,17 @@ impl App {
         }
         self.state.settings.disable_animations.hash(&mut h);
         self.state.settings.dim_inactive_panes.hash(&mut h);
+        self.state.settings.active_pane_highlight.hash(&mut h);
+        self.state.settings.active_pane_highlight_strength.to_bits().hash(&mut h);
         // Focused child also determines the connected active tab material.
         self.state.focused_tile.0.hash(&mut h);
+        if children.contains(&self.state.focused_tile) {
+            (self.state.pane_tree.visible_panes().len() > 1).hash(&mut h);
+            let accent = gpui::hsla_to_rgba(cx.theme().accent);
+            [accent.red, accent.green, accent.blue, accent.alpha]
+                .map(f32::to_bits)
+                .hash(&mut h);
+        }
         window.modifiers().alt.hash(&mut h);
         window.modifiers().control.hash(&mut h);
         cx.has_active_drag().hash(&mut h);
@@ -1553,6 +1562,12 @@ impl App {
         // `background`. Themes where the two differ read as one canvas + card.
         let panel_bg = cx.theme().colors.list;
         let active_id = active.unwrap_or_else(|| *children.first().unwrap());
+        let focus_tint = (self.state.settings.active_pane_highlight
+            && self.state.focused_tile == active_id
+            && self.state.pane_tree.visible_panes().len() > 1)
+            .then(|| cx.theme().accent.opacity(
+                self.state.settings.active_pane_highlight_strength.clamp(1.0, 10.0) * 0.015
+            ));
         let content = active
             .map(|id| {
                 if self.should_render_pane_body(id) {
@@ -1591,6 +1606,7 @@ impl App {
             active_id,
             self.render_tab_strip(children, active, window, cx),
             content,
+            focus_tint,
         )
         .size_full()
         .min_w(px(0.))
@@ -2243,6 +2259,7 @@ pub(crate) struct FastPaneShell {
     id: gpui::ElementId,
     tab_strip: gpui::AnyElement,
     content: gpui::AnyElement,
+    focus_tint: Option<gpui::Hsla>,
     style: gpui::StyleRefinement,
 }
 
@@ -2256,6 +2273,7 @@ impl FastPaneShell {
         pane_id: TileId,
         tab_strip: gpui::AnyElement,
         content: gpui::AnyElement,
+        focus_tint: Option<gpui::Hsla>,
     ) -> Self {
         Self {
             id: gpui::ElementId::Name(gpui::SharedString::from(format!(
@@ -2264,6 +2282,7 @@ impl FastPaneShell {
             ))),
             tab_strip,
             content,
+            focus_tint,
             style: gpui::StyleRefinement::default(),
         }
     }
@@ -2375,6 +2394,14 @@ impl gpui::Element for FastPaneShell {
         // Each child's Drawable retains the bounds set during prepaint.
         // CE restricts layout queries and element offsets to the layout phases.
         style.paint(bounds, window, cx, |window, cx| {
+            if let Some(tint) = self.focus_tint {
+                let corners = style.corner_radii.to_pixels(window.rem_size())
+                    .clamp_radii_for_quad_size(bounds.size);
+                window.paint_quad_with_corner_smoothing(
+                    gpui::quad(bounds, corners, tint, px(0.), tint, gpui::BorderStyle::Solid),
+                    style.corner_smoothing.unwrap_or_default(),
+                );
+            }
             self.tab_strip.paint(window, cx);
             self.content.paint(window, cx);
         });

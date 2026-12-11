@@ -31,6 +31,10 @@ use windows::{core::HSTRING, Win32::{
 }};
 #[path = "operation_tree.rs"]
 pub(super) mod tree;
+#[path = "recycle_quota.rs"]
+mod quota;
+
+pub(crate) use quota::prewarm as prewarm_quota;
 
 pub(super) const UNSAFE_ATTRIBUTES: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000; // reparse, offline, recall
 const DIRECTORY_FLAGS: u32 = 0x02000000 | 0x00200000; // backup semantics, open reparse point
@@ -157,8 +161,10 @@ impl RecycleBatch {
             };
             let limit = bin_limit_bytes(&root).or_else(|| { diag::hit(Key::quota_unknown); None })?;
             if limit == 0 { diag::hit(Key::quota_zero); return None; }
-            let used = bin_bytes(&root).or_else(|| { diag::hit(Key::usage_failed); None })?;
-            let remaining = limit.checked_sub(used).or_else(|| { diag::hit(Key::over_capacity); None })?;
+            let used = quota::usage(&root, &path, pins.last()?)
+                .or_else(|| { diag::hit(Key::usage_failed); None })?;
+            let remaining = limit.checked_sub(used)
+                .or_else(|| { diag::hit(Key::over_capacity); None })?;
             Some(Bin { path, _pins: pins, remaining: AtomicU64::new(remaining), usable: AtomicBool::new(true) })
         }).as_ref()?;
         if !self.parents.contains_key(parent) {
@@ -213,6 +219,9 @@ impl RecycleBatch {
             }
             if let (Some(stack), Some(item)) = (&mut self.undo, entry) { stack.push(item); }
             outcomes.push(outcome);
+        }
+        if let Some(undo) = &self.undo {
+            quota::note_commits(undo);
         }
         outcomes
     }
@@ -312,6 +321,9 @@ fn recycle_entry(path: &Path, bin: &Bin, cancel: &AtomicBool, record: &mut Vec<u
             let _time = diag::timer(Key::verification);
             verify_pair(file, record, &source, source_id, path, &dest)
         };
+        // The scan owns directory handles that deny delete sharing. Release
+        // them before renaming the root, which is still pinned by `source`.
+        drop(scanned);
         let result = transact(&mut metadata, &info, &dest, path, cancel, Some(source_id),
             |target| {
                 let _time = diag::timer(Key::recycle_rename);

@@ -74,9 +74,17 @@ pub(crate) fn icon(entry: &Place) -> &'static str {
         "cloud" => "cloud",
         "dropbox" => "dropbox",
         "seafile" => "seafile",
+        "onedrive" => "onedrive",
+        "google-drive" => "google-drive",
         "globe-simple" => "globe-simple",
         _ => "folder",
     }
+}
+
+pub(crate) fn cloud_label(entry: &Place, app: &App) -> Option<super::sidebar_network::CloudLabel> {
+    let provider = entry.cloud_provider()?;
+    let key = format!("sync:{}:{}", entry.icon, entry.key()?);
+    Some(super::sidebar_network::CloudLabel::new(app, key, &entry.label, provider))
 }
 
 impl App {
@@ -171,6 +179,23 @@ pub(crate) fn customize_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    use atlas_model::settings::PlacesLayout;
+
+    for (label, layout) in [
+        ("View as List", PlacesLayout::List),
+        ("View as Icons", PlacesLayout::Icons),
+    ] {
+        let app = app.clone();
+        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            app.update(cx, |app, cx| {
+                app.state.settings.places_layout = layout;
+                app.save();
+                cx.notify();
+            });
+        }));
+    }
+    menu = menu.separator();
+
     if let Some(path) = app
         .read(cx)
         .state

@@ -44,6 +44,10 @@ macro_rules! phosphor_icons {
 fn app_icon(path: &str) -> Option<&'static [u8]> {
     match path {
         "icons/folder-compare.svg" => Some(include_bytes!("../assets/icons/folder-compare.svg")),
+        "icons/providers/dropbox.svg" => Some(include_bytes!("../assets/icons/providers/dropbox.svg")),
+        "icons/providers/seafile.svg" => Some(include_bytes!("../assets/icons/providers/seafile.svg")),
+        "icons/providers/google-drive.svg" => Some(include_bytes!("../assets/icons/providers/google-drive.svg")),
+        "icons/providers/onedrive.svg" => Some(include_bytes!("../assets/icons/providers/onedrive.svg")),
         "icons/fileop-folder-size.svg" => Some(include_bytes!("../assets/icons/fileop-folder-size.svg")),
         VAULT_FOLDER_ART => Some(include_bytes!("../assets/illustrations/vault-folder-lock.png")),
         "icons/fldr-logo.png" => Some(include_bytes!("../../../FLDR-logo.png")),
@@ -155,7 +159,7 @@ impl AssetSource for AtlasAssets {
         paths.extend(
             PHOSPHOR_PATHS
                 .iter()
-                .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", VAULT_FOLDER_ART].iter())
+                .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", "icons/providers/dropbox.svg", "icons/providers/seafile.svg", "icons/providers/google-drive.svg", "icons/providers/onedrive.svg", VAULT_FOLDER_ART].iter())
                 .filter(|name| name.starts_with(path))
                 .map(|name| SharedString::from(*name)),
         );
@@ -174,7 +178,7 @@ mod tests {
         let registry = gpui::AssetRegistry::from(AtlasAssets);
         for path in PHOSPHOR_PATHS
             .iter()
-            .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", VAULT_FOLDER_ART].iter())
+            .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", "icons/providers/dropbox.svg", "icons/providers/seafile.svg", "icons/providers/google-drive.svg", "icons/providers/onedrive.svg", VAULT_FOLDER_ART].iter())
         {
             let bytes = registry
                 .load(path)

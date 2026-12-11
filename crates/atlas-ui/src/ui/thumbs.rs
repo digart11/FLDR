@@ -240,9 +240,14 @@ impl App {
         let inflight = self.shell_icon_inflight.clone();
         inflight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let compact = per_path && !key.to_string_lossy().starts_with("__atlas_shell_folder__");
+        let grid_native = key.to_string_lossy().starts_with("__atlas_grid__");
         self.rt.spawn(async move {
             let tiers = tokio::task::spawn_blocking(move || {
-                crate::shell_thumb::shell_icon_tiers(&source, compact)
+                if grid_native {
+                    crate::shell_thumb::shell_grid_icon_tiers(&source)
+                } else {
+                    crate::shell_thumb::shell_icon_tiers(&source, compact)
+                }
             })
             .await
             .unwrap_or_default();
@@ -265,8 +270,15 @@ impl App {
                 large: imgs[2].clone(),
                 full: imgs[3].clone(),
             })),
+            // Grid-only native artwork: 32, 48 and jumbo, without resampling.
+            3 if key.to_string_lossy().starts_with("__atlas_grid__") && tiers.len() == 3 => Some(Arc::new(crate::icon_theme::MultiResIcon {
+                small: imgs[0].clone(),
+                medium: imgs[1].clone(),
+                large: imgs[2].clone(),
+                full: imgs[2].clone(),
+            })),
             // Compact per-file icon: the 64px tier serves every larger size.
-            2 => Some(Arc::new(crate::icon_theme::MultiResIcon {
+            2 if !key.to_string_lossy().starts_with("__atlas_grid__") => Some(Arc::new(crate::icon_theme::MultiResIcon {
                 small: imgs[0].clone(),
                 medium: imgs[1].clone(),
                 large: imgs[1].clone(),
@@ -310,6 +322,28 @@ impl App {
         path: &std::path::Path,
     ) -> Option<Arc<crate::icon_theme::MultiResIcon>> {
         self.shell_icons.get(&Self::shell_type_icon_key(path)).cloned().flatten()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn shell_grid_icon_key(path: &std::path::Path) -> PathBuf {
+        PathBuf::from(format!("__atlas_grid__{}", Self::shell_type_icon_key(path).to_string_lossy()))
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn shell_grid_icon(&self, path: &std::path::Path) -> Option<Arc<crate::icon_theme::MultiResIcon>> {
+        self.shell_icons.get(&Self::shell_grid_icon_key(path)).cloned().flatten()
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn request_shell_grid_icon(&mut self, path: &std::path::Path) {
+        let type_key = Self::shell_type_icon_key(path);
+        let per_path = !type_key.to_string_lossy().starts_with("__atlas_shell_icon__.");
+        let key = Self::shell_grid_icon_key(path);
+        self.request_shell_icon_tiers(key.clone(), path.to_path_buf(), per_path);
+        // If unavailable or cooling down after a failure, retain the old fallback.
+        if !self.shell_icons.contains_key(&key) {
+            self.request_shell_type_icon(path);
+        }
     }
 
     #[cfg(target_os = "windows")]
