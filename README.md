@@ -8,11 +8,26 @@
 
 A Windows file manager that adapts to the work in front of you. Keep a project open across tabs and panes, give each folder the view it needs, and switch between saved workspaces with their own layouts, bookmarks and appearance.
 
-**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Explore the showcase](SHOWCASE.md) · [Changelog](CHANGELOG.md)
+**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Explore the showcase](SHOWCASE.md) · [Changelog](CHANGELOG.md) · [Features](#features-at-a-glance)
 
 **Portable · Open source · No account required**
 
 ![FLDR showing project folders beside a grid of photo thumbnails](images/fldr-split.png)
+
+## Features at a glance
+
+| Feature | What it helps you do |
+| --- | --- |
+| **Workspace Profiles** | Switch between saved layouts, tabs, panes, bookmarks, and appearance. |
+| **Themes and visual customization** | Tune colors, glass opacity, icons, spacing, and how split panes stand out. |
+| **Miller Columns, Tree, and Branch View** | Follow a deep path, expand a hierarchy, or see files from nested folders in one flat view. |
+| **Quick Preview** | View supported photos, design files, and documents without opening their editors. |
+| **File Information Inspector** | See exact sizes, dates, paths, and available photo metadata in a docked panel. |
+| **Finder and Folder Statistics** | Find files by partial name and check a folder’s size and item counts. |
+| **File Dock** | Stage files from different folders before copying or moving them together. |
+| **Folder Compare** | Spot different or missing files without changing either folder. Optionally verify file contents with SHA-256. |
+| **Batch Rename and Tags** | Rename a selection together or group related files across folders. |
+| **Native Windows integration** | Use Windows Shell menus and native file handling, browse SMB shares, and see supported cloud status badges. |
 
 ## Your Workspace. Your Way.
 
