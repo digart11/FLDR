@@ -2,8 +2,6 @@
 
 All notable changes to FLDR are documented here.
 
-## [Unreleased]
-
 ## [1.1.0]
 
 ### File operations and reliability
