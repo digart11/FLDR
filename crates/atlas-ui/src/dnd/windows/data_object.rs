@@ -2,7 +2,8 @@
 //!
 //! # Formats offered (Phase 1 — real files)
 //! - `CF_HDROP`                — HGLOBAL with `DROPFILES` + UTF-16 path list
-//! - `CFSTR_PREFERREDDROPEFFECT` — HGLOBAL with `DROPEFFECT` (COPY|MOVE)
+//! - `CFSTR_SHELLIDLIST`       — CIDA for link-enabled right drags
+//! - `CFSTR_PREFERREDDROPEFFECT` — copy or move preference for other transfers
 //! - `AtlasInternalSource`       — HGLOBAL with single `0u32` (signals intra-Atlas)
 //!
 //! # Formats consumed (written by target)
@@ -36,7 +37,7 @@ use windows::Win32::System::Ole::{ReleaseStgMedium, CF_HDROP, DROPEFFECT};
 use windows::Win32::UI::Shell::DROPFILES;
 
 use super::clipboard_formats::{
-    cf_atlas_source, cf_performed_drop_effect, cf_preferred_drop_effect,
+    cf_atlas_source, cf_performed_drop_effect, cf_preferred_drop_effect, cf_shell_id_list,
 };
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -82,6 +83,38 @@ unsafe fn build_hdrop(paths: &[PathBuf]) -> isize {
 
     let _ = GlobalUnlock(hglobal);
     hglobal.0 as isize
+}
+
+/// CIDA stores a count, then byte offsets to the parent and each item.
+/// An empty desktop parent makes absolute PIDLs valid even across folders.
+unsafe fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, ILGetSize};
+
+    let count = u32::try_from(paths.len()).ok()?;
+    let header = count.checked_add(2)?.checked_mul(4)?;
+    let mut bytes = vec![0u8; header as usize + 2]; // terminating USHORT for desktop
+    bytes[..4].copy_from_slice(&count.to_le_bytes());
+    bytes[4..8].copy_from_slice(&header.to_le_bytes());
+    for (i, path) in paths.iter().enumerate() {
+        let offset = u32::try_from(bytes.len()).ok()?;
+        let slot = 8 + i * 4;
+        bytes[slot..slot + 4].copy_from_slice(&offset.to_le_bytes());
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+        if pidl.is_null() {
+            return None; // Never offer a partial selection.
+        }
+        let size = ILGetSize(Some(pidl));
+        if size < 2 || offset.checked_add(size).is_none() {
+            ILFree(Some(pidl));
+            return None;
+        }
+        bytes.extend_from_slice(std::slice::from_raw_parts(pidl.cast::<u8>(), size as usize));
+        ILFree(Some(pidl));
+    }
+    Some(bytes)
 }
 
 /// Build an `HGLOBAL` containing arbitrary bytes (e.g. PNG data or a DIB).
@@ -262,12 +295,7 @@ impl AtlasDataObject {
             let paths = Arc::make_mut(&mut paths);
             *paths = atlas_core::fs::paths::normalize_wsl_unc_paths(std::mem::take(paths));
         }
-        let preferred = if allowed.0 & windows::Win32::System::Ole::DROPEFFECT_MOVE.0 != 0 {
-            windows::Win32::System::Ole::DROPEFFECT_MOVE
-        } else {
-            windows::Win32::System::Ole::DROPEFFECT_COPY
-        };
-        Self::with_extras(paths, preferred, performed_effect, None, None)
+        Self::with_extras(paths, allowed, performed_effect, None, None)
     }
 
     /// Like [`Self::new`] but with extra pre-built formats (clipboard image
@@ -284,16 +312,26 @@ impl AtlasDataObject {
     ) -> Option<IDataObject> {
         if paths.is_empty() { return None; }
         let cf_performed = cf_performed_drop_effect();
-        let mut formats = unsafe {
-            let preferred = build_u32_hglobal(allowed.0);
-            let atlas = build_u32_hglobal(0);
-            vec![
-                FormatEntry::new_hglobal(CF_HDROP.0, 0),
-                FormatEntry::new_hglobal(cf_preferred_drop_effect(), preferred),
-                FormatEntry::new_hglobal(cf_atlas_source(), atlas),
-            ]
-        };
-        formats.retain(|f| f.fmt.cfFormat == CF_HDROP.0 || f.hglobal.get() != 0);
+        use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+
+        let mut formats = vec![FormatEntry::new_hglobal(CF_HDROP.0, 0)];
+        if allowed.contains(DROPEFFECT_LINK) {
+            // Right drag: let the Shell menu choose the effect without preferring Move.
+            let id = cf_shell_id_list();
+            if id != 0 {
+                formats.push(FormatEntry::new_hglobal(id, 0));
+            }
+        } else {
+            let preferred = if allowed.contains(DROPEFFECT_MOVE) { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+            let hg = unsafe { build_u32_hglobal(preferred.0) };
+            if hg != 0 {
+                formats.push(FormatEntry::new_hglobal(cf_preferred_drop_effect(), hg));
+            }
+        }
+        let atlas = unsafe { build_u32_hglobal(0) };
+        if atlas != 0 {
+            formats.push(FormatEntry::new_hglobal(cf_atlas_source(), atlas));
+        }
         if let Some(images) = &image_bytes {
             formats.extend(images.ids().map(|cf| FormatEntry::new_hglobal(cf, 0)));
         }
@@ -343,6 +381,10 @@ impl IDataObject_Impl for AtlasDataObject_Impl {
         if entry.hglobal.get() == 0 {
             let global = if entry.fmt.cfFormat == CF_HDROP.0 {
                 unsafe { build_hdrop(&self.paths) }
+            } else if entry.fmt.cfFormat == cf_shell_id_list() {
+                let bytes = unsafe { shell_id_list(&self.paths) }
+                    .ok_or_else(|| Error::from(DV_E_FORMATETC))?;
+                unsafe { build_bytes_hglobal(&bytes) }
             } else {
                 let bytes = self.image_bytes.as_ref().and_then(|images| images.bytes(entry.fmt.cfFormat))
                     .ok_or_else(|| Error::from(DV_E_FORMATETC))?;
