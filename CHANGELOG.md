@@ -2,6 +2,31 @@
 
 All notable changes to FLDR are documented here.
 
+## [1.2.0]
+
+### Windows integration
+
+- Added optional default Windows file manager integration for supported folder opens. Direct Explorer-specific requests may still open File Explorer.
+- Handle incoming folder requests and activate an existing FLDR window where applicable.
+- Make Windows folder associations reversible and add a way to repair portable registration after moving FLDR.
+- Show native Windows file type descriptions in Details, with readable fallbacks where needed.
+- Fix shortcut creation when dragging with the right mouse button from FLDR into Windows Explorer or onto the desktop.
+
+### Navigation and workspace
+
+- Add a native **This PC** overview with **Tiles**, **List**, **Details** and **Icons**, native drive icons and capacity indicators.
+- Improve breadcrumb navigation and the location selector. From a drive root, **Up** now returns to **This PC**.
+- Let users show or hide labels on individual toolbar buttons.
+- Refine Settings navigation buttons with clearer styling and larger click targets.
+- Make **Ctrl+H** the default shortcut for toggling hidden files. Existing custom bindings and disabled shortcuts are preserved.
+- Separate scrollbar behavior for file panes and the sidebar. The sidebar shows scrollbars automatically on hover or while scrolling.
+
+### Context menus
+
+- Remove the embedded search field for a cleaner menu.
+- Put **View** at the top of the background context menu.
+- Improve Shell menu preparation and caching for eligible selections, reducing redundant Shell queries.
+
 ## [1.1.0]
 
 ### File operations and reliability
@@ -107,44 +132,3 @@ First FLDR 1.0 release.
 - JPEG thumbnail and directory-listing improvements benchmarked.
 - Multiple windows and restored tabs tested.
 - Optimized release build verified.
-
----
-
-## Upstream Atlas history
-
-The following entries document releases of the original Atlas project.
-Features described below may have been changed or removed in FLDR.
-
-## [0.1.5] - 2026-11-05
-
-### New
-
-- Settings redesigned as a searchable palette, with French and more languages selectable.
-- Atlas Ember theme, theme editor improvements and new interface icons.
-- Local file conversion with a radial menu, including FLAC, H.264/AAC video and optional Opus.
-- Quick actions ring for converting and acting on selected files.
-- Atlas Free and Atlas Premium. Premium unlocks with a license key, or in-app through the Microsoft Store in regional-price markets.
-
-### Fixed
-
-- Crash on launch caused by some shell extensions, such as Google Drive for desktop (#1, #3).
-- Opening sub-folders on SMB and other cloud connections (#2).
-- Typing into the fields of the add-connection dialog.
-
-### Stability
-
-- Crash reports with symbolized stacks that can be sent from the app.
-- Recovery from worker failures and poisoned locks instead of closing the app.
-
-## [0.1.0] - 2026-10-11
-
-First public alpha.
-
-### Highlights
-
-- Native, GPU-accelerated file manager for Windows built with Rust and GPUI.
-- Grid, List, Details, Miller columns and Tree views; tabs and split panes.
-- Command palette, fuzzy go-to, indexed search and previews.
-- Local file conversion, archives browsed as folders, tags and profiles.
-- Optional first-party extensions (icon themes, thumbnails, Pandoc, Opus, cloud drives, document previews).
-- Experimental Linux packaging (Debian/Ubuntu, Fedora/openSUSE, Arch, portable); not yet a supported release.

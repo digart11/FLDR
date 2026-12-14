@@ -12,22 +12,37 @@ A Windows file manager that adapts to the work in front of you. Keep a project o
 
 **Portable · Open source · No account required**
 
-![FLDR showing project folders beside a grid of photo thumbnails](images/fldr-split.png)
+![FLDR workspace in Grid view with project folders, photo thumbnails and folder sizes](images/fldr-workspace-grid.png)
 
 ## Features at a glance
 
 | Feature | What it helps you do |
 | --- | --- |
-| **Workspace Profiles** | Switch between saved layouts, tabs, panes, bookmarks, and appearance. |
-| **Themes and visual customization** | Tune colors, glass opacity, icons, spacing, and how split panes stand out. |
-| **Miller Columns, Tree, and Branch View** | Follow a deep path, expand a hierarchy, or see files from nested folders in one flat view. |
-| **Quick Preview** | View supported photos, design files, and documents without opening their editors. |
-| **File Information Inspector** | See exact sizes, dates, paths, and available photo metadata in a docked panel. |
-| **Finder and Folder Statistics** | Find files by partial name and check a folder’s size and item counts. |
-| **File Dock** | Stage files from different folders before copying or moving them together. |
-| **Folder Compare** | Spot different or missing files without changing either folder. Optionally verify file contents with SHA-256. |
-| **Batch Rename and Tags** | Rename a selection together or group related files across folders. |
-| **Native Windows integration** | Use Windows Shell menus and native file handling, browse SMB shares, and see supported cloud status badges. |
+| **Workspace profiles** | Switch between saved layouts, tabs, panes, bookmarks and appearance. |
+| **Tabs, split panes and windows** | Keep related folders side by side, detach tabs and restore previous sessions. |
+| **Themes and visual customization** | Tune colors, glass opacity, icons, spacing and pane emphasis. |
+| **Toolbar and labels** | Show text on individual toolbar buttons and leave the rest icon-only. |
+| **This PC** | See drives, native icons and storage capacity in Tiles, List, Details or Icons. |
+| **Breadcrumbs and location selector** | Jump back through a path, switch locations or go Up from a drive root to This PC. |
+| **Flexible folder views** | Browse in Grid, List or Details; follow paths in Miller Columns, expand a Tree or flatten subfolders with Branch View. |
+| **Quick Preview** | Open a larger preview of supported photos, design files and documents without launching an editor. |
+| **File Information Inspector** | Keep sizes, dates, paths and available photo metadata in a docked panel. |
+| **File conversion and image tools** | Convert supported formats or batch resize, rotate, compress and strip metadata from eligible images. |
+| **Finder and Command Palette** | Find files by partial name or look up a command without hunting through menus. |
+| **File Dock** | Stage files from several locations before copying or moving them together. |
+| **Folder Compare and Folder Statistics** | Inspect folder differences, optionally verify contents with SHA-256, and see folder sizes and item counts. |
+| **Batch Rename and Tags** | Rename selections together or group related files across folders. |
+| **Archives, network and cloud folders** | Browse supported archives, SMB shares and local sync folders with supported status badges. |
+| **Native Windows file handling** | Use Windows file type descriptions, use native Shell menus and optionally send supported folder opens to FLDR. |
+| **Fast Recycle** | Recycle eligible local items using an optimized path. |
+
+## Windows integration and navigation in 1.2.0
+
+Make FLDR your default file manager for **supported Windows folder opens**, if you want. Incoming folder requests can activate your existing FLDR window. Folder associations are reversible, and portable registration can be repaired if you move FLDR. Requests that explicitly require File Explorer may still open it.
+
+Start from **This PC** to see your drives and free space, navigate through the improved breadcrumbs, or go **Up** from a drive root to get back to the overview. In **Details**, the Type column uses Windows file type descriptions. Context menus are cleaner, with **View** first when you right-click the background. Toolbar labels can be set one button at a time.
+
+[Explore This PC and navigation](SHOWCASE.md#this-pc-and-breadcrumbs) · [See all 1.2.0 changes](CHANGELOG.md#120)
 
 ## Your Workspace. Your Way.
 
@@ -53,9 +68,29 @@ Open an expanded preview of supported photos, design files and documents without
 
 Keep the right-hand Inspector open while you browse. See exact file size, location and dates alongside the file list. Supported photos can show camera metadata, and folders can show calculated sizes and item counts.
 
-![Docked File Information Inspector beside the file list](images/fldr-preview.png)
+[See how the Inspector differs from the docked image preview](SHOWCASE.md#file-information-inspector).
 
-*The docked Inspector follows your selection without covering the file list.*
+## File Conversion & Image Tools
+
+Convert a design into a PNG, resize photos for delivery or strip supported metadata before sharing. Select one file or a batch and use FLDR’s **Convert** and **Actions** menus without opening an editor. Outputs are written as new files; the originals stay intact.
+
+![FLDR conversion wheel with JPEG selected and output settings visible](images/fldr-convert-png-to-jpeg.png)
+
+*Convert a PNG to JPEG and choose the quality, maximum size and destination before exporting.*
+
+- **Convert formats:** use built-in routes such as PSD to PNG or supported conversions among PNG, JPEG, WebP and BMP.
+- **Process images in batches:** resize or rotate supported still images; compress or remove metadata from eligible JPEG and PNG files.
+- **Optional tools:** the core image tools work without a separate converter. Other routes depend on installed tools or Windows codecs; for example, optional Opus encoding uses `opusenc`, and PDF compression uses Ghostscript.
+
+<details>
+<summary>Supported image actions and formats</summary>
+
+| Action | Supported inputs |
+| --- | --- |
+| Resize by longest edge or rotate left/right | Supported still JPEG, PNG, WebP and BMP images |
+| Compress or remove metadata | Supported JPEG and PNG images |
+
+</details>
 
 ## Advanced File Management
 
@@ -67,7 +102,7 @@ Collect files from several locations in a temporary sidebar shelf. Navigate to t
 
 See what differs and what exists on only one side without changing either folder. Use SHA-256 when you need to distinguish a metadata match from identical file contents.
 
-![FLDR showing matching, different and one-sided entries in Folder Compare](images/fldr-compare.png)
+![Folder Compare marks matching files and items present on only one side](images/fldr-folder-compare-120.png)
 
 ### Finder and Folder Statistics
 
@@ -81,7 +116,7 @@ Find a file from a fragment of its name. Check how much space a folder uses and 
 
 ## Native Windows Integration
 
-Use Windows Shell context menus and native file handling, with no separate copy manager required. Browse SMB shares and local cloud folders, and see supported Windows shortcut and cloud status badges. FLDR runs alongside File Explorer; Win+E integration is optional.
+Use Windows Shell context menus and native file handling, with no separate copy manager required. Browse SMB shares and local cloud folders, and see supported Windows shortcut and cloud status badges. Default file manager and Win+E integration are optional. File Explorer remains available.
 
 ## Download and run
 
@@ -91,4 +126,4 @@ Download the **Windows x64 ZIP** under **Assets**, extract the entire archive, a
 
 ## Source and credits
 
-FLDR is an independent project based on [Atlas](https://github.com/neondeex/atlas-filemanager), licensed under **GNU AGPL v3.0 or later**. Original Atlas contributors, LW’s earlier modifications, digART’s FLDR modifications and branding, and third-party licenses are credited in [NOTICE](NOTICE), [LICENSE](LICENSE) and the [legal notices](legal).
+FLDR is developed by digART and based on [Atlas](https://github.com/neondeex/atlas-filemanager). It is licensed under **GNU AGPL v3.0 or later**. See [LICENSE](LICENSE), [NOTICE](NOTICE) and the [legal notices](legal) for full credits and third-party license information.
