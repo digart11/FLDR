@@ -8,7 +8,7 @@
 
 A Windows file manager that adapts to the work in front of you. Keep a project open across tabs and panes, give each folder the view it needs, and switch between saved workspaces with their own layouts, bookmarks and appearance.
 
-**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Explore the showcase](SHOWCASE.md) · [Changelog](CHANGELOG.md) · [Features](#features-at-a-glance)
+**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Screenshots](#windows-integration-and-navigation-in-120) · [Changelog](CHANGELOG.md) · [Features](#features-at-a-glance)
 
 **Portable · Open source · No account required**
 
@@ -42,13 +42,19 @@ Make FLDR your default file manager for **supported Windows folder opens**, if y
 
 Start from **This PC** to see your drives and free space, navigate through the improved breadcrumbs, or go **Up** from a drive root to get back to the overview. In **Details**, the Type column uses Windows file type descriptions. Context menus are cleaner, with **View** first when you right-click the background. Toolbar labels can be set one button at a time.
 
-[Explore This PC and navigation](SHOWCASE.md#this-pc-and-breadcrumbs) · [See all 1.2.0 changes](CHANGELOG.md#120)
+![This PC showing two drives with native icons and free-space bars](images/fldr-this-pc.webp)
+
+*This PC shows native drive icons and available space.*
 
 ## Your Workspace. Your Way.
 
 Keep research, assets and deliverables together in one window. Split it when two locations need to stay in view, or pull a tab into its own window. Save a workspace for each project and return to the layout you left.
 
 Choose **Miller Columns** to follow a folder path without losing sight of its parents, **Tree** to expand a hierarchy in place, or **Grid, List and Details** to suit what’s in the folder. FLDR can remember a folder’s view and sort order.
+
+![Details view with Windows file types, folder statistics and labeled toolbar buttons](images/fldr-workspace-details.png)
+
+*Details shows native file types and folder counts. The toolbar mixes labeled and icon-only controls.*
 
 ## Extensive Visual Customization
 
@@ -58,17 +64,25 @@ Build a bright, compact workspace for dense lists, a quiet solid-dark layout for
 | :---: | :---: |
 | ![FLDR Large Icons on a colored glass surface](images/fldr-large-icons.png) | ![FLDR Details view with alternating rows](images/fldr-details.png) |
 
-[See the appearance controls](SHOWCASE.md#appearance-and-workspaces)
+![FLDR’s appearance controls in a dark theme](images/fldr-settings.png)
 
 ## Quick Preview
 
-Open an expanded preview of supported photos, design files and documents without launching their editors. Inspect a PSD or supported camera RAW, check a document, or choose the right shot before opening it.
+Open an expanded preview of supported photos, design files and documents without launching their editors. Inspect a PSD or supported camera RAW, check a document, or choose the right shot before opening it. For a preview that stays beside the file list, use the docked image preview.
+
+![A postcard shown in FLDR’s docked image preview beside the file list](images/fldr-docked-preview.png)
+
+*Docked image preview, separate from the expanded Quick Preview.*
 
 ## File Information Inspector
 
 Keep the right-hand Inspector open while you browse. See exact file size, location and dates alongside the file list. Supported photos can show camera metadata, and folders can show calculated sizes and item counts.
 
-[See how the Inspector differs from the docked image preview](SHOWCASE.md#file-information-inspector).
+For a quick read without opening the Inspector, the **status bar** can show file size, image dimensions and camera settings.
+
+![FLDR status bar showing a selected NEF file, its dimensions and camera settings](images/fldr-raw-status-bar.svg)
+
+*Status bar detail for a selected NEF file.*
 
 ## File Conversion & Image Tools
 
@@ -98,17 +112,26 @@ Convert a design into a PNG, resize photos for delivery or strip supported metad
 
 Collect files from several locations in a temporary sidebar shelf. Navigate to the destination first, then copy or move the set when you’re ready. Parking files leaves the originals where they are.
 
+<img src="images/fldr-file-dock-scrolling.png" width="219" alt="File Dock showing the scrollbar for a long staged list">
+
 ### Folder Compare
 
 See what differs and what exists on only one side without changing either folder. Use SHA-256 when you need to distinguish a metadata match from identical file contents.
 
 ![Folder Compare marks matching files and items present on only one side](images/fldr-folder-compare-120.png)
 
-### Finder and Folder Statistics
+### Folder Statistics
 
-Find a file from a fragment of its name. Check how much space a folder uses and how many files and subfolders it contains before you move or archive it. [See Folder Statistics in the showcase](SHOWCASE.md#collect-compare-and-organize).
+Check how much space a folder uses and how many files and subfolders it contains before you move or archive it.
 
-[Explore Branch View, Batch Rename, Tags, archive browsing and more](SHOWCASE.md)
+![Details view showing calculated folder sizes and file and folder counts](images/fldr-folder-statistics.png)
+
+### Find and organize
+
+- **Finder:** look up a file from a fragment of its name, filter the current folder, or search through subfolders.
+- **Batch Rename:** rename a selection together or add numbered sequences.
+- **Tags:** group and find related files even when they live in different folders.
+- **Archives:** browse supported ZIP, RAR, 7z and TAR archives as folders, or create a ZIP from a selection.
 
 ## Performance
 
