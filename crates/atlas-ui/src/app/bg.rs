@@ -190,9 +190,9 @@ impl App {
             .chain(self.vault.iter().map(|d| if d.busy { Duration::from_millis(100) }
                 else { Duration::from_secs(300).saturating_sub(d.last_activity.elapsed()) }))
             .min();
-        if let Some(menu) = self.ctx_menu.as_ref().filter(|_| self.command_shortcut_capture.is_none()) {
-            let until_blink = Duration::from_millis(530 - (menu.input.blink_epoch.elapsed().as_millis() % 530) as u64);
-            deadline = Some(deadline.map_or(until_blink, |d| d.min(until_blink)));
+        if let Some(menu) = self.ctx_menu.as_ref().filter(|menu| menu.loading) {
+            let timeout = Duration::from_secs(5).saturating_sub(menu.opened_at.elapsed());
+            deadline = Some(deadline.map_or(timeout, |d| d.min(timeout)));
         }
         if self.state.batch_rename.is_some() {
             let until_blink = Duration::from_millis(530 - (self.batch_blink_origin.elapsed().as_millis() % 530) as u64);
@@ -1288,6 +1288,11 @@ impl App {
                     // Only the panes showing this path care about the texture;
                     // notify_all here repainted every pane per decoded thumbnail.
                     let tabs = self.affected_tabs_for_path(&path);
+                    if path.is_absolute() && path.parent().is_none() {
+                        info.notify_panes.extend(self.state.pane_tree.visible_panes().into_iter().filter(|id|
+                            self.tab_data_for(*id).is_some_and(|tab|
+                                tab.location == atlas_model::location::Location::ThisPc)));
+                    }
                     // The folder preview's ring shows this file's thumbnail.
                     if self
                         .shown_preview_path(self.state.focused_tile)
@@ -1298,7 +1303,9 @@ impl App {
                     #[cfg(windows)]
                     let recycle_icon = path == Self::shell_recycle_bin_icon_key();
                     #[cfg(windows)]
-                    if Self::is_seafile_icon_key(&path) {
+                    if path == Self::this_pc_icon_key() { info.notify_all = true; }
+                    #[cfg(windows)]
+                    if Self::is_seafile_icon_key(&path) || path == Self::this_pc_icon_key() {
                         info.changed = true;
                     }
                     self.apply_grid_thumbnail(path, rgba, width, height);

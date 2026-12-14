@@ -283,11 +283,11 @@ impl App {
         // Re-apply zoom so Root's per-frame set_rem_size(theme.font_size) picks up
         // the user's scale instead of the theme default (px(16.)).
         Theme::global_mut(cx).font_size = gpui::px(16.0 * self.state.settings.global_zoom);
-        // Always show scrollbar on hover (not only while scrolling) and boost thumb
+        // Browsing panes override this with Always. Boost thumb
         // opacity so it's actually visible against glass backgrounds.
         {
             let t = Theme::global_mut(cx);
-            t.scrollbar_show = ScrollbarShow::Always;
+            t.scrollbar_show = ScrollbarShow::Hover;
             // The text caret follows the foreground: it must read on every theme
             // (the default falls back to the accent, which can vanish on a tinted row).
             t.caret = t.foreground;

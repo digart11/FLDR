@@ -462,6 +462,8 @@ impl Element for DetailsBodyElement {
                     );
                     let shortcut_target = if shortcut_previews.is_empty() { None } else { shortcut_previews.get(&entry.path()).cloned() };
                     let mut hash = std::collections::hash_map::DefaultHasher::new();
+                    #[cfg(windows)]
+                    super::details::type_version().hash(&mut hash);
                     shape_key.hash(&mut hash); shortcut_target.hash(&mut hash); app.state.settings.show_known_file_extensions.hash(&mut hash); shape_key = hash.finish();
                     let mut folders_text = "\u{2014}".to_string();
                     let mut files_text = "\u{2014}".to_string();
@@ -565,7 +567,7 @@ impl Element for DetailsBodyElement {
                                 DetailsColumn::Folders => b.folders_text.clone().into(),
                                 DetailsColumn::Files => b.files_text.clone().into(),
                                 DetailsColumn::Modified => crate::ui::views::details::entry_display_date(&entry).clone().into(),
-                                DetailsColumn::Type => crate::ui::views::details::entry_type_label(&entry).clone().into(),
+                                DetailsColumn::Type => crate::ui::views::details::display_type(&entry).into(),
                             };
                             let run = TextRun {
                                 len: text.len(),

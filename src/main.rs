@@ -43,11 +43,18 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 fn main() {
     let app_started = std::time::Instant::now();
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--help" || arg == "-h") {
-        println!("FLDR [PATH ...]\n  --version            Show this build's version information\n  --register-explorer  Enable/update the owned Windows Win+E handler\n  --restore-explorer   Restore the original Windows Win+E handler\n  --help, -h           Show this help");
+        println!("FLDR [PATH ...]\n  --open-folder PATH   Open a folder in a running FLDR window if available\n  --select FILE        Open its containing folder and select the file\n  --restore-folders    Restore the original folder and drive associations\n  --version            Show this build's version information\n  --register-explorer  Enable/update the owned Windows Win+E handler\n  --restore-explorer   Restore the original Windows Win+E handler\n  --help, -h           Show this help");
         return;
     }
     #[cfg(windows)]
     if let Some(command) = std::env::args_os().nth(1) {
+        if command == "--restore-folders" {
+            if let Err(error) = atlas_win_space::integration::set_manager_enabled(false) {
+                eprintln!("FLDR folder restoration: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         let enabled = if command == "--restore-explorer" { Some(false) }
             else if command == "--register-explorer" { Some(true) } else { None };
         if let Some(enabled) = enabled {
@@ -70,6 +77,10 @@ fn main() {
         return;
     }
 
+    #[cfg(all(windows, not(feature = "conversion-lab")))]
+    if let Err(error) = atlas_win_space::integration::refresh_manager() {
+        eprintln!("FLDR folder registration refresh: {error}");
+    }
     #[cfg(all(windows, not(feature = "conversion-lab")))]
     if let Err(error) = atlas_win_space::integration::refresh_renamed_registration() {
         eprintln!("FLDR Explorer registration refresh: {error}");

@@ -58,7 +58,7 @@ pub(crate) const COMMANDS: &[CommandMeta] = &[
     CommandMeta::remappable("nav.refresh", Some("f5")),
     #[cfg(target_os = "windows")]
     CommandMeta::remappable("nav.recycle-bin", None),
-    CommandMeta::remappable("view.hidden", Some("ctrl-.")),
+    CommandMeta::remappable("view.hidden", Some("ctrl-h")),
     CommandMeta::remappable("view.vim-mode", None),
     CommandMeta::remappable("view.inspector", Some("ctrl-i")),
     CommandMeta::remappable("view.branch-view", Some("ctrl-b")),

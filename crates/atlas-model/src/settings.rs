@@ -68,6 +68,20 @@ pub enum PlacesLayout {
     Icons,
 }
 
+/// This PC never changes the view mode of a filesystem folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub enum PcView {
+    #[default]
+    Tiles,
+    List,
+    Details,
+    Icons,
+}
+
+impl PcView {
+    pub const ALL: [Self; 4] = [Self::Tiles, Self::List, Self::Details, Self::Icons];
+}
+
 /// The subset of view/layout knobs that are saved *per profile* (sizes, view
 /// mode, panel visibility, zoom). [`Settings`] holds the live working copy the UI
 /// reads; switching profiles swaps this block in and out via
@@ -76,6 +90,8 @@ pub enum PlacesLayout {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default = "Workspace::saved_defaults")]
 pub struct Workspace {
+    pub pc_view: PcView,
+    pub toolbar_label_overrides: std::collections::BTreeMap<String, bool>,
     pub file_selection_opacity: f32,
     pub shortcut_target_opacity: f32,
     pub show_hidden: bool,
@@ -112,6 +128,8 @@ impl Default for Workspace {
 impl Workspace {
     pub(crate) fn saved_defaults() -> Self {
         Self {
+            pc_view: PcView::Tiles,
+            toolbar_label_overrides: Default::default(),
             file_selection_opacity: 0.30,
             shortcut_target_opacity: 0.25,
             show_hidden: false,
@@ -161,6 +179,8 @@ pub struct Settings {
     pub sidebar_drives_height: Option<f32>,
     pub places_layout: PlacesLayout,
     pub toolbar_labels: bool,
+    pub toolbar_label_overrides: std::collections::BTreeMap<String, bool>,
+    pub pc_view: PcView,
     pub toolbar_order: Vec<String>,
     #[serde(default)]
     pub toolbar_new_actions_initialized: bool,
@@ -206,6 +226,8 @@ pub struct Settings {
     /// window closes, so the next launch restores it. Off = the last explicit
     /// save (theme change, manual "Save Session" command) still applies.
     pub autosave_session: bool,
+    #[serde(default)]
+    pub start_this_pc: bool,
     /// Visually de-emphasize panes other than the focused pane.
     pub dim_inactive_panes: bool,
     pub active_pane_highlight: bool,
@@ -325,9 +347,32 @@ impl Settings {
     pub fn single_click_opens_folder(&self, is_dir: bool, clicks: usize, modified: bool) -> bool {
         self.single_click_folders_only && is_dir && clicks == 1 && !modified
     }
+    /// Old profiles used a single flag for the ordered buttons. Comparison
+    /// and pinned commands were always icon-only.
+    pub fn toolbar_label(&self, id: &str) -> bool {
+        self.toolbar_label_overrides.get(id).copied().unwrap_or_else(||
+            self.toolbar_labels && id != "compare" && !id.starts_with("pin:"))
+    }
+
+    pub fn set_toolbar_label(&mut self, id: &str, show: bool) {
+        self.toolbar_label_overrides.insert(id.to_string(), show);
+    }
+
+    pub fn set_all_toolbar_labels(&mut self, pins: &[String], show: bool) {
+        for id in Self::default().toolbar_order {
+            self.set_toolbar_label(&id, show);
+        }
+        self.set_toolbar_label("compare", show);
+        for id in pins {
+            self.set_toolbar_label(&format!("pin:{id}"), show);
+        }
+    }
+
     /// Snapshot the per-profile view/layout knobs out of the live settings.
     pub fn workspace(&self) -> Workspace {
         Workspace {
+            pc_view: self.pc_view,
+            toolbar_label_overrides: self.toolbar_label_overrides.clone(),
             file_selection_opacity: self.file_selection_alpha(),
             shortcut_target_opacity: shortcut_alpha(self.shortcut_target_opacity),
             show_hidden: self.show_hidden,
@@ -350,6 +395,8 @@ impl Settings {
     /// Overlay a profile's saved knobs onto the live settings. Truly global
     /// fields (`language`, `disable_animations`) are left intact.
     pub fn apply_workspace(&mut self, ws: &Workspace) {
+        self.pc_view = ws.pc_view;
+        self.toolbar_label_overrides.clone_from(&ws.toolbar_label_overrides);
         self.file_selection_opacity = selection_alpha(ws.file_selection_opacity);
         self.shortcut_target_opacity = shortcut_alpha(ws.shortcut_target_opacity);
         self.show_hidden = ws.show_hidden;
@@ -419,6 +466,8 @@ impl Settings {
             sidebar_drives_height: None,
             places_layout: PlacesLayout::List,
             toolbar_labels: false,
+            toolbar_label_overrides: Default::default(),
+            pc_view: PcView::Tiles,
             toolbar_order: ["copy", "cut", "paste", "rename", "delete", "new-folder", "new-text-file", "properties", "terminal", "size", "branch"]
                 .into_iter().map(str::to_owned).collect(),
             toolbar_new_actions_initialized: true,
@@ -449,6 +498,7 @@ impl Settings {
             show_titlebar: true,
             eco_mode: true,
             autosave_session: true,
+            start_this_pc: false,
             dim_inactive_panes: false,
             active_pane_highlight: true,
             active_pane_highlight_strength: 4.0,

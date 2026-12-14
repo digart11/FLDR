@@ -18,7 +18,7 @@ struct DriveCache {
 static DRIVE_CACHE: OnceLock<Arc<Mutex<DriveCache>>> = OnceLock::new();
 
 /// A mounted volume with capacity info, used to render a fullness bar in the sidebar.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveInfo {
     /// Human label (volume name, or the mount point basename / drive root as fallback).
     pub label: String,
@@ -62,17 +62,53 @@ fn drive_snapshot(refresh: bool) -> Vec<DriveInfo> {
         std::thread::spawn(move || {
             let drives = list_drives_internal();
             let mut cache = worker_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(windows)]
+            let drives = drives.into_iter().map(|mut drive| {
+                if drive.is_network {
+                    if let Some(old) = cache.drives.iter().find(|old| old.is_network
+                        && old.mount_point == drive.mount_point && old.label == drive.label) {
+                        drive.total_bytes = old.total_bytes;
+                        drive.available_bytes = old.available_bytes;
+                    }
+                }
+                drive
+            }).collect();
             *cache = DriveCache { updated: Some(Instant::now()), drives, pending: false };
+            #[cfg(windows)]
+            for drive in cache.drives.iter().filter(|drive| drive.is_network) {
+                probe_mapping(worker_cache.clone(), drive.clone());
+            }
         });
     }
     cache.drives.clone()
+}
+
+// Never hold the snapshot lock across network I/O. Bound outstanding probes
+// to one per letter even when Windows takes minutes to time out.
+#[cfg(windows)]
+fn probe_mapping(cache: Arc<Mutex<DriveCache>>, drive: DriveInfo) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PROBES: AtomicU32 = AtomicU32::new(0);
+    let bit = 1 << (drive.mount_point.as_os_str().as_encoded_bytes()[0] - b'A');
+    if PROBES.fetch_or(bit, Ordering::Relaxed) & bit != 0 { return; }
+    std::thread::spawn(move || {
+        let stats = fs2::statvfs(&drive.mount_point);
+        let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(current) = cache.drives.iter_mut().find(|item| item.is_network
+            && item.mount_point == drive.mount_point && item.label == drive.label)
+        {
+            current.total_bytes = stats.as_ref().map_or(0, |s| s.total_space());
+            current.available_bytes = stats.as_ref().map_or(0, |s| s.available_space());
+        }
+        PROBES.fetch_and(!bit, Ordering::Relaxed);
+    });
 }
 
 fn list_drives_internal() -> Vec<DriveInfo> {
     let started = Instant::now();
     let drives = collect_local_drives();
     #[cfg(windows)]
-    let drives = drives.into_iter().chain(collect_network_drives()).collect();
+    let drives = collect_network_drives().into_iter().chain(drives).collect();
     let mut drives: Vec<_> = drives;
     drives.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
     drives.dedup_by(|a, b| a.mount_point == b.mount_point);

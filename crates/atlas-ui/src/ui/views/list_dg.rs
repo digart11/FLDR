@@ -37,7 +37,7 @@ use crate::ui::layout_region::{
     layout_region, timed_layout_region, PANE_CRUMBS_TIMINGS, PANE_VIEWPORT_TIMINGS,
 };
 use crate::ui::root::{ctrl_scroll, pane_bounds_recorder, zone_recorder};
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::scroll::{ScrollableElement, ScrollbarAxis, ScrollbarShow};
 use crate::ui::selection_checkbox;
 use crate::ui::surface::{
     paint_rounded, paint_svg_icon, shape_text_truncated, text_origin_y, Slot,
@@ -1362,7 +1362,7 @@ impl App {
                 })
                 .child(layout_region(
                     "pane.viewport_body",
-                    div().size_full().relative().child(inner).horizontal_scrollbar(&base_scroll),
+                    div().size_full().relative().child(inner).scrollbar_with_visibility(&base_scroll, ScrollbarAxis::Horizontal, Some(ScrollbarShow::Always)),
                 )),
         ))
         .into_any_element()

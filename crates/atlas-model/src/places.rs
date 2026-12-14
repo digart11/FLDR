@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub enum PlaceTarget {
     Folder(PathBuf),
     RecycleBin,
+    ThisPc,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -30,6 +31,7 @@ impl Place {
     pub fn key(&self) -> Option<String> {
         match &self.target {
             PlaceTarget::Folder(path) => normalized_path(&path.to_string_lossy()),
+            PlaceTarget::ThisPc => Some("this-pc".into()),
             PlaceTarget::RecycleBin => Some("recycle-bin".into()),
         }
     }

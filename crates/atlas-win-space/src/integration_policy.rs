@@ -1,4 +1,4 @@
-//! Win+E ownership policy, shared by the Win32 adapter and an in-memory test registry.
+//! Windows integration ownership policy, shared by the Win32 adapter and an in-memory test registry.
 use super::{command, Value, DELEGATE};
 use std::{io, path::Path};
 
@@ -7,6 +7,7 @@ pub(super) enum Slot {
     Target,
     Current,
     Legacy,
+    Association(&'static str),
 }
 
 pub(super) trait Registry {
@@ -24,13 +25,13 @@ struct Backup {
 fn conflict() -> io::Error {
     io::Error::new(
         io::ErrorKind::AlreadyExists,
-        "Win+E has an unknown, changed, or ambiguous owner; its handler and backups were preserved",
+        "Windows integration has an unknown, changed, or ambiguous owner; its handler and backups were preserved",
     )
 }
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Incomplete or invalid Win+E backup; no changes made",
+        "Incomplete or invalid integration backup; no changes made",
     )
 }
 fn owner_name(slot: Slot) -> &'static str {
@@ -156,22 +157,29 @@ fn apply(registry: &mut impl Registry, changes: &[Change]) -> io::Result<()> {
             return Err(conflict());
         }
     }
-    let mut expected_target = target(registry)?;
+    // Folder registration has no dependency on the separate Win+E handler.
+    let read_target = |r: &_| if changes.iter().any(|c| c.slot == Slot::Target) {
+        target(r)
+    } else {
+        Ok((None, None))
+    };
+    let mut expected_target = read_target(registry)?;
     for (index, change) in changes.iter().enumerate() {
         // A takeover between writes must not be hidden by our next write or
         // rollback. Keep the recovery certificate if another writer intervenes.
-        if target(registry)? != expected_target
+        if read_target(registry)? != expected_target
             || registry.get(change.slot, change.name)? != change.before
         {
             return Err(conflict());
         }
         if let Err(error) = registry.set(change.slot, change.name, change.after.as_ref()) {
             for undo in changes[..index].iter().rev() {
-                if target(registry)? != expected_target {
+                if read_target(registry)? != expected_target
+                    || registry.get(undo.slot, undo.name)? != undo.after {
                     return Err(conflict());
                 }
                 if let Err(rollback) = registry.set(undo.slot, undo.name, undo.before.as_ref()) {
-                    return Err(io::Error::other(format!("Win+E update failed: {error}; rollback failed: {rollback}; recovery metadata retained")));
+                    return Err(io::Error::other(format!("Integration update failed: {error}; rollback failed: {rollback}; recovery metadata retained")));
                 }
                 if undo.slot == Slot::Target {
                     if undo.name.is_empty() {
@@ -303,6 +311,110 @@ pub(super) fn refresh(registry: &mut impl Registry, executable: &Path) -> io::Re
     Ok(false)
 }
 
+// Set only the default verb of real directories and drives. Never shadow
+// Folder, open, explore or DelegateExecute (all used by the namespace Shell).
+struct Class {
+    shell: Slot,
+    verb: Slot,
+    handler: Slot,
+    explorer: Slot,
+    explorer_handler: Slot,
+    original: &'static str,
+}
+macro_rules! class {
+    ($name:literal) => {
+        Class {
+            shell: Slot::Association(concat!(r"Software\Classes\", $name, r"\shell")),
+            verb: Slot::Association(concat!(r"Software\Classes\", $name, r"\shell\FLDR.open")),
+            handler: Slot::Association(concat!(r"Software\Classes\", $name, r"\shell\FLDR.open\command")),
+            explorer: Slot::Association(concat!(r"Software\Classes\", $name, r"\shell\FLDR.explorer")),
+            explorer_handler: Slot::Association(concat!(r"Software\Classes\", $name, r"\shell\FLDR.explorer\command")),
+            original: $name,
+        }
+    };
+}
+const CLASSES: [Class; 2] = [class!("Directory"), class!("Drive")];
+const MANAGER: Slot = Slot::Association(r"Software\FLDR\Integration\FileManager");
+const VERB: &str = "FLDR.open";
+
+fn verbs(class: &Class, owner: &Value) -> io::Result<[(Slot, Value); 4]> {
+    let quoted = owner.text_value().ok_or_else(invalid)?;
+    let path = quoted.strip_prefix('"').and_then(|s| s.strip_suffix('"')).ok_or_else(invalid)?;
+    if command(Path::new(path))? != *owner { return Err(invalid()); }
+    // The trailing dot protects drive roots from backslash-quote parsing.
+    let mut explorer = Value::text(r#""%SystemRoot%\explorer.exe" /n,"%1""#);
+    explorer.kind = 2; // REG_EXPAND_SZ
+    Ok([
+        (class.verb, Value::text("Open in FLDR")),
+        (class.handler, Value::text(&format!(r#"{quoted} --open-folder "%1\.""#))),
+        (class.explorer, Value::text("Open in Windows Explorer")),
+        (class.explorer_handler, explorer),
+    ])
+}
+
+pub(super) fn manager_owner(registry: &impl Registry) -> io::Result<Option<Value>> {
+    let owner = registry.get(MANAGER, "Owner")?;
+    for class in &CLASSES {
+        let saved = registry.get(MANAGER, class.original)?;
+        if saved.is_some() != owner.is_some() { return Err(invalid()); }
+        if let Some(saved) = saved { unpack(saved)?; }
+        if let Some(owner) = &owner {
+            for (slot, value) in verbs(class, owner)? {
+                if registry.get(slot, "")? != Some(value) { return Err(conflict()); }
+            }
+        }
+    }
+    Ok(owner)
+}
+
+pub(super) fn manager_active(registry: &impl Registry) -> io::Result<bool> {
+    let Some(_) = manager_owner(registry)? else { return Ok(false) };
+    for class in &CLASSES {
+        if registry.get(class.shell, "")? != Some(Value::text(VERB)) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+pub(super) fn set_manager(registry: &mut impl Registry, exe: &Path, on: bool) -> io::Result<()> {
+    let old = manager_owner(registry)?;
+    if !on && old.is_none() { return Ok(()); }
+    let owner = command(exe)?;
+    let mut changes = Vec::new();
+    let mut add = |slot, name, before: Option<Value>, after: Option<Value>| {
+        changes.push(Change { slot, name, before, after });
+    };
+    // Backups precede installation. Restore defaults before removing verbs.
+    if on { add(MANAGER, "Owner", old.clone(), Some(owner.clone())); }
+    for class in &CLASSES {
+        let current = registry.get(class.shell, "")?;
+        let saved = registry.get(MANAGER, class.original)?;
+        if old.is_none() {
+            if current == Some(Value::text(VERB)) || saved.is_some() { return Err(conflict()); }
+            add(MANAGER, class.original, None, Some(pack(current.as_ref())));
+        } else if on && current != Some(Value::text(VERB)) {
+            return Err(conflict());
+        }
+        if !on && current == Some(Value::text(VERB)) {
+            add(class.shell, "", current.clone(), unpack(saved.clone().ok_or_else(invalid)?)?);
+        }
+        let expected = old.as_ref().map(|value| verbs(class, value)).transpose()?;
+        for (i, (slot, value)) in verbs(class, &owner)?.into_iter().enumerate() {
+            let before = expected.as_ref().map(|verbs| verbs[i].1.clone());
+            if registry.get(slot, "")? != before || registry.get(slot, DELEGATE)?.is_some() {
+                return Err(conflict());
+            }
+            add(slot, "", before, on.then_some(value));
+        }
+        if on {
+            add(class.shell, "", current, Some(Value::text(VERB)));
+        } else {
+            add(MANAGER, class.original, saved, None);
+        }
+    }
+    if !on { add(MANAGER, "Owner", old, None); }
+    apply(registry, &changes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +449,65 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn private_verb_conflict_and_partial_backup_are_preserved() {
+        let mut r = Memory::default();
+        r.set(CLASSES[1].handler, "", Some(&Value::text("foreign"))).unwrap();
+        let before = r.values.clone();
+        assert!(set_manager(&mut r, Path::new(EXE), true).is_err());
+        assert_eq!(before, r.values);
+        let mut r = Memory::default();
+        set_manager(&mut r, Path::new(EXE), true).unwrap();
+        r.set(MANAGER, "Drive", None).unwrap();
+        let before = r.values.clone();
+        assert!(set_manager(&mut r, Path::new(EXE), false).is_err());
+        assert_eq!(before, r.values);
+    }
+
+    #[test]
+    fn folder_defaults_restore_raw_values_and_ignore_win_e() {
+        let mut r = Memory::default();
+        let original = Value { kind: 2, bytes: vec![1, 0, 0, 0] };
+        r.set(CLASSES[0].shell, "", Some(&original)).unwrap();
+        let initial = r.values.clone();
+        set_manager(&mut r, Path::new(EXE), true).unwrap();
+        assert!(manager_active(&r).unwrap());
+        assert!(!enabled(&r).unwrap());
+        let moved = Path::new(r"D:\Moved\FLDR.exe");
+        set_manager(&mut r, moved, true).unwrap();
+        assert_eq!(manager_owner(&r).unwrap(), Some(command(moved).unwrap()));
+        set_manager(&mut r, moved, false).unwrap();
+        assert_eq!(r.values, initial);
+    }
+
+    #[test]
+    fn folder_takeover_is_never_overwritten() {
+        let mut r = Memory::default();
+        set_manager(&mut r, Path::new(EXE), true).unwrap();
+        let foreign = Value::text("another.manager");
+        r.set(CLASSES[1].shell, "", Some(&foreign)).unwrap();
+        assert!(set_manager(&mut r, Path::new(EXE), true).is_err());
+        set_manager(&mut r, Path::new(EXE), false).unwrap();
+        assert_eq!(r.get(CLASSES[1].shell, "").unwrap(), Some(foreign));
+        assert_eq!(r.get(CLASSES[0].shell, "").unwrap(), None);
+    }
+
+    #[test]
+    fn folder_failed_writes_roll_back_both_classes() {
+        for on in [true, false] {
+            let mut base = Memory::default();
+            if !on { set_manager(&mut base, Path::new(EXE), true).unwrap(); }
+            let initial = base.values.clone();
+            base.writes = 0;
+            set_manager(&mut base, Path::new(EXE), on).unwrap();
+            for n in 1..=base.writes {
+                let mut r = Memory { values: initial.clone(), fail_at: Some(n), ..Memory::default() };
+                assert!(set_manager(&mut r, Path::new(EXE), on).is_err());
+                assert_eq!(r.values, initial);
+            }
+        }
+    }
+
     fn legacy(registry: &mut Memory, exe: &str, command: Option<Value>, delegate: Option<Value>) {
         let owner = super::command(Path::new(exe)).unwrap();
         registry

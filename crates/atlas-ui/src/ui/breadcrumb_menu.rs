@@ -92,12 +92,17 @@ impl App {
         cx.notify();
     }
 
-    #[cfg(windows)]
     pub(crate) fn open_drive_breadcrumb_menu(&mut self, pane: TabId, anchor: Point<Pixels>, cx: &mut Context<Self>) {
         self.close_ctx_menu(cx);
         self.close_type_filter_menu(cx);
         self.close_breadcrumb_menu(cx);
-        let items = crate::ui::sidebar::sidebar_drives(&[]).into_iter().map(|drive| {
+        let mut items = vec![BreadcrumbMenuItem {
+            label: rust_i18n::t!("this_pc").to_string(),
+            path: PathBuf::new(),
+            is_dir: true,
+            icon: FileIconRef { path: PathBuf::new(), kind: FileKind::Dir, extension: None },
+        }];
+        items.extend(atlas_core::fs::mounts::list_drives().into_iter().map(|drive| {
             let path = drive.mount_point;
             BreadcrumbMenuItem {
                 label: crate::ui::sidebar::drive_display_label(&path, &drive.label),
@@ -105,7 +110,7 @@ impl App {
                 is_dir: true,
                 icon: FileIconRef { path, kind: FileKind::Dir, extension: None },
             }
-        }).collect();
+        }));
         self.breadcrumb_menu = Some(BreadcrumbMenuState {
             pane, anchor, items, selected: 0, scroll: ScrollHandle::new(),
             scroll_to_selected: false, drives: true,
@@ -196,7 +201,8 @@ impl App {
                 .into_iter()
                 .enumerate()
                 .map(|(index, item)| {
-                    let icon = if drives { atlas_icon(AtlasIcon::HardDrive, 16.0, muted).into_any_element() }
+                    let icon = if drives && index == 0 { atlas_icon(AtlasIcon::Monitor, 16.0, muted).into_any_element() }
+                        else if drives { atlas_icon(AtlasIcon::HardDrive, 16.0, muted).into_any_element() }
                         else { self.file_icon(&item.icon).element(16.0, muted) };
                     let path = item.path.clone();
                     let is_dir = item.is_dir;
@@ -226,6 +232,7 @@ impl App {
                                 });
                             }
                         });
+                    if drives && index == 0 { row = row.border_b_1().border_color(border); }
                     if is_dir && !drives {
                         let hover_path = path.clone();
                         let drop_target = path.clone();
@@ -385,7 +392,7 @@ impl App {
         self.process_actions(vec![if is_dir {
             Action::NavigateLocation {
                 tab: pane,
-                location: Location::Directory(path),
+                location: if path.as_os_str().is_empty() { Location::ThisPc } else { Location::Directory(path) },
             }
         } else {
             Action::Open(vec![path])

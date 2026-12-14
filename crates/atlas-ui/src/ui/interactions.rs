@@ -107,6 +107,18 @@ impl App {
     }
 
     pub(crate) fn set_pane_view_mode(&mut self, pane_id: TabId, mode: ViewMode) -> bool {
+        if self.is_pc_pane(pane_id) {
+            use atlas_model::settings::PcView;
+            let pc = match mode {
+                ViewMode::Grid => PcView::Icons,
+                ViewMode::List => PcView::List,
+                ViewMode::Details => PcView::Details,
+                _ => return false,
+            };
+            let changed = self.state.settings.pc_view != pc;
+            self.set_pc_view(pc);
+            return changed;
+        }
         #[cfg(feature = "provider-host")]
         if matches!(mode, ViewMode::Tree | ViewMode::Miller)
             && self.tab_data_for(pane_id).is_some_and(|pane| matches!(pane.location, atlas_model::location::Location::Remote { .. })) {
@@ -149,6 +161,7 @@ impl App {
     }
 
     pub(crate) fn set_pane_grid_thumbnail_size(&mut self, pane_id: TabId, thumbnail_size: f32) -> bool {
+        if self.is_pc_pane(pane_id) { return self.set_pane_view_mode(pane_id, ViewMode::Grid); }
         let mode_changed = self.tab_data_for(pane_id).is_some_and(|pane| pane.view_mode != ViewMode::Grid);
         if mode_changed {
             self.capture_view_selection(pane_id);

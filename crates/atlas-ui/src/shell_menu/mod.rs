@@ -90,9 +90,8 @@ pub enum ShellMenuRequest {
     },
     /// Free the COM objects backing menu `id`.
     Dismiss { id: u64 },
-    /// Build a throwaway menu for `path` only to load third-party handlers and
-    /// seed the UI cache under `key`. Lowest priority; never blocks a real open.
-    Prewarm { key: String, path: PathBuf },
+    /// Load third-party handlers at low priority without retaining command IDs.
+    Prewarm { path: PathBuf },
 }
 
 /// An event from the shell worker back to the UI.
@@ -109,11 +108,6 @@ pub enum ShellMenuEvent {
     InvokeDone {
         id: u64,
         result: Result<(), String>,
-    },
-    /// Result of a [`ShellMenuRequest::Prewarm`] (no live menu is kept).
-    Prewarmed {
-        key: String,
-        items: Vec<NativeMenuItem>,
     },
 }
 
@@ -155,6 +149,10 @@ impl ShellMenuHandle {
     pub fn send(&self, req: ShellMenuRequest) {
         let mut queues = self.queues.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !queues.stopping {
+            // A dismissed speculative build may still be queued behind a slow handler.
+            if let ShellMenuRequest::Dismiss { id } = &req {
+                queues.requests.retain(|r| !matches!(r, ShellMenuRequest::Build { id: queued, .. } if queued == id));
+            }
             queues.requests.push_back(req);
             queues.wake();
         }
@@ -169,7 +167,7 @@ impl ShellMenuHandle {
         }
     }
 
-    /// Seed the menu cache and load shell handlers ahead of the first right-click.
+    /// Load shell handlers ahead of the first right-click.
     /// Representative entries live in a temp dir created off the UI thread.
     pub fn prewarm(&self) {
         let handle = self.clone();
@@ -181,11 +179,11 @@ impl ShellMenuHandle {
                 if std::fs::create_dir_all(&folder).is_err() {
                     return;
                 }
-                handle.send(ShellMenuRequest::Prewarm { key: "dir".into(), path: folder });
+                handle.send(ShellMenuRequest::Prewarm { path: folder });
                 for ext in ["txt", "zip", "png"] {
                     let file = root.join(format!("a.{ext}"));
                     if file.exists() || std::fs::write(&file, b"").is_ok() {
-                        handle.send(ShellMenuRequest::Prewarm { key: format!(".{ext}"), path: file });
+                        handle.send(ShellMenuRequest::Prewarm { path: file });
                     }
                 }
             });

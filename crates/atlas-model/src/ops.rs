@@ -7,6 +7,8 @@ use std::sync::Arc;
 use crate::undo::UndoStack;
 
 pub struct ClipboardState {
+    /// When present, paths are members of this read-only archive.
+    pub archive_source: Option<PathBuf>,
     pub paths: Arc<Vec<PathBuf>>,
     /// Optional destination names, parallel to `paths`.
     /// Used when the source path's real filename is not the user-visible name

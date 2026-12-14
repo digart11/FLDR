@@ -360,7 +360,21 @@ impl App {
 
     #[cfg(target_os = "windows")]
     pub(crate) fn load_shell_recycle_bin_icon(&mut self, refresh: bool) {
-        let key = Self::shell_recycle_bin_icon_key();
+        self.load_place_icon(Self::shell_recycle_bin_icon_key(), "::{645FF040-5081-101B-9F08-00AA002F954E}", refresh);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn this_pc_icon_key() -> PathBuf {
+        PathBuf::from("__atlas_shell_this_pc_icon__")
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn request_this_pc_icon(&mut self) {
+        self.load_place_icon(Self::this_pc_icon_key(), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", false);
+    }
+
+    #[cfg(windows)]
+    fn load_place_icon(&mut self, key: PathBuf, parsing_name: &'static str, refresh: bool) {
         if (!refresh && self.thumb_textures.contains_key(&key))
             || self.ext_thumb_inflight.contains(&key)
             || self.ext_thumb_inflight.len() >= MAX_EXT_THUMB_INFLIGHT
@@ -375,7 +389,7 @@ impl App {
         self.rt.spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
                 crate::shell_thumb::shell_virtual_icon(
-                    "::{645FF040-5081-101B-9F08-00AA002F954E}",
+                    parsing_name,
                     THUMB_MAX_EDGE,
                 )
             })

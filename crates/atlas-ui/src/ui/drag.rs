@@ -35,7 +35,7 @@ impl App {
         #[cfg(windows)]
         if self.dnd.is_some()
             && self.tab_data_for(pane).is_some_and(|tab| {
-                matches!(&tab.location, atlas_model::location::Location::Directory(_) | atlas_model::location::Location::Tag(_))
+                matches!(&tab.location, atlas_model::location::Location::Directory(_) | atlas_model::location::Location::Tag(_) | atlas_model::location::Location::Archive { .. })
             })
         {
             // Tree's ordinary menu uses the clicked path, while a drag can
@@ -78,6 +78,13 @@ pub(crate) fn right_drag_layer(view: Entity<App>) -> impl gpui::IntoElement {
                         let selected = app.selected_paths_for_pane(press.pane);
                         if selected.contains(anchor) { selected } else { press.menu_paths }
                     } else { press.menu_paths };
+                    if let Some((archive, _)) = app.tab_data_for(press.pane).and_then(|tab| tab.location.as_archive()) {
+                        let items = paths.into_iter().map(|path| (archive.to_path_buf(), path)).collect();
+                        app.pending_folder_click = None;
+                        crate::ui::tooltips::retire_file_tooltips(window);
+                        app.trigger_os_drag(Vec::new(), Some(items), true);
+                        return;
+                    }
                     if paths.iter().any(|path| !path.is_absolute()
                         || atlas_model::location::is_network_root(path)
                         || atlas_core::vault::live::is_private(path)) { return; }
@@ -361,7 +368,8 @@ pub(crate) fn build_file_any_drag(
         };
         // Fallback: single-entry archive drag when the selection set is empty.
         if let Some(ref mut items) = arc {
-            if items.is_empty() {
+            if !items.iter().any(|(_, path)| path == &anchor) {
+                items.clear();
                 let archive = if let Some((pane, _)) = item {
                     app.tab_data_for(pane)
                 } else {
@@ -586,10 +594,8 @@ pub(crate) fn extract_archive_items_to_staging(
             continue;
         };
         for inner in inners {
-            let name = inner
-                .file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("extracted"));
-            let dest = session_dir.join(name);
+            let Some(dest) = crate::app::fs_sync::archive_target(&session_dir, inner, &mut errors) else { continue };
+            let before = errors.len();
             crate::app::fs_sync::extract_entry_recursive(
                 provider.as_ref(),
                 inner,
@@ -597,7 +603,7 @@ pub(crate) fn extract_archive_items_to_staging(
                 &cancel,
                 &mut errors,
             );
-            if dest.exists() {
+            if errors.len() == before && dest.exists() {
                 let is_dir = dest.is_dir();
                 extracted.push((dest, is_dir));
             }

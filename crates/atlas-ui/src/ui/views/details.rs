@@ -24,7 +24,7 @@ use gpui::{
 };
 use gpui_component::input::InputState;
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::scroll::{ScrollableElement, ScrollbarAxis, ScrollbarShow};
 use gpui_component::{v_flex, ActiveTheme, ElementExt};
 use std::sync::{Arc, OnceLock};
 
@@ -91,6 +91,9 @@ impl App {
             .is_some_and(|r| r.target == RubberTarget::Pane(pane_id))
         {
             self.row_rects.borrow_mut().remove(&pane_id);
+        }
+        if self.tab_data_for(pane_id).is_some_and(|tab| tab.location == atlas_model::location::Location::ThisPc) {
+            return self.render_this_pc(pane_id, cx);
         }
         let view_mode = self
             .tab_data_for(pane_id)
@@ -520,7 +523,7 @@ impl App {
                         .pr(crate::ui::rem_px(16.)),
                 )
                 .children(tooltip_overlay)
-                .vertical_scrollbar(&base_scroll)
+                .scrollbar_with_visibility(&base_scroll, ScrollbarAxis::Vertical, Some(ScrollbarShow::Always))
                 .into_any_element()
         };
         let zone_view = view.clone();
@@ -588,7 +591,25 @@ impl App {
     }
 }
 
-/// Semantic category label for the Type column and filter overlay.
+#[cfg(windows)]
+mod native_type;
+
+#[cfg(windows)]
+pub(crate) fn type_version() -> u64 {
+    native_type::VERSION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn display_type(entry: &FileEntry) -> String {
+    #[cfg(windows)]
+    if entry.kind() == FileKind::File {
+        if let Some(ext) = entry.extension().filter(|ext| !ext.is_empty()) {
+            return native_type::label(ext.as_str());
+        }
+    }
+    entry_type_label(entry)
+}
+
+/// Semantic categories remain stable for filtering.
 pub fn entry_type_label(entry: &FileEntry) -> String {
     let key = atlas_model::file_entry::file_category(&entry.kind(), entry.extension().as_deref());
     rust_i18n::t!(key).into_owned()
@@ -1398,7 +1419,7 @@ fn render_rename_row(
             DetailsColumn::Folders => crate::ui::folder_stats_presentation::count(folder_cell.map_or(atlas_model::folder_stats::SizeCell::Unknown, |cells| cells[1])),
             DetailsColumn::Files => crate::ui::folder_stats_presentation::count(folder_cell.map_or(atlas_model::folder_stats::SizeCell::Unknown, |cells| cells[2])),
             DetailsColumn::Modified => crate::ui::views::details::entry_display_date(&entry).clone(),
-            DetailsColumn::Type => crate::ui::views::details::entry_type_label(&entry).clone(),
+            DetailsColumn::Type => display_type(&entry),
         };
         div()
             .absolute()

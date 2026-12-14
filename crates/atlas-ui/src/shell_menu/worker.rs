@@ -237,6 +237,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Pull every queued request and process it. Requests are copied out under a
 /// short lock so the worker state is free during processing.
 unsafe fn drain_requests(hwnd: HWND) {
+    // Extensions can pump messages inside QueryContextMenu. Finish the current
+    // request before replacing its HMENU or processing a queued dismissal.
+    thread_local! {
+        static DRAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if DRAINING.with(|busy| busy.replace(true)) { return; }
+    struct DrainGuard;
+    impl Drop for DrainGuard {
+        fn drop(&mut self) { DRAINING.with(|busy| busy.set(false)); }
+    }
+    let _guard = DrainGuard;
     loop {
         let req = WORKER.with(|w| {
             w.borrow()
@@ -290,12 +301,8 @@ unsafe fn process(hwnd: HWND, req: ShellMenuRequest) {
             let result = invoke(hwnd, id, item_id, screen_pt);
             push_event(ShellMenuEvent::InvokeDone { id, result });
         }
-        ShellMenuRequest::Prewarm { key, path } => {
-            if let Some((_menu, items)) = build_menu(hwnd, 0, &[path]) {
-                if !items.is_empty() {
-                    push_event(ShellMenuEvent::Prewarmed { key, items });
-                }
-            }
+        ShellMenuRequest::Prewarm { path } => {
+            let _ = build_menu(hwnd, 0, &[path]);
         }
         ShellMenuRequest::Dismiss { id } => {
             WORKER.with(|w| {
@@ -329,25 +336,33 @@ unsafe fn build_menu(
     if paths.is_empty() {
         return None;
     }
-    let parent = paths[0].parent()?;
-    // All paths must share this parent (the caller groups them).
-    if paths.iter().any(|p| p.parent() != Some(parent)) {
-        return None;
-    }
-
-    let icm = acquire_context_menu(hwnd, parent, paths).ok()?;
+    let start = std::time::Instant::now();
+    let icm = if paths.len() == 1 && atlas_core::cleanup::is_drive_root(&paths[0]) {
+        acquire_drive_menu(hwnd, &paths[0]).ok()?
+    } else {
+        let parent = paths[0].parent()?;
+        if paths.iter().any(|p| p.parent() != Some(parent)) {
+            return None;
+        }
+        acquire_context_menu(hwnd, parent, paths).ok()?
+    };
     let icm2 = icm.cast::<IContextMenu2>().ok();
     let icm3 = icm.cast::<IContextMenu3>().ok();
 
     use windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu;
     let hmenu = CreatePopupMenu().ok()?;
+    let acquired = start.elapsed();
     let hr = icm.QueryContextMenu(hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
     if hr.is_err() {
         let _ = DestroyMenu(hmenu);
         return None;
     }
 
-    let items = walk_menu(hmenu, &icm, ID_FIRST);
+    let queried = start.elapsed();
+    // ID zero is reserved for throwaway handler warmup.
+    let items = if id == 0 { Vec::new() } else { walk_menu(hmenu, &icm, ID_FIRST) };
+    tracing::debug!(id, ?acquired, query = ?(queried - acquired),
+        enumerate = ?(start.elapsed() - queried), count = items.len(), "shell menu timing");
 
     Some((
         ActiveMenu {
@@ -360,6 +375,20 @@ unsafe fn build_menu(
         },
         items,
     ))
+}
+
+/// A drive's Shell parent is This PC. The child pointer borrows the
+/// parsed absolute PIDL and must stay alive through GetUIObjectOf.
+unsafe fn acquire_drive_menu(hwnd: HWND, root: &Path) -> windows::core::Result<IContextMenu> {
+    use windows::Win32::UI::Shell::SHBindToParent;
+    let wide = to_wide(root.as_os_str());
+    let mut absolute = std::ptr::null_mut();
+    SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut absolute, 0, None)?;
+    let mut child = std::ptr::null_mut();
+    let result = SHBindToParent::<IShellFolder>(absolute, Some(&mut child))
+        .and_then(|folder| folder.GetUIObjectOf(hwnd, &[child.cast_const()], None));
+    CoTaskMemFree(Some(absolute.cast()));
+    result
 }
 
 /// `SHParseDisplayName(parent)` → `IShellFolder`, parse each child name relative

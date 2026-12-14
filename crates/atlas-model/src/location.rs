@@ -10,6 +10,7 @@ pub enum Location {
     },
     Tag(TagId),
     RecycleBin,
+    ThisPc,
     /// A Windows SMB server's share list, which is not a filesystem directory.
     NetworkServer(String),
     #[cfg(feature = "provider-host")]
@@ -49,6 +50,7 @@ impl Location {
                 }
             }
             Self::Tag(id) => PathBuf::from(format!("tag:{}", id.0)),
+            Self::ThisPc => PathBuf::from("This PC"),
             Self::RecycleBin => PathBuf::from("Recycle Bin"),
             Self::NetworkServer(server) => PathBuf::from(format!(r"\\{server}")),
             #[cfg(feature = "provider-host")]
@@ -73,13 +75,20 @@ impl Location {
     }
 
     /// Navigate one level up, returning the parent `Location`.
-    /// Returns `None` at filesystem roots and for tags/remotes.
+    /// Windows drive roots ascend to This PC.
     pub fn ascend(&self) -> Option<Location> {
         match self {
             Self::Directory(p) => {
                 #[cfg(windows)]
                 if let Some(server) = network_server_for_share_root(p) {
                     return Some(Self::NetworkServer(server));
+                }
+                #[cfg(windows)]
+                if p.has_root() && p.parent().is_none()
+                    && matches!(p.components().next(), Some(std::path::Component::Prefix(prefix))
+                        if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+                {
+                    return Some(Self::ThisPc);
                 }
                 let parent = p.parent()?;
                 if parent == p.as_path() {
@@ -98,7 +107,7 @@ impl Location {
                     })
                 }
             }
-            Self::Tag(_) | Self::RecycleBin | Self::NetworkServer(_) => None,
+            Self::ThisPc | Self::Tag(_) | Self::RecycleBin | Self::NetworkServer(_) => None,
             #[cfg(feature = "provider-host")]
             Self::Remote { id, path } => {
                 let trimmed = path.trim_matches('/');

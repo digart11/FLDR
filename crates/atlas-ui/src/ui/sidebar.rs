@@ -236,6 +236,8 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
     app.recycle_bin_full.hash(&mut hasher);
     #[cfg(windows)]
     app.shell_recycle_bin_icon().map(|texture| texture.id).hash(&mut hasher);
+    #[cfg(windows)]
+    app.grid_thumbnail(&AtlasApp::this_pc_icon_key()).map(|texture| texture.id).hash(&mut hasher);
     state.settings.scroll_smoothness.to_bits().hash(&mut hasher);
     state.settings.glass_opacity.to_bits().hash(&mut hasher);
     dropzone_drag_over(app).hash(&mut hasher);
@@ -2294,6 +2296,13 @@ pub(crate) fn sidebar_shell_tex(
         .flatten()
 }
 
+fn pc_shell_tex(app: &Entity<AtlasApp>, cx: &gpui::App) -> Option<Arc<gpui::RenderImage>> {
+    #[cfg(windows)]
+    { app.read(cx).grid_thumbnail(&AtlasApp::this_pc_icon_key()) }
+    #[cfg(not(windows))]
+    { None }
+}
+
 fn place_shell_tex(
     app: &Entity<AtlasApp>,
     path: &std::path::Path,
@@ -2397,6 +2406,10 @@ fn render_collapsed_sections(
                             let active = current.is_some_and(|c| c == path.as_path());
                             let shell_tex = place_shell_tex(app, &path, cx);
                             col = col.child(collapsed_nav_row(id, entry.label, icon, path, shell_tex, app, style, active, cloud));
+                        }
+                        atlas_model::places::PlaceTarget::ThisPc => {
+                            let active = matches!(current_location, Some(Location::ThisPc));
+                            col = col.child(collapsed_virtual_nav_row(id, entry.label, "monitor", Location::ThisPc, pc_shell_tex(app, cx), app, style, active));
                         }
                         atlas_model::places::PlaceTarget::RecycleBin => {
                             let active = matches!(current_location, Some(Location::RecycleBin));
@@ -2797,10 +2810,17 @@ fn collapsed_virtual_nav_row(
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(if loc == Location::RecycleBin {
             crate::ui::sidebar_feedback::RecycleIcon { app: app.clone(), texture: shell_tex, color: icon_color, windows: windows_theme, size: 18.0 }.into_any_element()
-        } else { match shell_tex {
-            Some(tex) => img(tex).size(px(18.0)).flex_none().into_any_element(),
-            None => theme_icon(ph_icon(icon_name), 17.0, icon_color, windows_theme),
-        } })
+        } else {
+            RowInk::new(String::new(), icon_or_texture(ph_icon(icon_name), shell_tex, icon_color), fg, windows_theme)
+                .centered().into_element().into_any_element()
+        })
+        .when(loc == Location::ThisPc, |row| {
+            let pc = app.clone();
+            row.on_prepaint_child(move |_, _, cx| {
+                #[cfg(windows)]
+                pc.update(cx, |this, _| this.request_this_pc_icon());
+            })
+        })
         .when(request_recycle_icon, |row| {
             row.on_prepaint_child(move |_bounds, _window, cx| {
                 recycle_icon_app.update(cx, |this, _cx| {
@@ -2838,7 +2858,7 @@ fn collapsed_virtual_nav_row(
             });
         })
         .context_menu(move |menu, _, _| {
-            crate::ui::sidebar_places::menu_for_entry(menu, &place_app, "recycle-bin".into(), false)
+            crate::ui::sidebar_places::menu_for_entry(menu, &place_app, (if request_recycle_icon { "recycle-bin" } else { "this-pc" }).into(), false)
         })
 }
 
@@ -3219,6 +3239,10 @@ fn render_section_body(
                         let active = current.is_some_and(|c| c == path.as_path());
                         let shell_tex = place_shell_tex(app, &path, cx);
                         entries = entries.child(nav_row(id, entry.label, icon, path, shell_tex, app, style, active, grid, cloud));
+                    }
+                    atlas_model::places::PlaceTarget::ThisPc => {
+                        let active = matches!(current_location, Some(Location::ThisPc));
+                        entries = entries.child(virtual_nav_row(id, entry.label, "monitor", Location::ThisPc, pc_shell_tex(app, cx), app, style, active, grid));
                     }
                     atlas_model::places::PlaceTarget::RecycleBin => {
                         let active = matches!(current_location, Some(Location::RecycleBin));
@@ -4335,6 +4359,7 @@ fn virtual_nav_row(
         .px_2().when(grid, |row| row.px_1())
         .gap(crate::ui::rem_px(if windows_theme { 10.0 } else { 8.0 }))
         .items_center()
+        .when(grid && loc == Location::ThisPc, |row| row.items_stretch())
         .rounded(px(7.))
         .cursor_pointer()
         .text_color(content)
@@ -4344,18 +4369,17 @@ fn virtual_nav_row(
         .when(!active, |s| s.hover(|h| h.bg(hover)))
         .child(if loc == Location::RecycleBin {
             crate::ui::sidebar_feedback::RecycleIcon { app: app.clone(), texture: shell_tex, color: icon_color, windows: windows_theme, size: if grid { 28.0 } else if windows_theme { 18.0 } else { 16.0 } }.into_any_element()
-        } else { match shell_tex {
-            Some(tex) => img(tex)
-                .size(px(if windows_theme { 18.0 } else { 16.0 }))
-                .flex_none()
-                .into_any_element(),
-            None => theme_icon(
-                ph_icon(icon_name),
-                if windows_theme { 18.0 } else { 16.0 },
-                icon_color,
-                windows_theme,
-            ),
-        } })
+        } else {
+            let ink = RowInk::new(label.clone(), icon_or_texture(ph_icon(icon_name), shell_tex, icon_color), content, windows_theme);
+            if grid { ink.stacked() } else { ink }.into_element().into_any_element()
+        })
+        .when(loc == Location::ThisPc, |row| {
+            let pc = app.clone();
+            row.on_prepaint_child(move |_, _, cx| {
+                #[cfg(windows)]
+                pc.update(cx, |this, _| this.request_this_pc_icon());
+            })
+        })
         .when(request_recycle_icon, |row| {
             row.on_prepaint_child(move |_bounds, _window, cx| {
                 recycle_icon_app.update(cx, |this, _cx| {
@@ -4364,11 +4388,11 @@ fn virtual_nav_row(
                 });
             })
         })
-        .child(if grid {
+        .when(request_recycle_icon, |row| row.child(if grid {
             div().w_full().text_size(crate::ui::rem_px(10.0)).text_center().truncate().child(label).into_any_element()
         } else {
             RowInk::new(label, RowIcon::None, content, windows_theme).into_element().into_any_element()
-        })
+        }))
         .map(|row| {
             // Recycle Bin row doubles as a drop target (drop = send to trash).
             if loc == Location::RecycleBin {
@@ -4397,7 +4421,7 @@ fn virtual_nav_row(
             });
         })
         .context_menu(move |menu, _, _| {
-            crate::ui::sidebar_places::menu_for_entry(menu, &place_app, "recycle-bin".into(), false)
+            crate::ui::sidebar_places::menu_for_entry(menu, &place_app, (if request_recycle_icon { "recycle-bin" } else { "this-pc" }).into(), false)
         })
 }
 

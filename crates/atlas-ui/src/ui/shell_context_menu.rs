@@ -1,4 +1,4 @@
-//! File Pilot–style right-click menu: a searchable overlay combining Atlas's own
+//! File Pilot–style right-click menu: an overlay combining Atlas's own
 //! commands (top) with the native Windows shell context menu (Open with, Send to,
 //! 7-Zip, Properties, …) enumerated by the [`crate::shell_menu`] worker.
 //!
@@ -7,14 +7,14 @@
 //! all existing wiring is reused. Native rows are invoked through the worker.
 
 use atlas_model::clamp::ClampLenient;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use atlas_model::ext_model::CommandRef;
-use atlas_model::settings::ViewMode;
+use atlas_model::settings::{PcView, ViewMode};
 
 use crate::ui::dg::{motion::RetainedSpring, DgTextInputState};
 use gpui::{
@@ -61,45 +61,20 @@ pub(crate) enum UiItemKind {
     Submenu { children: Option<Vec<UiNativeItem>> },
 }
 
-/// Last-known native items per selection kind, so the menu opens instantly with
-/// the previous result while the real (slow) shell build refreshes it.
+/// At most one speculative build. Its offsets belong to the worker's live HMENU.
 #[cfg(windows)]
 #[derive(Default)]
 pub(crate) struct NativeMenuCache {
-    items: HashMap<String, Vec<UiNativeItem>>,
-    /// Leaf clicked while the list was still a cached guess: `(menu_id, title,
-    /// screen_pt)`. Invoked by title once the real `Built` arrives.
-    pending: Option<(u64, String, (i32, i32))>,
+    selection: Option<(PathBuf, u64, u32)>,
+    prepared: Option<PreparedMenu>,
+    timer: Option<gpui::Task<()>>,
 }
 
 #[cfg(windows)]
-const NATIVE_CACHE_MAX: usize = 64;
-
-/// Cache key for a selection: one token per path (`dir` or `.ext`), sorted.
-/// `None` for huge selections (avoids a stat per path).
-#[cfg(windows)]
-fn native_cache_key(paths: &[PathBuf], background: bool) -> Option<String> {
-    if background {
-        return Some("bg".into());
-    }
-    if paths.is_empty() || paths.len() > 16 {
-        return None;
-    }
-    let mut kinds: Vec<String> = paths
-        .iter()
-        .map(|p| {
-            if p.is_dir() {
-                "dir".to_string()
-            } else {
-                p.extension()
-                    .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
-                    .unwrap_or_default()
-            }
-        })
-        .collect();
-    kinds.sort();
-    kinds.dedup();
-    Some(format!("sel|{}", kinds.join(",")))
+struct PreparedMenu {
+    id: u64,
+    started: Instant,
+    items: Option<Vec<UiNativeItem>>,
 }
 
 /// State for the open right-click menu. `None` on `App` when closed.
@@ -117,8 +92,7 @@ pub(crate) struct CtxMenuState {
     pub input_scroll_x: f32,
     pub input_drag: bool,
     pub scroll_drag: Option<f32>,
-    pub blink_visible: bool,
-    /// One timeline per opening; search, hover and native results never replay it.
+    /// One timeline per opening; hover and native results never replay it.
     pub opened_at: Instant,
     /// Top-left of the panel, in window-logical pixels.
     pub anchor: Point<Pixels>,
@@ -128,13 +102,8 @@ pub(crate) struct CtxMenuState {
     #[allow(dead_code)]
     pub paths: Vec<PathBuf>,
     pub native: Vec<UiNativeItem>,
-    /// True until the worker's `Built` event arrives (shows a skeleton row).
+    /// Keep the entire menu hidden until the worker finishes.
     pub loading: bool,
-    /// `native` is a cached guess from a previous open: command ids are not valid
-    /// until the real `Built` replaces it.
-    pub stale: bool,
-    /// Key under which the real result is cached (Windows).
-    pub cache_key: Option<String>,
     /// Keyboard cursor into the flattened list of selectable rows.
     pub selected: usize,
     /// Keyboard navigation requested that the selected row be scrolled into view.
@@ -160,6 +129,8 @@ enum AtlasCmd {
     ProtectFolder,
     UnlockFolder,
     Convert,
+    ExtractHere,
+    ExtractFolder,
     Open,
     Rename,
     Copy,
@@ -181,6 +152,19 @@ enum AtlasCmd {
     SortShares,
 }
 
+fn archive_files(paths: &[PathBuf]) -> bool {
+    use atlas_core::fs::archive::{archive_format, ArchiveFormat};
+    !paths.is_empty() && paths.iter().all(|path| {
+        path.is_absolute() && match archive_format(path) {
+            Some(ArchiveFormat::Tar(atlas_core::fs::archive::tar_backend::Compression::Zst)) => false,
+            Some(ArchiveFormat::Zip | ArchiveFormat::Tar(_)) => true,
+            Some(ArchiveFormat::Rar) => cfg!(feature = "rar"),
+            Some(ArchiveFormat::SevenZ) => cfg!(feature = "sevenz"),
+            None => false,
+        }
+    })
+}
+
 impl AtlasCmd {
     fn allowed_at_server(self, background: bool) -> bool {
         matches!(self, Self::Refresh | Self::SelectAll | Self::SaveNetworkLocation | Self::SortShares)
@@ -197,6 +181,8 @@ impl AtlasCmd {
             Self::DiskCleanup => rust_i18n::t!("cleanup_open").to_string(),
             Self::ProtectFolder => rust_i18n::t!("vault_context_protect").to_string(),
             Self::UnlockFolder => rust_i18n::t!("vault_context_unlock").to_string(),
+            Self::ExtractHere => rust_i18n::t!("archive_extract_here").into_owned(),
+            Self::ExtractFolder => rust_i18n::t!("archive_extract_folder").into_owned(),
             Self::Convert => rust_i18n::t!("convert_title").to_string(),
             Self::Open => rust_i18n::t!("root_open").to_string(),
             Self::Rename => rust_i18n::t!("root_rename").to_string(),
@@ -226,6 +212,7 @@ impl AtlasCmd {
             Self::Park => Some(AtlasIcon::TrayArrowDown),
             Self::DiskCleanup => Some(AtlasIcon::HardDrive),
             Self::ProtectFolder | Self::UnlockFolder => Some(AtlasIcon::Lock),
+            Self::ExtractHere | Self::ExtractFolder => Some(AtlasIcon::Folder),
             Self::Convert => Some(AtlasIcon::ArrowClockwise),
             Self::Open => Some(AtlasIcon::Eye),
             Self::Rename => Some(AtlasIcon::PencilSimple),
@@ -255,6 +242,8 @@ impl AtlasCmd {
             Self::DiskCleanup => "disk.cleanup",
             Self::ProtectFolder => "vault.protect",
             Self::UnlockFolder => "vault.unlock",
+            Self::ExtractHere => "files.extract-here",
+            Self::ExtractFolder => "files.extract-folder",
             Self::Convert => "files.convert",
             Self::Open => "selection.open",
             Self::Rename => "files.rename",
@@ -281,6 +270,7 @@ impl AtlasCmd {
 /// Explorer-style "View" submenu entries on the background menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewPreset {
+    Pc(PcView),
     IconsXl,
     IconsLarge,
     IconsMedium,
@@ -305,6 +295,10 @@ const VIEW_PRESETS: &[ViewPreset] = &[
 impl ViewPreset {
     fn label(self) -> String {
         match self {
+            Self::Pc(mode) => {
+                let (label, _) = crate::ui::view_mode_selector::pc_label_icon(mode);
+                rust_i18n::t!(label).to_string()
+            }
             Self::IconsXl => rust_i18n::t!("view_icons_xl").to_string(),
             Self::IconsLarge => rust_i18n::t!("view_icons_large").to_string(),
             Self::IconsMedium => rust_i18n::t!("view_icons_medium").to_string(),
@@ -317,6 +311,7 @@ impl ViewPreset {
     }
     fn icon(self) -> AtlasIcon {
         match self {
+            Self::Pc(mode) => crate::ui::view_mode_selector::pc_label_icon(mode).1,
             Self::IconsXl | Self::IconsLarge | Self::IconsMedium | Self::IconsSmall => AtlasIcon::Grid,
             Self::List => AtlasIcon::List,
             Self::Details => AtlasIcon::Details,
@@ -460,12 +455,76 @@ pub(crate) struct PendingRightDrop {
 
 impl App {
     #[cfg(windows)]
+    fn menu_selection(&self) -> Option<(PathBuf, u64, u32)> {
+        let tab = self.state.active_tab_state()?;
+        let data = self.state.active_tab_data()?;
+        if tab.selection.selected.len() != 1 || matches!(data.view_mode, ViewMode::Tree | ViewMode::Miller)
+            || !matches!(data.location, atlas_model::location::Location::Directory(_)) {
+            return None;
+        }
+        let path = tab.entries.get(*tab.selection.selected.iter().next()?)?.path();
+        if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_))) || path.parent().is_none()
+            || atlas_core::vault::is_private_path(&path) {
+            return None;
+        }
+        Some((path, tab.entries_version, crate::dnd::windows::ole_clipboard::sequence()))
+    }
+
+    #[cfg(windows)]
+    fn discard_preparation(&mut self) {
+        self.ctx_native.timer = None;
+        if let Some(menu) = self.ctx_native.prepared.take() {
+            if let Some(handle) = &self.shell_menu {
+                handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id: menu.id });
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepare_selection_menu(&mut self, cx: &mut Context<Self>) {
+        if self.ctx_menu.is_some() || self.shell_menu.is_none() { return; }
+        let selection = self.menu_selection();
+        if selection == self.ctx_native.selection { return; }
+        self.discard_preparation();
+        self.ctx_native.selection = selection;
+        if self.ctx_native.selection.is_none() { return; }
+
+        // Changing selection cancels the timer. Expiry does not rebuild an idle selection.
+        self.ctx_native.timer = Some(cx.spawn(async move |this, cx| {
+            smol::Timer::after(std::time::Duration::from_millis(220)).await;
+            let id = this.update(cx, |app, _| {
+                if app.ctx_menu.is_some() || app.menu_selection() != app.ctx_native.selection { return None; }
+                let (path, _, _) = app.ctx_native.selection.as_ref()?;
+                app.ctx_menu_seq += 1;
+                let id = app.ctx_menu_seq;
+                app.shell_menu.as_ref()?.send(crate::shell_menu::ShellMenuRequest::Build {
+                    id, paths: vec![path.clone()],
+                });
+                app.ctx_native.prepared = Some(PreparedMenu { id, started: Instant::now(), items: None });
+                Some(id)
+            }).ok().flatten();
+            let Some(id) = id else { return };
+            smol::Timer::after(std::time::Duration::from_secs(4)).await;
+            let _ = this.update(cx, |app, _| {
+                if app.ctx_native.prepared.as_ref().is_some_and(|p| p.id == id) {
+                    app.ctx_native.prepared = None;
+                    if let Some(handle) = &app.shell_menu {
+                        handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
+                    }
+                }
+            });
+        }));
+    }
+
+    #[cfg(windows)]
     pub(crate) fn open_pending_right_drop(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(drop) = self.pending_right_drop.take() else { return; };
+        self.discard_preparation();
         self.close_ctx_menu(cx);
         self.close_type_filter_menu(cx);
         self.close_breadcrumb_menu(cx);
@@ -483,15 +542,12 @@ impl App {
             input_scroll_x: 0.0,
             input_drag: false,
             scroll_drag: None,
-            blink_visible: true,
             opened_at: Instant::now(),
             anchor: drop.anchor,
             screen_pt: cursor_screen_pos(),
             paths: Vec::new(),
             native: Vec::new(),
             loading: false,
-            stale: false,
-            cache_key: None,
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
@@ -525,11 +581,29 @@ impl App {
         self.ctx_menu_seq += 1;
         let menu_id = self.ctx_menu_seq;
 
+        #[cfg(windows)]
+        let mut menu_id = menu_id;
+        #[cfg(windows)]
+        let mut native = Vec::new();
+        #[cfg(not(windows))]
+        let native = Vec::new();
+        #[cfg(windows)]
+        let prepared = {
+            let matching = self.ctx_native.selection.as_ref().is_some_and(|(path, _, _)|
+                paths.as_slice() == std::slice::from_ref(path))
+                && self.ctx_native.selection == self.menu_selection()
+                && self.ctx_native.prepared.as_ref().is_some_and(|p| p.started.elapsed().as_secs() < 4);
+            let prepared = matching.then(|| self.ctx_native.prepared.take()).flatten();
+            self.discard_preparation();
+            prepared
+        };
+
         // Physical screen pixels for the eventual native invoke.
         let screen_pt = cursor_screen_pos();
 
         // Same-parent grouping: the native shell menu needs one parent folder.
         // If the selection spans parents we still show Atlas items (native empty).
+        let drive = paths.len() == 1 && atlas_core::cleanup::is_drive_root(&paths[0]);
         let same_parent = paths
             .first()
             .and_then(|p| p.parent())
@@ -542,12 +616,18 @@ impl App {
             .is_some_and(|t| matches!(t.location, atlas_model::location::Location::RecycleBin));
 
         let is_network_root = paths.iter().any(|path| atlas_model::location::is_network_root(path));
+        let virtual_members = self.state.active_tab_data().is_some_and(|tab| tab.location.is_archive());
         #[cfg(windows)]
         let loading = {
             // Skip the native shell Build for RecycleBin items: the $R paths are not
             // valid shell namespace objects and the native menu would duplicate Restore.
-            if same_parent && !is_recycle_bin && !is_network_root && !paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
-                if let Some(handle) = &self.shell_menu {
+            if (drive || same_parent) && !virtual_members && !is_recycle_bin && !is_network_root && !paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
+                if let Some(prepared) = prepared {
+                    menu_id = prepared.id;
+                    let waiting = prepared.items.is_none();
+                    native = prepared.items.unwrap_or_default();
+                    waiting
+                } else if let Some(handle) = &self.shell_menu {
                     handle.send(crate::shell_menu::ShellMenuRequest::Build {
                         id: menu_id,
                         paths: paths.clone(),
@@ -566,21 +646,6 @@ impl App {
             false
         };
 
-        #[cfg(windows)]
-        let cache_key = if loading { native_cache_key(&paths, false) } else { None };
-        #[cfg(not(windows))]
-        let cache_key: Option<String> = None;
-        #[cfg(windows)]
-        let (native, loading, stale) = match cache_key
-            .as_ref()
-            .and_then(|k| self.ctx_native.items.get(k))
-        {
-            Some(cached) if loading => (cached.clone(), false, true),
-            _ => (Vec::new(), loading, false),
-        };
-        #[cfg(not(windows))]
-        let (native, stale): (Vec<UiNativeItem>, bool) = (Vec::new(), false);
-
         let selection: Vec<(Option<String>, bool)> = paths
             .iter()
             .map(|p| {
@@ -590,12 +655,12 @@ impl App {
                 )
             })
             .collect();
-        let ext_cmds = if is_network_root || paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
+        let ext_cmds = if virtual_members || drive || is_network_root || paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
             Vec::new()
         } else {
             self.ext_registry.context_commands_for(&selection)
         };
-        let desktop_apps = if paths.is_empty() || is_recycle_bin || is_network_root || paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
+        let desktop_apps = if virtual_members || drive || paths.is_empty() || is_recycle_bin || is_network_root || paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
             Vec::new()
         } else {
             paths
@@ -619,15 +684,12 @@ impl App {
             input_scroll_x: 0.0,
             input_drag: false,
             scroll_drag: None,
-            blink_visible: true,
             opened_at: Instant::now(),
             anchor,
             screen_pt,
             paths,
             native,
             loading,
-            stale,
-            cache_key,
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
@@ -658,11 +720,11 @@ impl App {
     }
 
     /// The existing foreground drain drives only blink edges, not continuous frames.
-    pub(crate) fn tick_ctx_input_blink(&mut self) -> bool {
+    pub(crate) fn tick_ctx_menu_timeout(&mut self) -> bool {
         let Some(menu) = self.ctx_menu.as_mut() else {
             return false;
         };
-        if (menu.loading || menu.stale)
+        if menu.loading
             && menu.opened_at.elapsed() >= std::time::Duration::from_secs(5)
         {
             #[cfg(windows)]
@@ -673,16 +735,10 @@ impl App {
             }
             menu.native.clear();
             menu.loading = false;
-            menu.stale = false;
-            menu.cache_key = None;
             return true;
         }
 
-        let visible = self.command_shortcut_capture.is_none()
-            && (menu.input.blink_epoch.elapsed().as_millis() / 530) % 2 == 0;
-        let changed = visible != menu.blink_visible;
-        menu.blink_visible = visible;
-        changed
+        false
     }
 
     /// Drain shell-worker events into the open menu. Returns whether anything
@@ -701,30 +757,18 @@ impl App {
         for ev in events {
             match ev {
                 ShellMenuEvent::Built { id, mut items } => {
-                    // A leaf clicked on the cached guess: run it now by title.
-                    if self.ctx_native.pending.as_ref().is_some_and(|p| p.0 == id) {
-                        if let Some((_, title, screen_pt)) = self.ctx_native.pending.take() {
-                            let hit = items.iter().find(|i| {
-                                matches!(i.kind, crate::shell_menu::NativeItemKind::Normal)
-                                    && !i.disabled
-                                    && i.title == title
-                            });
-                            match hit {
-                                Some(item) => handle.send(
-                                    crate::shell_menu::ShellMenuRequest::Invoke {
-                                        id,
-                                        item_id: item.id,
-                                        screen_pt,
-                                    },
-                                ),
-                                None => handle
-                                    .send(crate::shell_menu::ShellMenuRequest::Dismiss { id }),
-                            }
+                    if let Some(prepared) = self.ctx_native.prepared.as_mut().filter(|p| p.id == id) {
+                        items.retain(|item| !native_properties_item(item));
+                        if items.is_empty() {
+                            self.ctx_native.prepared = None;
+                            handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
+                        } else {
+                            prepared.items = Some(native_items_to_ui(items, cx));
                         }
                         continue;
                     }
                     let stale = !self.ctx_menu.as_ref().is_some_and(|m|
-                        m.menu_id == id && (m.loading || m.stale));
+                        m.menu_id == id && m.loading);
                     if stale {
                         handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
                         continue;
@@ -735,62 +779,11 @@ impl App {
                         items.retain(|item| !native_properties_item(item));
                     }
                     let ui = native_items_to_ui(items, cx);
-                    let key = self.ctx_menu.as_ref().and_then(|m| m.cache_key.clone());
-                    if let (Some(key), false) = (key, ui.is_empty()) {
-                        if self.ctx_native.items.len() >= NATIVE_CACHE_MAX {
-                            self.ctx_native.items.clear();
-                        }
-                        self.ctx_native.items.insert(key, ui.clone());
-                    }
                     if let Some(m) = self.ctx_menu.as_mut() {
-                        // Command ids changed: carry expanded submenus over by title.
-                        let mut reopen = Vec::new();
-                        let open_with_expanded = m.expanded.contains(&OPEN_WITH_GROUP);
-                        let view_expanded = m.expanded.contains(&VIEW_GROUP);
-                        if m.stale {
-                            expanded_titles(&m.native, &m.expanded, &mut reopen);
-                            m.expanded.clear();
-                        }
                         m.native = ui;
-                        if open_with_expanded { m.expanded.insert(OPEN_WITH_GROUP); }
-                        if view_expanded { m.expanded.insert(VIEW_GROUP); }
                         m.loading = false;
-                        m.stale = false;
-                        if open_with_expanded {
-                            for item in m.native.iter().filter(|item| native_open_with(item) && submenu_children_missing(std::slice::from_ref(item), item.id)) {
-                                handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu { id: m.menu_id, item_id: item.id });
-                            }
-                        }
-                        for title in reopen {
-                            if let Some(sub) = submenu_id_by_title(&m.native, &title) {
-                                m.expanded.insert(sub);
-                                if submenu_children_missing(&m.native, sub) {
-                                    handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu {
-                                        id: m.menu_id,
-                                        item_id: sub,
-                                    });
-                                }
-                            }
-                        }
                     }
                     dirty = true;
-                }
-                ShellMenuEvent::Prewarmed { key, items } => {
-                    let selection: Vec<_> = items
-                        .iter()
-                        .filter(|item| !native_properties_item(item))
-                        .cloned()
-                        .collect();
-                    let sel_key = format!("sel|{key}");
-                    if !self.ctx_native.items.contains_key(&sel_key) {
-                        let ui = native_items_to_ui(selection, cx);
-                        self.ctx_native.items.insert(sel_key, ui);
-                    }
-                    // A folder build doubles as the background (empty-space) menu.
-                    if key == "dir" && !self.ctx_native.items.contains_key("bg") {
-                        let ui = native_items_to_ui(items, cx);
-                        self.ctx_native.items.insert("bg".into(), ui);
-                    }
                 }
                 ShellMenuEvent::SubmenuExpanded { id, item_id, items } => {
                     if self.ctx_menu.as_ref().map(|m| m.menu_id) != Some(id) {
@@ -821,14 +814,14 @@ impl App {
         dirty
     }
 
-    /// The focus handle of the context menu's search input, for `sync_overlay_focus`.
+    /// The focus handle of the context menu, for `sync_overlay_focus`.
     pub(crate) fn ctx_menu_focus(&self, cx: &Context<Self>) -> Option<FocusHandle> {
         let _ = cx;
         self.ctx_menu.as_ref().map(|menu| menu.focus.clone())
     }
 
-    /// Build this frame's logical rows from the current query + native tree.
-    fn ctx_menu_rows(&self, query: &str, scorer_query: &str) -> Vec<CtxRow> {
+    /// Build the command and native submenu tree.
+    fn ctx_menu_rows(&self) -> Vec<CtxRow> {
         let Some(state) = self.ctx_menu.as_ref() else {
             return Vec::new();
         };
@@ -843,16 +836,29 @@ impl App {
                 submenu: false, expanded: false,
                 disabled: !enabled, is_default: false,
             };
-            return vec![
-                row(1, rust_i18n::t!("dnd_intent_copy").to_string(), drop.copy_here),
-                row(2, rust_i18n::t!("dnd_intent_move").to_string(), drop.move_here),
-                row(3, rust_i18n::t!("dnd_intent_link").to_string(), drop.shortcut_here),
-                CtxRow::Separator,
-                row(4, rust_i18n::t!("root_cancel").to_string(), true),
-            ];
+            let mut rows = Vec::new();
+            let staged = crate::dnd::windows::staged_archive_drag(&drop.paths, drop.from_self);
+            if staged || archive_files(&drop.paths) {
+                rows.push(row(5, rust_i18n::t!("archive_extract_here").to_string(), drop.copy_here));
+                if !staged {
+                    rows.push(row(6, rust_i18n::t!("archive_extract_folder").to_string(), drop.copy_here));
+                    rows.push(CtxRow::Separator);
+                }
+            }
+            if !staged {
+                rows.push(row(1, rust_i18n::t!("dnd_intent_copy").to_string(), drop.copy_here));
+                rows.push(row(2, rust_i18n::t!("dnd_intent_move").to_string(), drop.move_here));
+                rows.push(row(3, rust_i18n::t!("dnd_intent_link").to_string(), drop.shortcut_here));
+            }
+            rows.push(CtxRow::Separator);
+            rows.push(row(4, rust_i18n::t!("root_cancel").to_string(), true));
+            return rows;
         }
 
-        let mut atlas_items = if state.background {
+        let pc_background = state.background && self.is_pc_pane(self.state.focused_tile);
+        let mut atlas_items = if pc_background {
+            &[(AtlasCmd::Refresh, true), (AtlasCmd::Properties, false)][..]
+        } else if state.background {
             ATLAS_ITEMS_BACKGROUND
         } else if is_recycle_bin {
             ATLAS_ITEMS_RECYCLE
@@ -885,9 +891,13 @@ impl App {
                 (AtlasCmd::CopyPath, false),
                 (AtlasCmd::Properties, false),
             ];
+            if self.is_pc_pane(self.state.focused_tile) && atlas_core::fs::mounts::list_drives().iter()
+                .any(|drive| drive.mount_point == state.paths[0] && drive.is_network) {
+                atlas_items.retain(|(cmd, _)| *cmd != AtlasCmd::DiskCleanup);
+            }
         }
         atlas_items.retain(|(cmd, _)| match cmd {
-            AtlasCmd::CopyPath => !is_recycle_bin && (server || network_items || self.state.active_tab_data().is_some_and(|t|
+            AtlasCmd::CopyPath => !is_recycle_bin && (drive_root || server || network_items || self.state.active_tab_data().is_some_and(|t|
                 matches!(t.location, atlas_model::location::Location::Directory(_))))
                 && atlas_model::file_presentation::copy_path(&state.paths).is_some(),
             AtlasCmd::CopyCurrentPath => server || crate::input::shortcuts::current_path_copy_action(
@@ -920,22 +930,35 @@ impl App {
                 }
             }
         }
+        if self.state.active_tab_data().is_some_and(|t| t.location.is_archive()) {
+            atlas_items.retain(|(cmd, _)| matches!(cmd, AtlasCmd::Open | AtlasCmd::Copy | AtlasCmd::Refresh | AtlasCmd::SelectAll));
+        } else if !state.background && !is_recycle_bin && !server && !network_items
+            && archive_files(&state.paths) && !can_add_place
+            && !state.paths.iter().any(|p| atlas_core::vault::is_private_path(p))
+        {
+            atlas_items.splice(1..1, [(AtlasCmd::ExtractHere, false), (AtlasCmd::ExtractFolder, true)]);
+        }
         let current_view = self
             .state
             .active_tab_data()
             .map_or(ViewPreset::Details, |tab| ViewPreset::current(&tab.view_mode, tab.thumbnail_size));
 
-        let q = query.trim();
-        let rows = if q.is_empty() {
-            // Tree mode: Atlas section, separator, native tree (loading skeleton).
-        let mut rows = Vec::new();
-            if state.background || server {
+        let rows = {
+            let mut rows = Vec::new();
+            if state.background {
                 let expanded = state.expanded.contains(&VIEW_GROUP);
                 rows.push(CtxRow::Native { id: VIEW_GROUP, title: rust_i18n::t!("ctx_view").to_string(), icon: None,
                     depth: 0, submenu: true, expanded, disabled: false, is_default: false });
                 if expanded {
-                    for preset in VIEW_PRESETS {
-                        rows.push(CtxRow::View { preset: *preset, active: *preset == current_view, depth: 1 });
+                    if pc_background {
+                        for mode in PcView::ALL {
+                            rows.push(CtxRow::View { preset: ViewPreset::Pc(mode),
+                                active: mode == self.state.settings.pc_view, depth: 1 });
+                        }
+                    } else {
+                        for preset in VIEW_PRESETS {
+                            rows.push(CtxRow::View { preset: *preset, active: *preset == current_view, depth: 1 });
+                        }
                     }
                 }
                 rows.push(CtxRow::Separator);
@@ -982,44 +1005,6 @@ impl App {
                 rows.push(CtxRow::Loading);
             }
             rows
-        } else {
-            // Search mode: flatten every leaf (Atlas + native + ext + apps), rank, emit flat.
-            let _ = scorer_query;
-            let mut cand_titles: Vec<String> = Vec::new();
-            let mut cands: Vec<CtxRow> = Vec::new();
-
-            for (cmd, _) in &atlas_items {
-                cand_titles.push(cmd.label().to_string());
-                cands.push(CtxRow::Atlas { cmd: *cmd });
-            }
-            if state.background || server {
-                for preset in VIEW_PRESETS {
-                    cand_titles.push(format!("{} {}", rust_i18n::t!("ctx_view"), preset.label()));
-                    cands.push(CtxRow::View { preset: *preset, active: *preset == current_view, depth: 0 });
-                }
-            }
-            for app in &state.desktop_apps {
-                cand_titles.push(format!("{} {}", rust_i18n::t!("open_with"), app.name));
-                cands.push(CtxRow::DesktopApp { app: app.clone(), depth: 0 });
-            }
-            for cmd in &state.ext_cmds {
-                cand_titles.push(cmd.command.title.clone());
-                cands.push(CtxRow::Ext {
-                    ext_id: cmd.ext_id.clone(),
-                    cmd_id: cmd.command.id.clone(),
-                    title: cmd.command.title.clone(),
-                });
-            }
-            collect_native_leaves(&state.native, "", &mut cand_titles, &mut cands);
-
-            // Rank via the shared fuzzy matcher (best first). The scorer needs
-            // &mut self, which we don't have here; ranking is done in the caller.
-            let order = rank_titles(q, &cand_titles);
-            order
-                .into_iter()
-                .map(|i| std::mem::replace(&mut cands[i], CtxRow::Separator))
-                .filter(|r| r.selectable())
-                .collect()
         };
         sanitize_separators(rows)
     }
@@ -1031,7 +1016,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(menu) = self.ctx_menu.as_ref()
-            .filter(|m| m.loading || m.stale)
+            .filter(|m| m.loading)
         {
             let focus = menu.focus.clone();
             let view = cx.entity();
@@ -1067,13 +1052,7 @@ impl App {
                 f32::from(t.radius),
             )
         };
-        let query = self
-            .ctx_menu
-            .as_ref()
-            .map(|menu| menu.input.text.clone())
-            .unwrap_or_default();
-
-        let rows = self.ctx_menu_rows(&query, &query);
+        let rows = self.ctx_menu_rows();
         let selectable_count = rows.iter().filter(|row| row.selectable()).count();
         if let Some(state) = self.ctx_menu.as_mut() {
             if selectable_count == 0 {
@@ -1093,23 +1072,22 @@ impl App {
         let win = window.bounds().size;
         let zoom = f32::from(window.rem_size()) / crate::ui::BASE_PX;
         #[cfg(windows)]
-        let show_search = !state.is_some_and(|s| s.right_drop.is_some());
+        let compact = state.is_some_and(|s| s.right_drop.is_some());
         #[cfg(not(windows))]
-        let show_search = true;
+        let compact = false;
 
-        let menu_width = if show_search { 340.0 } else { 220.0 };
+        let menu_width = if compact { 220.0 } else { 340.0 };
         let width = (menu_width * zoom).min((f32::from(win.width) - 12.0).max(1.0));
         let (ax, ay) = (f32::from(anchor.x), f32::from(anchor.y));
         let (ww, wh) = (f32::from(win.width), f32::from(win.height));
         const MAX_H: f32 = 640.;
         const V_MARGIN: f32 = 72.;
-        let input_h = if show_search { 40.0 * zoom } else { 0.0 };
         let content_h = (rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
         let max_h = MAX_H.min((wh - V_MARGIN * 2.0).max(180.0));
         // Include the bottom border so a fitting list does not acquire a
         // one-pixel overflow and paint an unnecessary full-height scrollbar.
-        let est_h = (content_h + input_h + zoom).min(max_h);
-        let list_h = est_h - input_h;
+        let est_h = (content_h + zoom).min(max_h);
+        let list_h = est_h;
         let left = ax.min((ww - width - 6.0).max(6.0)).max(6.0);
         let top = ay.min((wh - est_h - 6.0).max(6.0)).max(6.0);
 
@@ -1336,7 +1314,7 @@ impl App {
             menu_id,
             focus: focus.clone(),
             input: menu.input.paint_snapshot(),
-            show_search,
+            show_search: false,
             recording: self.command_shortcut_capture.is_some(),
             scroll,
             content_h,
@@ -1352,7 +1330,7 @@ impl App {
             rows: crate::ui::dg::menu_panel::MenuPanel::rows(canvas),
         };
         // Only generic GPUI boxes remain: anchoring/focus and the fullscreen scrim.
-        // All visible components, search editing and scrolling belong to DG.
+        // All visible components and scrolling belong to DG.
         let v = view.clone();
         gpui::deferred(
             div()
@@ -1391,8 +1369,7 @@ impl App {
         .into_any_element()
     }
 
-    /// Keyboard model for the open menu. Returns `true` when the key was consumed
-    /// (so the search input doesn't also see it).
+    /// Consume menu navigation before the pane handles the key.
     pub(crate) fn handle_ctx_menu_key(
         &mut self,
         ev: &KeyDownEvent,
@@ -1402,11 +1379,9 @@ impl App {
         if self.command_shortcut_capture.is_some() {
             return self.handle_command_shortcut_key(ev);
         }
-        let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
-        let shift = ev.keystroke.modifiers.shift;
         let key = ev.keystroke.key.as_str();
 
-        if self.ctx_menu.as_ref().is_some_and(|m| m.loading || m.stale) {
+        if self.ctx_menu.as_ref().is_some_and(|m| m.loading) {
             if key == "escape" {
                 self.close_ctx_menu(cx);
             }
@@ -1419,64 +1394,7 @@ impl App {
         {
             return true;
         }
-        if !ctrl
-            && self
-                .ctx_menu
-                .as_ref()
-                .is_some_and(|menu| menu.input.marked.is_some())
-        {
-            // Candidate navigation/confirmation belongs to the platform IME.
-            return false;
-        }
-        let editing_arrow = matches!(key, "left" | "right")
-            && (ctrl
-                || shift
-                || self
-                    .ctx_menu
-                    .as_ref()
-                    .is_some_and(|menu| !menu.input.text.is_empty()));
-        if editing_arrow
-            || matches!(key, "home" | "end" | "backspace" | "delete")
-            || (ctrl && matches!(key, "a" | "c" | "v" | "x" | "z" | "y"))
-        {
-            let Some(menu) = self.ctx_menu.as_mut() else {
-                return false;
-            };
-            let before = menu.input.text.clone();
-            match key {
-                "c" | "x" if ctrl => {
-                    if menu.input.has_selection() {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            menu.input.selected_text().to_string(),
-                        ));
-                        if key == "x" {
-                            menu.input.delete_selection();
-                        }
-                    }
-                }
-                "v" if ctrl => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        menu.input.replace_native(None, &text, None, false);
-                    }
-                }
-                _ => {
-                    menu.input.handle_key(key, None, ctrl, shift);
-                }
-            }
-            if before != menu.input.text {
-                menu.selected = 0;
-                menu.scroll_to_selected = true;
-                menu.scroll_top = 0.0;
-                menu.scroll_motion = RetainedSpring::new(0.0, Instant::now());
-            }
-            return true;
-        }
-        let query = self
-            .ctx_menu
-            .as_ref()
-            .map(|menu| menu.input.text.clone())
-            .unwrap_or_default();
-        let rows = self.ctx_menu_rows(&query, &query);
+        let rows = self.ctx_menu_rows();
         let selectable: Vec<usize> = rows
             .iter()
             .enumerate()
@@ -1488,6 +1406,13 @@ impl App {
         match ev.keystroke.key.as_str() {
             "escape" => {
                 self.close_ctx_menu(cx);
+                true
+            }
+            "home" | "end" => {
+                if let Some(m) = self.ctx_menu.as_mut() {
+                    m.selected = if key == "home" { 0 } else { count.saturating_sub(1) };
+                    m.scroll_to_selected = true;
+                }
                 true
             }
             "down" => {
@@ -1542,7 +1467,7 @@ impl App {
                 if expand {
                     m.expanded.insert(*id);
                     // Lazy children: ask the worker if not loaded.
-                    let need = !m.stale && submenu_children_missing(&m.native, *id);
+                    let need = submenu_children_missing(&m.native, *id);
                     #[cfg(windows)]
                     if need {
                         if let Some(handle) = &self.shell_menu {
@@ -1587,6 +1512,13 @@ impl App {
             let command = DragHoverDropCommand::TransferTo(drop.dest.clone());
             let choices = right_drop_choices(&command, &drop.paths, drop.allowed);
             match *id {
+                5 if choices.copy && crate::dnd::windows::staged_archive_drag(&drop.paths, drop.from_self) => {
+                    self.execute_drag_hover_drop(command, drop.paths, drop.from_self, true, false, true);
+                }
+                5 | 6 if choices.copy && archive_files(&drop.paths) => {
+                    self.mark_drag_committed();
+                    self.extract_archives(drop.paths, drop.dest, *id == 6);
+                }
                 1 if choices.copy => self.execute_drag_hover_drop(
                     command, drop.paths, drop.from_self, true, false, true,
                 ),
@@ -1625,6 +1557,12 @@ impl App {
     fn run_ctx_view(&mut self, preset: ViewPreset, cx: &mut Context<Self>) {
         self.close_ctx_menu(cx);
         let pane = self.state.focused_tile;
+        if let ViewPreset::Pc(mode) = preset {
+            self.set_pc_view(mode);
+            self.notify_all_panes(cx);
+            cx.notify();
+            return;
+        }
         match preset.thumbnail_size() {
             Some(size) => self.set_pane_grid_thumbnail_size(pane, size),
             None => self.set_pane_view_mode(pane, preset.view_mode()),
@@ -1656,7 +1594,7 @@ impl App {
     #[cfg(feature = "ui-lab")]
     pub(crate) fn diagnostic_cleanup_menu(&mut self, path: PathBuf, activate: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.open_ctx_menu(vec![path],gpui::point(gpui::px(400.),gpui::px(180.)),window,cx);
-        let available=self.ctx_menu_rows("","").iter().any(|row|matches!(row,CtxRow::Atlas {cmd:AtlasCmd::DiskCleanup}));
+        let available=self.ctx_menu_rows().iter().any(|row|matches!(row,CtxRow::Atlas {cmd:AtlasCmd::DiskCleanup}));
         if available && activate {
             let paths=self.ctx_menu.as_ref().map(|m|m.paths.clone());
             self.run_ctx_atlas(AtlasCmd::DiskCleanup,window,cx);
@@ -1665,9 +1603,7 @@ impl App {
         available
     }
 
-    /// Run an Atlas command against the current selection, then close. We call the
-    /// App methods directly (rather than dispatching the gpui action) so the menu's
-    /// focused search input can't intercept `Copy`/`Cut`/`Paste` as text edits.
+    /// Run a command against the selection captured when the menu opened.
     fn run_ctx_atlas(&mut self, cmd: AtlasCmd, _window: &mut Window, cx: &mut Context<Self>) {
         let is_archive = self
             .state
@@ -1771,19 +1707,22 @@ impl App {
                     self.process_actions([action]);
                 }
             }
-            AtlasCmd::Copy => {
-                if is_archive {
-                    self.toast_error(rust_i18n::t!("root_copy_archive_error").into());
-                } else {
-                    let paths = if menu_paths.is_empty() {
-                        self.selected_paths()
-                    } else {
-                        menu_paths.clone()
-                    };
-                    if !paths.is_empty() {
-                        self.process_actions(vec![Action::Copy(paths)]);
+            AtlasCmd::ExtractHere | AtlasCmd::ExtractFolder => {
+                if !is_archive && archive_files(&menu_paths) {
+                    let mut groups = std::collections::HashMap::<PathBuf, Vec<PathBuf>>::new();
+                    for archive in menu_paths {
+                        if let Some(parent) = archive.parent() {
+                            groups.entry(parent.to_path_buf()).or_default().push(archive);
+                        }
+                    }
+                    for (dest, archives) in groups {
+                        self.extract_archives(archives, dest, cmd == AtlasCmd::ExtractFolder);
                     }
                 }
+            }
+            AtlasCmd::Copy => {
+                let paths = if menu_paths.is_empty() { self.selected_paths() } else { menu_paths };
+                if !paths.is_empty() { self.process_actions(vec![Action::Copy(paths)]); }
             }
             AtlasCmd::Cut => {
                 if is_archive {
@@ -1829,6 +1768,9 @@ impl App {
             }
             AtlasCmd::Restore => {
                 self.restore_selected_from_recycle_bin();
+            }
+            AtlasCmd::Properties if background && self.is_pc_pane(self.state.focused_tile) => {
+                show_this_pc_properties();
             }
             AtlasCmd::Properties => {
                 let paths = if menu_paths.is_empty() {
@@ -1900,8 +1842,10 @@ impl App {
         }));
         #[cfg(windows)]
         let loading = {
+            self.discard_preparation();
             if let Some(dir) = current_dir.as_ref()
-                .filter(|path| atlas_model::location::network_server_root(path).is_none())
+                .filter(|path| atlas_model::location::network_server_root(path).is_none()
+                    && !atlas_core::cleanup::is_drive_root(path))
             {
                 if let Some(handle) = &self.shell_menu {
                     handle.send(crate::shell_menu::ShellMenuRequest::Build {
@@ -1922,21 +1866,7 @@ impl App {
             false
         };
 
-        #[cfg(windows)]
-        let cache_key = if loading { native_cache_key(&[], true) } else { None };
-        #[cfg(not(windows))]
-        let cache_key: Option<String> = None;
-        #[cfg(windows)]
-        let (native, loading, stale) = match cache_key
-            .as_ref()
-            .and_then(|k| self.ctx_native.items.get(k))
-        {
-            Some(cached) if loading => (cached.clone(), false, true),
-            _ => (Vec::new(), loading, false),
-        };
-        #[cfg(not(windows))]
-        let (native, stale): (Vec<UiNativeItem>, bool) = (Vec::new(), false);
-
+        let native = Vec::new();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.ctx_menu = Some(CtxMenuState {
@@ -1952,15 +1882,12 @@ impl App {
             input_scroll_x: 0.0,
             input_drag: false,
             scroll_drag: None,
-            blink_visible: true,
             opened_at: Instant::now(),
             anchor,
             screen_pt,
             paths: current_dir.into_iter().collect(),
             native,
             loading,
-            stale,
-            cache_key,
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
@@ -2014,7 +1941,7 @@ impl App {
                 let (need, menu_id) = self
                     .ctx_menu
                     .as_ref()
-                    .map(|m| (!m.stale && submenu_children_missing(&m.native, id), m.menu_id))
+                    .map(|m| (submenu_children_missing(&m.native, id), m.menu_id))
                     .unwrap_or((false, 0));
                 if need {
                     if let Some(handle) = &self.shell_menu {
@@ -2031,20 +1958,7 @@ impl App {
         // Leaf: invoke through the worker, close the overlay immediately.
         #[cfg(windows)]
         if let Some(m) = self.ctx_menu.as_ref() {
-            if m.stale {
-                // Cached guess: ids are not live yet; run by title on `Built`.
-                let hit = m
-                    .native
-                    .iter()
-                    .find(|i| i.id == id && matches!(i.kind, UiItemKind::Normal));
-                match hit {
-                    Some(item) => {
-                        self.ctx_native.pending =
-                            Some((m.menu_id, item.title.clone(), m.screen_pt));
-                    }
-                    None => return, // nested leaf: wait for the real menu
-                }
-            } else if let Some(handle) = &self.shell_menu {
+            if let Some(handle) = &self.shell_menu {
                 handle.send(crate::shell_menu::ShellMenuRequest::Invoke {
                     id: m.menu_id,
                     item_id: id,
@@ -2066,7 +1980,7 @@ impl App {
         else { menu.expanded.remove(&OPEN_WITH_GROUP); }
         menu.scroll_to_selected = true;
         #[cfg(windows)]
-        if expanded && !menu.stale {
+        if expanded {
             if let Some(handle) = &self.shell_menu {
                 for item in menu.native.iter().filter(|item| native_open_with(item) && submenu_children_missing(std::slice::from_ref(item), item.id)) {
                     handle.send(crate::shell_menu::ShellMenuRequest::ExpandSubmenu { id: menu.menu_id, item_id: item.id });
@@ -2239,13 +2153,6 @@ fn show_properties_multi(paths: &[PathBuf]) {
     queue_properties(PropertiesRequest::Multi(paths.to_vec()));
 }
 
-/// Rank `titles` against `query` (best first). Standalone so it doesn't need the
-/// `App` borrow held by `ctx_menu_rows`.
-fn rank_titles(query: &str, titles: &[String]) -> Vec<usize> {
-    let mut scorer = atlas_core::search::fuzzy::FuzzyScorer::new();
-    scorer.rank(query, titles.iter().map(|s| s.as_str()))
-}
-
 /// Append the native tree (depth-aware, expansion-aware) as logical rows.
 fn push_native_tree(
     items: &[UiNativeItem],
@@ -2288,44 +2195,6 @@ fn push_native_tree(
     }
 }
 
-/// Collect leaf candidates for search mode, prefixing nested titles ("A › B").
-fn collect_native_leaves(
-    items: &[UiNativeItem],
-    prefix: &str,
-    titles: &mut Vec<String>,
-    cands: &mut Vec<CtxRow>,
-) {
-    for it in items {
-        match &it.kind {
-            UiItemKind::Separator => {}
-            UiItemKind::Normal => {
-                let full = if prefix.is_empty() {
-                    it.title.clone()
-                } else {
-                    format!("{prefix}{}", it.title)
-                };
-                titles.push(full.clone());
-                cands.push(CtxRow::Native {
-                    id: it.id,
-                    title: full,
-                    icon: it.icon.clone(),
-                    depth: 0,
-                    submenu: false,
-                    expanded: false,
-                    disabled: it.disabled,
-                    is_default: it.is_default,
-                });
-            }
-            UiItemKind::Submenu { children } => {
-                if let Some(ch) = children {
-                    let next = format!("{prefix}{} › ", it.title);
-                    collect_native_leaves(ch, &next, titles, cands);
-                }
-            }
-        }
-    }
-}
-
 /// True when submenu `id` exists but its children are not yet loaded.
 fn submenu_children_missing(items: &[UiNativeItem], id: u32) -> bool {
     for it in items {
@@ -2341,25 +2210,6 @@ fn submenu_children_missing(items: &[UiNativeItem], id: u32) -> bool {
         }
     }
     false
-}
-
-/// Titles of the top-level submenus whose ids are in `expanded`.
-#[cfg(windows)]
-fn expanded_titles(items: &[UiNativeItem], expanded: &HashSet<u32>, out: &mut Vec<String>) {
-    for it in items {
-        if matches!(it.kind, UiItemKind::Submenu { .. }) && expanded.contains(&it.id) {
-            out.push(it.title.clone());
-        }
-    }
-}
-
-/// Id of the top-level submenu called `title`.
-#[cfg(windows)]
-fn submenu_id_by_title(items: &[UiNativeItem], title: &str) -> Option<u32> {
-    items
-        .iter()
-        .find(|it| matches!(it.kind, UiItemKind::Submenu { .. }) && it.title == title)
-        .map(|it| it.id)
 }
 
 /// Place freshly-expanded children under submenu `id` (depth ≥ 2 lazy path).

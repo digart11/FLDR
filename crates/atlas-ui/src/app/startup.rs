@@ -165,7 +165,8 @@ impl App {
             }
         }
         let restored_tree = saved_session.map(|session| session.tree).or_else(|| {
-            (seed.is_none() && initial_paths.is_empty()).then(load_session).flatten()
+            (seed.is_none() && initial_paths.is_empty() && !settings.start_this_pc)
+                .then(load_session).flatten()
         });
         let (mut state, _initial_tile_id) = if let Some(tree) = restored_tree {
             let (s, id) = AppState::from_tree(tree, settings);
@@ -274,6 +275,9 @@ impl App {
             // Tag definitions and results retain the existing database routing.
             for (tile_id, tile) in state.pane_tree.tiles.iter() {
                 let Tile::Pane(tab) = tile else { continue };
+                if tab.location == atlas_model::location::Location::ThisPc {
+                    state.tab_states.entry(*tile_id).or_default().load_state = LoadState::Loaded;
+                }
                 if let atlas_model::location::Location::Tag(tag) = tab.location {
                     let op_id = state.next_op_id();
                     let runtime = state.tab_states.entry(*tile_id).or_default();
@@ -375,6 +379,8 @@ impl App {
         // Channels and input wake this task. Timers exist only for active
         // animations, queries, caret edges and toast deadlines.
         cx.spawn(async move |this, cx| {
+            #[cfg(windows)]
+            let mut type_version = 0;
             let mut delay = Some(Duration::ZERO);
             loop {
                 smol::future::or(
@@ -393,7 +399,7 @@ impl App {
                 let alive = this
                     .update(cx, |app, cx| {
                         let mut dirty = app.drain_bg_results(cx);
-                        dirty |= app.tick_ctx_input_blink();
+                        dirty |= app.tick_ctx_menu_timeout();
                         dirty |= app.tick_batch_blink(cx);
                         // Drive matching only until this query's snapshot is ready;
                         // streamed items must not repaint an already published list.
@@ -409,6 +415,12 @@ impl App {
                         {
                             dirty |= app.drain_dnd_queue();
                             dirty |= app.drain_shell_menu_events(cx);
+                            let version = crate::ui::views::details::type_version();
+                            if version != type_version {
+                                type_version = version;
+                                app.notify_all_panes(cx);
+                                dirty = true;
+                            }
                         }
                         // Finalize a palette's exit animation once its fade-out has elapsed.
                         dirty |= app.tick_palette_close();
@@ -700,6 +712,10 @@ impl App {
             typed_selection: None,
             #[cfg(windows)]
             win_e_enabled: atlas_win_space::integration::win_e_enabled().unwrap_or(false),
+            #[cfg(windows)]
+            manager_enabled: atlas_win_space::integration::manager_enabled().unwrap_or(false),
+            watching_pc_drives: false,
+            pc_panes: Default::default(),
             preview_delay: Default::default(),
             details_column_order: details_prefs.order,
             col_resize: None,

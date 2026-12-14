@@ -1,5 +1,4 @@
-//! Reversible per-user Win+E integration with exact ownership checks.
-//! Startup may refresh an owned registration in the same executable directory.
+//! Reversible per-user Win+E and filesystem verb registrations.
 use std::{
     io,
     path::Path,
@@ -161,6 +160,7 @@ impl policy::Registry for WindowsRegistry {
             policy::Slot::Target => TARGET,
             policy::Slot::Current => BACKUP,
             policy::Slot::Legacy => LEGACY_BACKUP,
+            policy::Slot::Association(path) => path,
         };
         Key::open(path, false)?.map_or(Ok(None), |key| key.get(name))
     }
@@ -169,6 +169,7 @@ impl policy::Registry for WindowsRegistry {
             policy::Slot::Target => TARGET,
             policy::Slot::Current => BACKUP,
             policy::Slot::Legacy => LEGACY_BACKUP,
+            policy::Slot::Association(path) => path,
         };
         // Opening for write is confined to explicit policy mutations. No key or
         // tree deletion: unrelated registry values and subkeys remain intact.
@@ -185,6 +186,40 @@ impl Value {
         String::from_utf16(text).ok()
     }
 }
+fn associations_changed() {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) };
+}
+
+pub fn manager_enabled() -> io::Result<bool> {
+    // A partially superseded installation must still offer the restore switch.
+    Ok(policy::manager_owner(&WindowsRegistry)?.is_some())
+}
+
+pub fn set_manager_enabled(on: bool) -> io::Result<()> {
+    let _guard = super::persistence::ConfigWriteGuard::acquire()?;
+    policy::set_manager(&mut WindowsRegistry, &launch_executable()?, on)?;
+    associations_changed();
+    Ok(())
+}
+
+/// Repair a moved portable install only if both defaults and all private
+/// commands still match, the original is gone and the filename is unchanged.
+pub fn refresh_manager() -> io::Result<()> {
+    let _guard = super::persistence::ConfigWriteGuard::acquire()?;
+    if !policy::manager_active(&WindowsRegistry)? { return Ok(()); }
+    let Some(owner) = policy::manager_owner(&WindowsRegistry)? else { return Ok(()) };
+    let exe = launch_executable()?;
+    if command(&exe)? == owner { return Ok(()); }
+    let text = owner.text_value().ok_or_else(|| io::Error::other("Invalid owner"))?;
+    let original = Path::new(text.trim_matches('"'));
+    if exe.file_name() == original.file_name() && !original.try_exists()? {
+        policy::set_manager(&mut WindowsRegistry, &exe, true)?;
+        associations_changed();
+    }
+    Ok(())
+}
+
 pub fn win_e_enabled() -> io::Result<bool> {
     policy::enabled(&WindowsRegistry)
 }
@@ -237,3 +272,53 @@ pub fn drag_distances(dpi: u32) -> (i32, i32) {
     unsafe { (GetSystemMetricsForDpi(SM_CXDRAG, dpi).max(1), GetSystemMetricsForDpi(SM_CYDRAG, dpi).max(1)) }
 }
 
+
+/// Restrict local handoff to the same Windows logon and executable. Never
+/// send a path to an unverified pipe server or accept a foreign client.
+fn logon(process: isize) -> io::Result<u64> {
+    use windows_sys::Win32::{Foundation::CloseHandle, Security::*, System::Threading::OpenProcessToken};
+    unsafe {
+        let mut token = 0;
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 { return Err(io::Error::last_os_error()); }
+        let mut stats: TOKEN_STATISTICS = std::mem::zeroed();
+        let mut size = 0;
+        let ok = GetTokenInformation(token, TokenStatistics, (&mut stats as *mut TOKEN_STATISTICS).cast(),
+            std::mem::size_of_val(&stats) as u32, &mut size);
+        let error = io::Error::last_os_error();
+        CloseHandle(token);
+        if ok == 0 { return Err(error); }
+        Ok((stats.AuthenticationId.HighPart as u64) << 32 | stats.AuthenticationId.LowPart as u64)
+    }
+}
+
+pub fn folder_pipe_name() -> io::Result<String> {
+    use std::hash::{Hash, Hasher};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    std::env::current_exe()?.hash(&mut key);
+    logon(unsafe { GetCurrentProcess() })?.hash(&mut key);
+    Ok(format!(r"\\.\pipe\FLDR.Folders.{:x}", key.finish()))
+}
+
+pub fn verify_folder_peer(pipe: &impl std::os::windows::io::AsRawHandle, server: bool) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{Foundation::CloseHandle, System::{Pipes::*, Threading::*},
+        UI::WindowsAndMessaging::AllowSetForegroundWindow};
+    let mut pid = 0;
+    unsafe {
+        let handle = pipe.as_raw_handle() as isize;
+        let ok = if server { GetNamedPipeServerProcessId(handle, &mut pid) }
+            else { GetNamedPipeClientProcessId(handle, &mut pid) };
+        if ok == 0 { return false; }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process == 0 { return false; }
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let valid = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) != 0
+            && std::env::current_exe().is_ok_and(|exe| exe.as_os_str() == std::ffi::OsString::from_wide(&path[..len as usize]))
+            && logon(process).is_ok_and(|id| logon(GetCurrentProcess()).ok() == Some(id));
+        CloseHandle(process);
+        if valid && server { AllowSetForegroundWindow(pid); }
+        valid
+    }
+}

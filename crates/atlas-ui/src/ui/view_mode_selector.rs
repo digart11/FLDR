@@ -3,7 +3,7 @@ use crate::app::App;
 use crate::ui::glass::control_colors;
 use crate::ui::icons::{is_windows_theme, theme_icon, AtlasIcon};
 use crate::ui::pointer_state::HoverLatch;
-use atlas_model::{pane::TabId, settings::ViewMode};
+use atlas_model::{pane::TabId, settings::{PcView, ViewMode}};
 use gpui::prelude::*;
 use gpui::{px, AnyElement, Context, Entity, SharedString, Window};
 use gpui_component::button::{Button, ButtonVariants};
@@ -14,6 +14,59 @@ use gpui::ColorExt as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme, Selectable, Sizable};
 
 use super::view_selector_policy::MODES;
+
+pub(crate) fn pc_label_icon(mode: PcView) -> (&'static str, AtlasIcon) {
+    match mode {
+        PcView::Tiles => ("pc_tiles", AtlasIcon::HardDrives),
+        PcView::List => ("view_list", AtlasIcon::List),
+        PcView::Details => ("view_details", AtlasIcon::Details),
+        PcView::Icons => ("pc_icons", AtlasIcon::Grid),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    Folder(ViewMode),
+    Pc(PcView),
+}
+
+impl Choice {
+    fn current(app: &App, pane: TabId) -> Self {
+        if app.is_pc_pane(pane) { Self::Pc(app.state.settings.pc_view) }
+        else { Self::Folder(app.tab_data_for(pane).map(|tab| tab.view_mode.clone()).unwrap_or_default()) }
+    }
+
+    fn label_icon(&self) -> (&'static str, AtlasIcon) {
+        match self {
+            Self::Folder(mode) => mode_label_icon(mode),
+            Self::Pc(mode) => pc_label_icon(*mode),
+        }
+    }
+
+    fn apply(&self, app: &mut App, pane: TabId) {
+        match self {
+            Self::Folder(mode) => { app.set_pane_view_mode(pane, mode.clone()); }
+            Self::Pc(mode) => app.set_pc_view(*mode),
+        }
+    }
+
+    fn keyboard(&self, key: &str) -> Option<Self> {
+        match self {
+            Self::Folder(mode) => super::view_selector_policy::keyboard_mode(mode, key).map(Self::Folder),
+            Self::Pc(mode) => {
+                let index = PcView::ALL.iter().position(|m| m == mode)?;
+                let last = PcView::ALL.len() - 1;
+                Some(Self::Pc(PcView::ALL[match key {
+                    "up" => index.saturating_sub(1),
+                    "down" => (index + 1).min(last),
+                    "home" => 0,
+                    "end" => last,
+                    _ => return None,
+                }]))
+            }
+        }
+    }
+}
 
 fn mode_label_icon(mode: &ViewMode) -> (&'static str, AtlasIcon) {
     match mode {
@@ -90,11 +143,7 @@ impl App {
             .retain(|pane, _| self.state.tab_states.contains_key(pane));
         self.open_view_selectors
             .retain(|pane| self.state.tab_states.contains_key(pane));
-        let mode = self
-            .tab_data_for(pane)
-            .map(|tab| tab.view_mode.clone())
-            .unwrap_or_default();
-        let (label, glyph) = mode_label_icon(&mode);
+        let (label, glyph) = Choice::current(self, pane).label_icon();
         let windows = is_windows_theme(&self.state.profiles.active().theme);
         let colors = control_colors(
             cx.theme(),
@@ -167,11 +216,7 @@ impl App {
             })
             .content(move |state, window, cx| {
                 let popover = cx.entity();
-                let current = view
-                    .read(cx)
-                    .tab_data_for(pane)
-                    .map(|tab| tab.view_mode.clone())
-                    .unwrap_or_default();
+                let current = Choice::current(view.read(cx), pane);
                 let enter = view.clone();
                 let slider_press = view.clone();
                 let escape_view = view.clone();
@@ -189,8 +234,12 @@ impl App {
                     .read(cx)
                     .clone();
                 let mut rows = v_flex().gap_0p5().w_full().min_w_0();
-                for mode in MODES {
-                    let (label, glyph) = mode_label_icon(&mode);
+                let modes: Vec<_> = match &current {
+                    Choice::Pc(_) => PcView::ALL.into_iter().map(Choice::Pc).collect(),
+                    Choice::Folder(_) => MODES.into_iter().map(Choice::Folder).collect(),
+                };
+                for mode in modes {
+                    let (label, glyph) = mode.label_icon();
                     let app = view.clone();
                     let slider = slider.clone();
                     let close = popover.clone();
@@ -219,13 +268,15 @@ impl App {
                             .on_click(move |_, window, cx| {
                                 let value = app.update(cx, |app, cx| {
                                     app.activate_tab(pane);
-                                    app.set_pane_view_mode(pane, mode.clone());
+                                    mode.apply(app, pane);
                                     app.notify_pane(pane, cx);
                                     app.pane_view_slider_value(pane)
                                 });
-                                slider.update(cx, |slider, cx| {
-                                    slider.set_value(SliderValue::Single(value.max(3.)), window, cx)
-                                });
+                                if matches!(&mode, Choice::Folder(_)) {
+                                    slider.update(cx, |slider, cx| {
+                                        slider.set_value(SliderValue::Single(value.max(3.)), window, cx)
+                                    });
+                                }
                                 close.update(cx, |state, cx| state.dismiss(window, cx));
                                 app.read(cx).focus_handle.clone().focus(window, cx);
                             }),
@@ -253,11 +304,10 @@ impl App {
                             let key = event.keystroke.key.as_str();
                             if key != "escape" && (event.keystroke.modifiers.control || event.keystroke.modifiers.alt || event.keystroke.modifiers.platform) { return; }
                             if !matches!(key, "escape" | "enter") && escape_view.read(cx).view_selector_hover.get(&pane).is_some_and(|latch| latch.interacting) { return; }
-                            if let Some(mode) = escape_view.read(cx).tab_data_for(pane)
-                                .and_then(|tab| super::view_selector_policy::keyboard_mode(&tab.view_mode, key)) {
+                            if let Some(mode) = Choice::current(escape_view.read(cx), pane).keyboard(key) {
                                 escape_view.update(cx, |app, cx| {
                                     app.activate_tab(pane);
-                                    app.set_pane_view_mode(pane, mode);
+                                    mode.apply(app, pane);
                                     app.view_selector_hover.entry(pane).or_default().pinned = true;
                                     app.notify_pane(pane, cx);
                                 });
@@ -288,7 +338,7 @@ impl App {
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
                     .child(rows)
-                    .when(current == ViewMode::Grid, |content| content.child(
+                    .when(current == Choice::Folder(ViewMode::Grid), |content| content.child(
                         v_flex()
                             .id(SharedString::from(format!("view-mode-slider-wrap-{pane:?}")))
                             .w_full().gap_1().pt_2().border_t_1().border_color(colors.foreground.opacity(0.12))

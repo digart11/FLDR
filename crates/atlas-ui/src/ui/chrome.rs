@@ -149,24 +149,28 @@ impl App {
             .and_then(|entry| entry.path().parent().map(std::path::Path::to_path_buf))
             .unwrap_or_else(|| dir.clone()));
         let writable = local_dir.is_some();
-        let has_selection = writable && self.state.tab_states.get(&pane_id).is_some_and(|tab| {
+        let selected = self.state.tab_states.get(&pane_id).is_some_and(|tab| {
             if self.tab_data_for(pane_id).is_some_and(|data| data.view_mode == ViewMode::Miller) {
                 tab.miller.columns.get(tab.miller.focused).is_some_and(|column| !column.selection.selected.is_empty())
             } else { !tab.selection.selected.is_empty() }
         });
+        let has_selection = writable && selected;
+        let can_copy = has_selection || (selected && self.tab_data_for(pane_id).is_some_and(|tab| tab.location.is_archive()));
         #[cfg(windows)]
-        let has_clipboard = crate::dnd::windows::ole_clipboard::has_file_format();
+        let has_clipboard = crate::dnd::windows::ole_clipboard::has_file_format()
+            || self.state.ops.clipboard.as_ref().is_some_and(|clip| clip.archive_source.is_some()
+                && clip.system_sequence == Some(crate::dnd::windows::ole_clipboard::sequence()));
         #[cfg(not(windows))]
         let has_clipboard = self.state.ops.clipboard.as_ref().is_some_and(|clipboard| !clipboard.paths.is_empty());
         let actions = vec![
-            ("copy", "toolbar_copy", "files.copy", AtlasIcon::Copy, has_selection, Action::Copy(Vec::new()), false),
+            ("copy", "toolbar_copy", "files.copy", AtlasIcon::Copy, can_copy, Action::Copy(Vec::new()), false),
             ("cut", "toolbar_cut", "files.cut", AtlasIcon::Scissors, has_selection, Action::Cut(Vec::new()), false),
             ("paste", "toolbar_paste", "files.paste", AtlasIcon::Clipboard, writable && has_clipboard, Action::Paste { dest: local_dir.clone().unwrap_or_default() }, false),
             ("rename", "cmd_files_rename_title", "files.rename", AtlasIcon::PencilSimple, has_selection, Action::RenameFocused, false),
             ("delete", "toolbar_delete", "files.trash", AtlasIcon::Trash, has_selection, Action::Delete { paths: Vec::new(), to_trash: true }, false),
             ("new-folder", "cmd_files_create_folder_title", "files.create-folder", AtlasIcon::Folder, writable, Action::CreateFolderFocused, false),
             ("new-text-file", "toolbar_new_text", "files.create-text-file", AtlasIcon::File, writable, Action::CreateTextFileFocused, false),
-            ("properties", "root_properties", "files.properties", AtlasIcon::Gear, writable, Action::OpenPropertiesFocused, false),
+            ("properties", "root_properties", "files.properties", AtlasIcon::Gear, writable || self.is_pc_pane(pane_id), Action::OpenPropertiesFocused, false),
             ("terminal", "cmd_files_open_terminal_title", "files.open-terminal", AtlasIcon::TerminalWindow, terminal_dir.is_some(), Action::OpenTerminal { dir: terminal_dir.clone().unwrap_or_default() }, false),
             ("size", "size_command", "folder.calculate-size", AtlasIcon::FolderMeasure, writable, Action::CalculateFolderSize(pane_id), true),
             ("branch", "toolbar_branch", "view.branch-view", AtlasIcon::GitBranch, writable, Action::ToggleBranchView(pane_id), true),
@@ -181,10 +185,13 @@ impl App {
         let glow = gpui::BoxShadow { color: accent.opacity(0.12).into(),
             offset: gpui::point(px(0.), px(0.)), blur_radius: px(4.0 * self.state.settings.global_zoom),
             spread_radius: px(0.), inset: false };
-        let labels = self.state.settings.toolbar_labels;
-        // The existing horizontal overflow owner handles narrow panes and wheel input.
-        let visible_count = actions.iter().filter(|(id, ..)| order.iter().any(|item| item == id)).count();
-        let min_width = 30. + visible_count as f32 * if labels { 112. } else { 30. };
+        // Keep the existing narrow-pane overflow owner, including mixed icon/label widths.
+        let extra_labels = usize::from(self.state.settings.toolbar_label("compare"))
+            + commands.iter().filter(|(id, ..)| self.state.settings.toolbar_label(&format!("pin:{id}"))).count();
+        let min_width = 30. + extra_labels as f32 * 82.0 + actions.iter()
+            .filter(|(id, ..)| order.iter().any(|item| item == id))
+            .map(|(id, ..)| if self.state.settings.toolbar_label(id) { 112.0 } else { 30.0 })
+            .sum::<f32>();
         tools = tools.w_full().min_w(crate::ui::rem_px(min_width));
         for right in [false, true] {
             if right { tools = tools.child(div().flex_1().min_w(crate::ui::rem_px(8.))); }
@@ -192,6 +199,7 @@ impl App {
             for id in order {
                 let Some((_, title, command, glyph, enabled, action, _)) = actions.iter().find(|(key, ..)| key == id) else { continue };
                 if actions.iter().find(|(key, ..)| key == id).is_none_or(|item| item.6 != right) { continue; }
+                let labels = self.state.settings.toolbar_label(id);
                 let group = match id.as_str() {
                     "copy" | "cut" | "paste" => 0,
                     "rename" | "delete" => 1,
@@ -257,6 +265,7 @@ impl App {
             tools = tools.child(gpui_component::button::Button::new(
                 SharedString::from(format!("pinned-{}-{id}", pane_id.0)))
                 .ghost().small().icon(Icon::empty().path(icon.path()))
+                .when(self.state.settings.toolbar_label(&format!("pin:{id}")), |button| button.label(title.clone()))
                 .tooltip(title)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
@@ -332,7 +341,12 @@ impl App {
 
         if let Some(Location::Directory(dir)) = pane_location.as_ref() {
             let trail = self.tab_data_for(pane_id).and_then(|tab| tab.breadcrumb_trail.as_deref());
-            let segments = std::sync::Arc::new(crate::ui::chrome_dg::path_with_ghost_segments(dir, trail));
+            let mut segments = crate::ui::chrome_dg::path_with_ghost_segments(dir, trail);
+            #[cfg(windows)]
+            segments.insert(0, crate::ui::chrome_dg::DgCrumbSeg {
+                label: String::new(), location: Location::ThisPc, parent_dir: None, is_ghost: false,
+            });
+            let segments = std::sync::Arc::new(segments);
             let is_bookmarked = self.state.profiles.active().bookmarks.iter()
                 .any(|bookmark| bookmark.path == *dir);
             let breadcrumb = crate::ui::chrome_dg::DgChromeElement::new(
@@ -410,6 +424,20 @@ impl App {
                     )
                     .into_any_element()
                 }
+                Location::ThisPc => h_flex()
+                    .id(("pc-crumb", pane_id.0))
+                    .gap(crate::ui::rem_px(6.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(button_hover))
+                    .child(crate::ui::icons::icon(AtlasIcon::Monitor, 15.0, muted))
+                    .child(self.resolved_location_label(location))
+                    .on_mouse_down(MouseButton::Left, {
+                        let view = view.clone();
+                        move |ev, _, cx| {
+                            cx.stop_propagation();
+                            view.update(cx, |app, cx| app.open_drive_breadcrumb_menu(pane_id, ev.position, cx));
+                        }
+                    }).into_any_element(),
                 // Virtual locations (tag results, recycle bin) have no
                 // filesystem ancestors to climb — show a static labelled crumb
                 // instead of a clickable path that would navigate nowhere.
@@ -1374,6 +1402,7 @@ fn location_icon(location: &Location) -> AtlasIcon {
         Location::Directory(_) => AtlasIcon::Folder,
         Location::Archive { .. } => AtlasIcon::File,
         Location::Tag(_) => AtlasIcon::Tag,
+        Location::ThisPc => AtlasIcon::Monitor,
         Location::RecycleBin => AtlasIcon::Trash,
         Location::NetworkServer(_) => AtlasIcon::GlobeSimple,
         #[cfg(feature = "provider-host")]
@@ -1392,6 +1421,7 @@ fn location_label(location: &Location) -> SharedString {
                 format!("{} › {}", archive.display(), inner.display()).into()
             }
         }
+        Location::ThisPc => rust_i18n::t!("this_pc").to_string().into(),
         Location::Tag(_) | Location::RecycleBin | Location::NetworkServer(_) => display.display().to_string().into(),
         #[cfg(feature = "provider-host")]
         Location::Remote { .. } => display.display().to_string().into(),

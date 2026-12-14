@@ -405,13 +405,16 @@ impl AppState {
 
     pub fn new(settings: Settings) -> (Self, crate::pane::PaneId) {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let tab_data = TabData::with_view(
+        let mut tab_data = TabData::with_view(
             home,
             settings.view_mode.clone(),
             settings.thumbnail_size,
             settings.show_inspector,
         );
 
+        if settings.start_this_pc {
+            tab_data.location = crate::location::Location::ThisPc;
+        }
         let mut tree: Tree<TabData> = Tree::empty();
         let pane_tile_id = tree.tiles.insert_pane(tab_data);
         let tabs_id = tree.tiles.insert_tab_tile(vec![pane_tile_id]);

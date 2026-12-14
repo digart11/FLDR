@@ -681,6 +681,14 @@ impl App {
                     });
                 })
         };
+        let arrow = |id: &'static str, label: &'static str, glyph| {
+            h_flex().id(id).aria_label(label).flex_shrink_0().cursor_pointer()
+                .w(rem_px(22.)).h(rem_px(22.)).mx_1().items_center().justify_center()
+                .rounded_md().border_1().border_color(colors.fg.opacity(0.18))
+                .bg(colors.fg.opacity(0.08))
+                .hover(|h| h.bg(colors.primary.opacity(0.22)).border_color(colors.primary))
+                .child(icon(glyph, 13.5, colors.fg))
+        };
         h_flex()
             .w_full()
             .h(rem_px(PILLS_H))
@@ -691,8 +699,7 @@ impl App {
             .overflow_hidden()
             .border_b_1()
             .border_color(colors.border)
-            .child(div().id("settings-categories-left").flex_shrink_0().cursor_pointer().px_1()
-                .aria_label("Scroll categories left").child("‹")
+            .child(arrow("settings-categories-left", "Scroll categories left", AtlasIcon::ArrowLeft)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     let mut offset = left.offset();
                     offset.x = px(category_scroll::offset(offset.x.into(), 160., left.max_offset().x.into()));
@@ -709,8 +716,7 @@ impl App {
                     offset.x = px(category_scroll::offset(offset.x.into(), amount, wheel.max_offset().x.into()));
                     wheel.set_offset(offset); window.refresh(); cx.stop_propagation();
                 }))
-            .child(div().id("settings-categories-right").flex_shrink_0().cursor_pointer().px_1()
-                .aria_label("Scroll categories right").child("›")
+            .child(arrow("settings-categories-right", "Scroll categories right", AtlasIcon::ArrowRight)
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     let mut offset = right.offset();
                     offset.x = px(category_scroll::offset(offset.x.into(), -160., right.max_offset().x.into()));
@@ -1274,6 +1280,8 @@ impl App {
         }
         if section.is_none() || section == Some(Category::Layout) {
             self.state.settings.toolbar_order = Settings::default().toolbar_order;
+            self.state.settings.toolbar_label_overrides.clear();
+            self.state.settings.toolbar_labels = false;
             self.state.settings.migrate_split_toolbar_slot();
         }
         self.theme_dirty = true;

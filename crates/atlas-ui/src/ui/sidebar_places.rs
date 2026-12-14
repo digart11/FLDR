@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 pub(crate) fn defaults() -> Vec<Place> {
     let mut entries: Vec<_> = [
+        #[cfg(not(windows))]
         ("house", "sidebar_home", dirs::home_dir()),
         ("monitor", "sidebar_desktop", dirs::desktop_dir()),
         ("file-text", "sidebar_documents", dirs::document_dir()),
@@ -25,6 +26,8 @@ pub(crate) fn defaults() -> Vec<Place> {
         })
     })
     .collect();
+    #[cfg(windows)]
+    entries.insert(0, this_pc());
     entries.push(Place {
         label: rust_i18n::t!("sidebar_recycle_bin").to_string(),
         target: PlaceTarget::RecycleBin,
@@ -34,12 +37,27 @@ pub(crate) fn defaults() -> Vec<Place> {
     entries
 }
 
+#[cfg(windows)]
+fn this_pc() -> Place {
+    Place {
+        label: rust_i18n::t!("this_pc").to_string(),
+        target: PlaceTarget::ThisPc,
+        icon: "monitor".into(),
+        hidden: false,
+    }
+}
+
 pub(crate) fn entries(app: &App) -> Vec<Place> {
-    app.state
-        .profiles
-        .active()
-        .scoped::<PlacesFeature>()
-        .resolved(defaults())
+    let mut entries = app.state.profiles.active().scoped::<PlacesFeature>().resolved(defaults());
+    #[cfg(windows)]
+    for entry in &mut entries {
+        let legacy_home = entry.icon == "house" && matches!(&entry.target,
+            PlaceTarget::Folder(path) if Some(path) == dirs::home_dir().as_ref());
+        if legacy_home || entry.target == PlaceTarget::ThisPc {
+            *entry = Place { hidden: entry.hidden, ..this_pc() };
+        }
+    }
+    entries
 }
 
 pub(crate) fn rows(app: &App) -> Vec<(Place, bool)> {
@@ -112,7 +130,7 @@ impl App {
             || path.to_string_lossy().into_owned(),
             |s| s.to_string_lossy().into_owned(),
         );
-        let mut places = self.state.profiles.active().scoped::<PlacesFeature>();
+        let mut places = Places { entries: Some(entries(self)) };
         if places.add(
             defaults(),
             Place {
@@ -132,7 +150,7 @@ impl App {
 
     fn edit_place(&mut self, key: &str, edit: PlaceEdit) {
         self.delete_owner = atlas_model::places::DeleteOwner::SidebarReference;
-        let mut places = self.state.profiles.active().scoped::<PlacesFeature>();
+        let mut places = Places { entries: Some(entries(self)) };
         places.edit(defaults(), key, edit);
         self.state
             .profiles

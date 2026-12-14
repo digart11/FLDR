@@ -320,6 +320,21 @@ fn resize_tier(src: &image::RgbaImage, edge: u32) -> (Vec<u8>, usize, usize) {
 /// Extract the Shell icon for a virtual shell object such as Recycle Bin.
 #[cfg(target_os = "windows")]
 pub fn shell_virtual_icon(parsing_name: &str, max_edge: u32) -> Option<(Vec<u8>, usize, usize)> {
+    if parsing_name == "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}" {
+        // Request the native computer icon before trying the generic image.
+        for flags in [0x04, 0] {
+            if let Some((pixels, w, h)) =
+                shell_image_from_parsing_name(parsing_name, max_edge, flags)
+            {
+                let result = clean_shell_image(pixels, w, h, parsing_name);
+                if result.0.chunks_exact(4).any(|pixel| pixel[3] != 0) {
+                    return Some(result);
+                }
+            }
+        }
+        return None;
+    }
+
     let (pixels, w, h) = shell_image_from_parsing_name(parsing_name, max_edge, 0)?;
     Some(clean_shell_image(pixels, w, h, parsing_name))
 }

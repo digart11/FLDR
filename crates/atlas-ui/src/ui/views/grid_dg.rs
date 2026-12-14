@@ -79,7 +79,7 @@ use gpui::{
     ShapedLine, SharedString, Style, StyleRefinement, Styled, TextAlign, WeakEntity, Window,
 };
 use crate::ui::group_header::GROUP_BAND_H;
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::scroll::{ScrollableElement, ScrollbarAxis, ScrollbarShow};
 use gpui_component::{v_flex, ActiveTheme, ElementExt};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1548,7 +1548,7 @@ impl App {
                     "pane.viewport_body",
                     self.transition_viewport(pane_id, inner),
                 ))
-                .vertical_scrollbar(&base_scroll),
+                .scrollbar_with_visibility(&base_scroll, ScrollbarAxis::Vertical, Some(ScrollbarShow::Always)),
         ))
         .into_any_element()
     }

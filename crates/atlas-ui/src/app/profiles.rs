@@ -102,6 +102,7 @@ impl App {
             return;
         }
         if !self.close_native_vault(false) { return; }
+        self.pc_panes.clear();
         self.file_filter_projections.clear();
         // Keys and decrypted names never cross a profile boundary.
         self.vault = None;

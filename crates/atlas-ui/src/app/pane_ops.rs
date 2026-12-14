@@ -296,12 +296,15 @@ impl App {
                 )
             });
 
-        let tab_data = TabData::with_view(
+        let this_pc = source_pane_id.and_then(|id| self.tab_data_for(id))
+            .is_some_and(|tab| tab.location == Location::ThisPc);
+        let mut tab_data = TabData::with_view(
             start_path.clone(),
             view_mode,
             thumbnail_size,
             preview_enabled,
         );
+        if this_pc { tab_data.location = Location::ThisPc; }
         let new_pane_id = self.state.pane_tree.tiles.insert_pane(tab_data);
         self.state
             .tab_states
@@ -358,7 +361,9 @@ impl App {
         let split_source = source_pane_id.unwrap_or(new_pane_id);
         self.insert_split_tile(split_source, new_pane_id, vertical);
 
-        if !cloned_loaded_snapshot {
+        if this_pc {
+            self.spawn_list(new_pane_id, Location::ThisPc);
+        } else if !cloned_loaded_snapshot {
             self.navigate(new_pane_id, start_path);
         }
     }

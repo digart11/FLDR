@@ -139,14 +139,18 @@ unsafe extern "system" fn atlas_wndproc(
             if pd.right_button {
                 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
                 if GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0 {
-                    start_drag_and_handle(pd.hwnd, pd.paths, pd.queue.as_ref(), true);
+                    if let Some(items) = pd.archive_items {
+                        start_drag_archive(pd.hwnd, &items, pd.queue.as_ref(), true);
+                    } else {
+                        start_drag_and_handle(pd.hwnd, pd.paths, pd.queue.as_ref(), true);
+                    }
                     inject_mouse_up(hwnd, WM_RBUTTONUP);
                 }
                 return LRESULT(0);
             }
             if let Some(items) = pd.archive_items {
                 if !items.is_empty() {
-                    start_drag_archive(pd.hwnd, &items, pd.queue.as_ref());
+                    start_drag_archive(pd.hwnd, &items, pd.queue.as_ref(), false);
                 }
             } else if pd.copy_only && !pd.paths.is_empty() {
                 start_drag_copy_only(pd.hwnd, &pd.paths);
@@ -456,74 +460,40 @@ pub fn start_drag_copy_only(hwnd_raw: isize, paths: &[PathBuf]) {
 /// Extracts `items` (archive_path, inner_path pairs) to a session-unique temp
 /// directory synchronously, then delegates to `start_drag_and_handle`.
 /// The temp directory is left on disk; the OS (or next startup) cleans it up.
-pub fn start_drag_archive(hwnd_raw: isize, items: &[(PathBuf, PathBuf)], queue: Option<&DndQueue>) {
-    if items.is_empty() {
+fn start_drag_archive(hwnd_raw: isize, items: &[(PathBuf, PathBuf)], queue: Option<&DndQueue>, right_button: bool) {
+    if items.is_empty() { return; }
+    let session = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_nanos();
+    let base = std::env::temp_dir().join("atlas-dnd");
+    let temp_dir = base.join(format!("{}-{session}", std::process::id()));
+    if let Err(e) = std::fs::create_dir_all(&base).and_then(|_| std::fs::create_dir(&temp_dir)) {
+        push_event(queue, DndEvent::Error(rust_i18n::t!("fs_sync_create_err", path = temp_dir.display(), e = e).to_string()));
         return;
     }
-
-    // Build a unique temp session dir under %TEMP%\atlas-dnd.
-    let session = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_micros())
-        .unwrap_or(0);
-    let temp_dir = std::env::temp_dir()
-        .join("atlas-dnd")
-        .join(session.to_string());
-    if let Err(e) = std::fs::create_dir_all(&temp_dir) {
-        push_event(
-            queue,
-            DndEvent::Error(format!("No se pudo preparar la carpeta temporal: {e}")),
-        );
-        return;
-    }
-
-    // Group by archive so each archive is opened once.
-    let mut by_archive: std::collections::HashMap<PathBuf, Vec<PathBuf>> =
-        std::collections::HashMap::new();
+    let mut extracted = Vec::new();
+    let mut errors = Vec::new();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut providers = std::collections::HashMap::new();
     for (archive, inner) in items {
-        by_archive
-            .entry(archive.clone())
-            .or_default()
-            .push(inner.clone());
-    }
-
-    let mut extracted: Vec<PathBuf> = Vec::new();
-    for (archive_path, inners) in &by_archive {
-        let Some(provider) = atlas_core::fs::archive::open(archive_path) else {
-            push_event(
-                queue,
-                DndEvent::Error(format!(
-                    "No se pudo abrir el archivo «{}» (¿dañado o protegido?)",
-                    archive_path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                )),
-            );
+        let Some(provider) = providers.entry(archive).or_insert_with(|| atlas_core::fs::archive::open(archive)) else {
+            errors.push(rust_i18n::t!("fs_sync_open_err", path = archive.display()).to_string());
             continue;
         };
-        for inner in inners {
-            let name = inner
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".to_string());
-            let dest = temp_dir.join(&name);
-            match provider.extract_to(inner, &dest) {
-                Ok(()) => extracted.push(dest),
-                Err(e) => push_event(
-                    queue,
-                    DndEvent::Error(format!("No se pudo extraer «{name}»: {e}")),
-                ),
-            }
-        }
+        let Some(dest) = crate::app::fs_sync::archive_target(&temp_dir, inner, &mut errors) else { continue };
+        let before = errors.len();
+        crate::app::fs_sync::extract_entry_recursive(provider.as_ref(), inner, &dest, &cancel, &mut errors);
+        if errors.len() == before { extracted.push(dest); }
     }
-
-    if extracted.is_empty() {
-        return;
+    for error in errors { push_event(queue, DndEvent::Error(error)); }
+    if !extracted.is_empty() {
+        let _ = start_drag_real(hwnd_raw, Arc::new(extracted), DROPEFFECT_COPY, right_button);
     }
+}
 
-    // Virtual items are always COPY — the source lives in a zip, not on disk.
-    let _ = start_drag_real(hwnd_raw, Arc::new(extracted), DROPEFFECT_COPY, false);
+pub(crate) fn staged_archive_drag(paths: &[PathBuf], from_self: bool) -> bool {
+    if !from_self || paths.is_empty() { return false; }
+    let root = std::env::temp_dir().join("atlas-dnd");
+    paths.iter().all(|p| p.parent().and_then(|parent| parent.parent()) == Some(root.as_path()))
 }
 
 /// Keep a minimized window's restore/maximize state intact while persisting geometry.

@@ -118,6 +118,7 @@ impl App {
                 return;
             }
         }
+        self.pc_panes.remove(&tab_id);
         self.cancel_restored_listing(tab_id);
         atlas_core::fs::paths::normalize_wsl_location_path(&mut loc);
         #[cfg(feature = "provider-host")]
@@ -421,6 +422,14 @@ impl App {
             }
             Location::RecycleBin => {
                 self.spawn_list_recycle_bin(tab_id, col, dir);
+            }
+            Location::ThisPc => {
+                let id = self.state.next_op_id();
+                let state = self.state.tab_states.entry(tab_id).or_default();
+                state.last_nav_op_id = id;
+                state.load_state = atlas_model::tab::LoadState::Loaded;
+                self.dirty_panes.insert(tab_id);
+                atlas_core::fs::mounts::refresh_drives();
             }
             Location::NetworkServer(server) => self.spawn_list_network_server(tab_id, server),
             #[cfg(feature = "provider-host")]

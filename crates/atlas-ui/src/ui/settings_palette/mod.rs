@@ -191,7 +191,11 @@ pub(crate) struct SettingDef {
 
 impl SettingDef {
     pub(crate) fn title(&self) -> SharedString {
-        rust_i18n::t!(self.title).to_string().into()
+        let title = rust_i18n::t!(self.title).to_string();
+        if self.id.starts_with("toolbar-label-") {
+            return rust_i18n::t!("toolbar_button_label", button = title).to_string().into();
+        }
+        title.into()
     }
 
     pub(crate) fn desc(&self) -> Option<SharedString> {
@@ -624,6 +628,19 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
                 default: Some(|s| s.global_zoom),
                 live: true,
             }),
+        },
+        SettingDef {
+            id: "start-this-pc",
+            category: Category::General,
+            icon: AtlasIcon::Monitor,
+            title: "settings_start_this_pc",
+            desc: Some("sp_start_this_pc"),
+            keywords: "startup this pc drives",
+            control: Control::Toggle {
+                get: |app| app.state.settings.start_this_pc,
+                set: |app, on| app.state.settings.start_this_pc = on,
+                default: Some(|s| s.start_this_pc),
+            },
         },
         SettingDef {
             id: "autosave-session",
@@ -1664,10 +1681,13 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
     ];
     list.push(SettingDef {
         id: "toolbar-labels", category: Category::Layout, icon: AtlasIcon::TextAa,
-        title: "toolbar_labels", desc: Some("toolbar_order_help"), keywords: "toolbar icons labels actions commands",
-        control: Control::Toggle { get: |app| app.state.settings.toolbar_labels,
-            set: |app, value| app.state.settings.toolbar_labels = value,
-            default: Some(|settings| settings.toolbar_labels) },
+        title: "toolbar_show_labels", desc: None, keywords: "toolbar icons labels actions commands",
+        control: Control::Action { run: |app| app.state.settings.set_all_toolbar_labels(&app.state.profiles.active().pinned_commands, true), external: false },
+    });
+    list.push(SettingDef {
+        id: "toolbar-hide-labels", category: Category::Layout, icon: AtlasIcon::TextAa,
+        title: "toolbar_hide_labels", desc: None, keywords: "toolbar icons labels actions commands",
+        control: Control::Action { run: |app| app.state.settings.set_all_toolbar_labels(&app.state.profiles.active().pinned_commands, false), external: false },
     });
     macro_rules! toolbar_slot {
         ($id:literal, $title:literal, $position:expr) => {
@@ -1684,6 +1704,15 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
                     default: Some(|s| s.toolbar_order.iter().position(|id| id == $id).map_or(0., |i| (i + 1) as f32)), live: false,
                 }),
             });
+            list.push(SettingDef {
+                id: concat!("toolbar-label-", $id), category: Category::Layout, icon: AtlasIcon::TextAa,
+                title: $title, desc: None, keywords: "toolbar show button text label",
+                control: Control::Toggle {
+                    get: |app| app.state.settings.toolbar_label($id),
+                    set: |app, show| app.state.settings.set_toolbar_label($id, show),
+                    default: Some(|s| s.toolbar_label($id)),
+                },
+            });
         };
     }
     toolbar_slot!("copy", "toolbar_copy", 1.0);
@@ -1697,6 +1726,34 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
     toolbar_slot!("terminal", "cmd_files_open_terminal_title", 9.0);
     toolbar_slot!("size", "size_command", 10.0);
     toolbar_slot!("branch", "toolbar_branch", 11.0);
+    list.push(SettingDef {
+        id: "toolbar-label-compare", category: Category::Layout, icon: AtlasIcon::TextAa,
+        title: "toolbar_compare", desc: None, keywords: "toolbar compare label",
+        control: Control::Toggle {
+            get: |app| app.state.settings.toolbar_label("compare"),
+            set: |app, show| app.state.settings.set_toolbar_label("compare", show),
+            default: Some(|_| false),
+        },
+    });
+    list.push(SettingDef {
+        id: "toolbar-pinned-labels", category: Category::Layout, icon: AtlasIcon::TextAa,
+        title: "toolbar_pinned_labels", desc: None, keywords: "toolbar pinned command label",
+        control: Control::Choice {
+            options: |app, cx| app.pinned_header_commands(cx).into_iter().map(|(id, title, _)| {
+                let key = format!("pin:{id}");
+                let show = app.state.settings.toolbar_label(&key);
+                let mut option = ChoiceOption::new(key, title);
+                option.detail = Some(t(if show { "sp_on" } else { "sp_off" }));
+                option
+            }).collect(),
+            current: |_| SharedString::default(),
+            pick: |app, id| {
+                let show = !app.state.settings.toolbar_label(id);
+                app.state.settings.set_toolbar_label(id, show);
+            },
+            preview: None, default: None,
+        },
+    });
     // Legacy split slots remain readable but no longer render in the top toolbar.
     list.push(SettingDef {
         id: "toolbar-restore", category: Category::Layout, icon: AtlasIcon::ArrowClockwise,
@@ -1705,6 +1762,7 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             let defaults = atlas_model::settings::Settings::default();
             app.state.settings.toolbar_order = defaults.toolbar_order;
             app.state.settings.toolbar_labels = defaults.toolbar_labels;
+            app.state.settings.toolbar_label_overrides.clear();
             app.state.settings.toolbar_new_actions_initialized = true;
             app.state.settings.toolbar_split_initialized = true;
         }, external: false },
@@ -1736,6 +1794,25 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             },
         },
     );
+    #[cfg(windows)]
+    list.insert(3, SettingDef {
+        id: "default-manager",
+        category: Category::General,
+        icon: AtlasIcon::Folder,
+        title: "settings_default_manager",
+        desc: Some("sp_default_manager"),
+        keywords: "windows integration explorer file manager default folders drives",
+        control: Control::Toggle {
+            get: |app| app.manager_enabled,
+            set: |app, on| {
+                match atlas_win_space::integration::set_manager_enabled(on) {
+                    Ok(()) => app.manager_enabled = on,
+                    Err(error) => app.toast_error(error.to_string()),
+                }
+            },
+            default: None,
+        },
+    });
     list
 });
 

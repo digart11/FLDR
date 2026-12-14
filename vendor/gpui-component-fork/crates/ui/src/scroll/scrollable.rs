@@ -18,7 +18,17 @@ pub trait ScrollableElement: InteractiveElement + Styled + ParentElement + Eleme
         scroll_handle: &H,
         axis: impl Into<ScrollbarAxis>,
     ) -> Self {
+        self.scrollbar_with_visibility(scroll_handle, axis, None)
+    }
+
+    fn scrollbar_with_visibility<H: ScrollbarHandle + Clone>(
+        self,
+        scroll_handle: &H,
+        axis: impl Into<ScrollbarAxis>,
+        show: Option<super::ScrollbarShow>,
+    ) -> Self {
         self.child(ScrollbarLayer {
+            show,
             id: "scrollbar_layer".into(),
             axis: axis.into(),
             scroll_handle: Rc::new(scroll_handle.clone()),
@@ -151,6 +161,7 @@ where
                 "scrollbar",
                 &scroll_handle,
                 self.axis,
+                None,
                 window,
                 cx,
             ))
@@ -169,6 +180,7 @@ where
 struct ScrollbarLayer<H: ScrollbarHandle + Clone> {
     id: ElementId,
     axis: ScrollbarAxis,
+    show: Option<super::ScrollbarShow>,
     scroll_handle: Rc<H>,
 }
 
@@ -177,7 +189,7 @@ where
     H: ScrollbarHandle + Clone + 'static,
 {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        render_scrollbar(self.id, self.scroll_handle.as_ref(), self.axis, window, cx)
+        render_scrollbar(self.id, self.scroll_handle.as_ref(), self.axis, self.show, window, cx)
     }
 }
 
@@ -187,6 +199,7 @@ fn render_scrollbar<H: ScrollbarHandle + Clone>(
     id: impl Into<ElementId>,
     scroll_handle: &H,
     axis: ScrollbarAxis,
+    show: Option<super::ScrollbarShow>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -197,11 +210,15 @@ fn render_scrollbar<H: ScrollbarHandle + Clone>(
         return div();
     }
 
+    let mut bar = Scrollbar::new(scroll_handle).id(id).axis(axis);
+    if let Some(show) = show {
+        bar = bar.scrollbar_show(show);
+    }
     div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .bottom_0()
-        .child(Scrollbar::new(scroll_handle).id(id).axis(axis))
+        .child(bar)
 }

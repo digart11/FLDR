@@ -624,7 +624,7 @@ impl Element for Scrollbar {
                     }
                 } else if is_offset_changed {
                     self.style_for_normal(cx)
-                } else if is_always_to_show {
+                } else if is_always_to_show || (is_hover_to_show && window.is_window_hovered() && hitbox.bounds.contains(&window.mouse_position())) {
                     (
                         cx.theme().scrollbar_thumb.opacity(0.65),
                         gpui::transparent_black(),
@@ -754,6 +754,7 @@ impl Element for Scrollbar {
         let hitbox_bounds = prepaint.hitbox.bounds;
         let is_visible = scrollbar_state.get().is_scrollbar_visible() || scrollbar_show.is_always();
         let is_hover_to_show = scrollbar_show.is_hover();
+        let inside = hitbox_bounds.contains(&window.mouse_position());
 
         // Update last_scroll_time when offset is changed.
         if self.scroll_handle.offset() != scrollbar_state.get().last_scroll_offset {
@@ -894,7 +895,8 @@ impl Element for Scrollbar {
                         let max_fps_duration = Duration::from_millis((1000 / self.max_fps) as u64);
 
                         move |event: &MouseMoveEvent, _, _, cx| {
-                            let mut notify = false;
+                            // Cached panels need a repaint on crossing the viewport edge.
+                            let mut notify = is_hover_to_show && inside != hitbox_bounds.contains(&event.position);
                             // When is hover to show mode or it was visible,
                             // we need to update the hovered state and increase the last_scroll_time.
                             let need_hover_to_update = is_hover_to_show || is_visible;

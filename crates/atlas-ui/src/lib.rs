@@ -220,6 +220,15 @@ pub fn run(
     initial_paths: Vec<std::path::PathBuf>,
 ) {
     let run_started = Instant::now();
+    #[cfg(windows)]
+    let (initial_paths, selection, shell_request) = if let Some(request) = app::windowing::incoming::Request::parse(&initial_paths) {
+        if request.forward(&handle) { return; }
+        (vec![request.folder], request.selection, true)
+    } else {
+        (initial_paths, None, false)
+    };
+    #[cfg(not(windows))]
+    let shell_request = false;
     #[cfg(feature = "ui-lab")]
     let initial_paths = crate::ui::preview_lab::prepare(initial_paths);
     let settings = atlas_core::util::config::load_settings();
@@ -244,6 +253,8 @@ pub fn run(
         let gpui_started = Instant::now();
         gpui_component::init(cx);
         app::windowing::install(cx);
+        #[cfg(all(windows, not(feature = "conversion-lab")))]
+        app::windowing::incoming::listen(&handle, cx);
         if let Err(err) = cx.text_system().add_fonts(crate::assets::bundled_fonts()) {
             tracing::warn!(?err, "failed to load bundled Geist fonts");
         }
@@ -360,7 +371,7 @@ pub fn run(
         let hidden_preview_lab = std::env::var_os("ATLAS_PREVIEW_LAB").is_some();
         #[cfg(not(feature = "ui-lab"))]
         let hidden_preview_lab = false;
-        let mut sessions = if settings.autosave_session && initial_paths.is_empty() && !hidden_preview_lab {
+        let mut sessions = if settings.autosave_session && (initial_paths.is_empty() || shell_request) && !hidden_preview_lab {
             atlas_core::util::config::load_window_sessions().into_iter()
         } else {
             Vec::new().into_iter()
@@ -393,7 +404,10 @@ pub fn run(
                 "startup: window callback"
             );
             window.set_window_title(&rust_i18n::t!("app_name"));
-            let initial_paths = initial_paths.clone();
+            // A cold Shell launch should not discard a saved multi-window session.
+            let incoming_tab = (shell_request && first_session.is_some())
+                .then(|| initial_paths.first().cloned()).flatten();
+            let initial_paths = if incoming_tab.is_some() { Vec::new() } else { initial_paths.clone() };
             let view = cx.new(|cx| {
                 let seed = first_session.map(|session| app::windowing::WindowSeed {
                     session: Some(session),
@@ -402,6 +416,13 @@ pub fn run(
                 });
                 app::App::new_seeded(handle, app_settings, app_started, initial_paths, seed, window, cx)
             });
+            if let Some(folder) = incoming_tab {
+                view.update(cx, |app, _| app.new_tab_with_path(app.state.focused_tile, folder));
+            }
+            #[cfg(windows)]
+            if let Some(path) = selection {
+                view.update(cx, |app, _| app.pending_select = Some((app.state.focused_tile, path)));
+            }
             #[cfg(feature = "conversion-lab")]
             crate::ui::converter::lab::install(&view, window, cx);
             #[cfg(feature = "ui-lab")]

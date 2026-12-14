@@ -817,6 +817,27 @@ impl App {
                 #[cfg(windows)]
                 Action::PasteShortcutFocused => self.paste_shortcuts_focused(),
                 Action::Copy(paths) => {
+                    if let Some((archive, _)) = self.state.active_tab_data().and_then(|tab| tab.location.as_archive()) {
+                        if paths.is_empty() || paths.iter().any(|path| path.is_absolute() || path.as_os_str().is_empty()) {
+                            continue;
+                        }
+                        let archive = archive.to_path_buf();
+                        // Never advertise virtual member names as local CF_HDROP paths.
+                        let text = paths.iter().map(|path| atlas_core::fs::archive::display_path(&archive, path))
+                            .collect::<Vec<_>>().join("\n");
+                        if let Err(e) = arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text)) {
+                            self.toast_error(rust_i18n::t!("err_clipboard", e = e.to_string()).into_owned());
+                            continue;
+                        }
+                        self.state.ops.clipboard = Some(atlas_model::ops::ClipboardState {
+                            archive_source: Some(archive),
+                            paths: std::sync::Arc::new(paths),
+                            target_names: None, is_cut: false, remote_id: None,
+                            #[cfg(windows)]
+                            system_sequence: Some(crate::dnd::windows::ole_clipboard::sequence()),
+                        });
+                        continue;
+                    }
                     #[cfg(feature = "provider-host")]
                     if let Some((remote_id, _)) = self.focused_remote_tab() {
                         self.set_clipboard_with_remote(paths, false, Some(remote_id));
@@ -825,6 +846,10 @@ impl App {
                     self.copy_or_cut_local(paths, false);
                 }
                 Action::Cut(paths) => {
+                    if self.state.active_tab_data().is_some_and(|tab| tab.location.is_archive()) {
+                        self.toast_error(rust_i18n::t!("root_cut_archive_error").into_owned());
+                        continue;
+                    }
                     #[cfg(feature = "provider-host")]
                     if let Some((remote_id, _)) = self.focused_remote_tab() {
                         self.set_clipboard_with_remote(paths, true, Some(remote_id));
@@ -1246,6 +1271,24 @@ impl App {
                         || atlas_model::location::network_server_root(&dest).is_some()
                     {
                         continue;
+                    }
+                    if !dest.is_absolute() && self.state.active_tab_data().is_some_and(|tab| tab.location.is_archive()) {
+                        self.toast_error(rust_i18n::t!("root_paste_archive_error").into_owned());
+                        continue;
+                    }
+                    if let Some(clip) = self.state.ops.clipboard.as_ref().filter(|c| c.archive_source.is_some()) {
+                        #[cfg(windows)]
+                        let current = clip.system_sequence == Some(crate::dnd::windows::ole_clipboard::sequence());
+                        #[cfg(not(windows))]
+                        let current = true;
+                        if current {
+                            if let Some(archive) = &clip.archive_source {
+                                let items = clip.paths.iter().map(|path| (archive.clone(), path.clone())).collect();
+                                self.extract_archive_items(self.state.focused_tile, items, dest);
+                            }
+                            continue;
+                        }
+                        self.state.ops.clipboard = None;
                     }
                     #[cfg(feature = "provider-host")]
                     {
@@ -1762,14 +1805,6 @@ impl App {
     }
 
     pub(crate) fn copy_focused(&mut self) {
-        if self
-            .state
-            .active_tab_data()
-            .map_or(false, |t| t.location.is_archive())
-        {
-            self.toast_error(rust_i18n::t!("root_copy_archive_error").into());
-            return;
-        }
         let paths = self.selected_paths();
         if !paths.is_empty() {
             self.process_actions(vec![Action::Copy(paths)]);

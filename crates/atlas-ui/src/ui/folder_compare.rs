@@ -235,7 +235,7 @@ impl App {
         };
         let button = div()
             .id(("folder-compare", pane.0))
-            .size(crate::ui::rem_px(26.))
+            .min_w(crate::ui::rem_px(26.)).h(crate::ui::rem_px(26.))
             .flex_none()
             .flex()
             .items_center()
@@ -250,6 +250,9 @@ impl App {
                     .active(move |button| button.bg(controls.pressed))
             })
             .child(theme_icon(AtlasIcon::FolderCompare, 14., color, windows_theme))
+            .when(self.state.settings.toolbar_label("compare"), |button| button
+                .px(crate::ui::rem_px(5.)).gap_1()
+                .child(div().text_xs().text_color(color).child(rust_i18n::t!("toolbar_compare").into_owned())))
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })

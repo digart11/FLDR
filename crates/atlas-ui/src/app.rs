@@ -422,7 +422,7 @@ pub struct App {
     pub(crate) pending_right_drop: Option<crate::ui::shell_context_menu::PendingRightDrop>,
     // Monotonic id: stale `Built` events from a previous open are ignored.
     pub(crate) ctx_menu_seq: u64,
-    /// Last-known native items per selection kind + deferred invoke (instant open).
+    /// Single-use native menu for the current selection.
     #[cfg(windows)]
     pub(crate) ctx_native: crate::ui::shell_context_menu::NativeMenuCache,
     pub(crate) suppress_next_shell_ctx_menu: bool,
@@ -441,6 +441,10 @@ pub struct App {
     pub(crate) typed_selection: Option<(atlas_model::pane::TabId, String, Instant)>,
     #[cfg(windows)]
     pub(crate) win_e_enabled: bool,
+    #[cfg(windows)]
+    pub(crate) manager_enabled: bool,
+    pub(crate) watching_pc_drives: bool,
+    pub(crate) pc_panes: HashMap<TileId, crate::ui::views::this_pc::PcPane>,
     /// User-facing order for Details metadata columns. Name stays fixed first.
     pub(crate) details_column_order: [DetailsColumn; 5],
     /// Active column-resize drag state (cleared on mouse-up).
@@ -1910,6 +1914,14 @@ impl App {
 
     /// Open properties modal for focused or selected files.
     pub(crate) fn open_properties_focused(&mut self) {
+        if self.is_pc_pane(self.state.focused_tile) {
+            if let Some(root) = self.pc_selection(self.state.focused_tile) {
+                crate::ui::shell_context_menu::show_properties(&root);
+            } else {
+                crate::ui::shell_context_menu::show_this_pc_properties();
+            }
+            return;
+        }
         let paths = self.selected_paths();
         if paths.iter().any(|path| atlas_model::location::is_network_root(path)) { return; }
         let target_paths = if paths.is_empty() {
@@ -1941,7 +1953,11 @@ impl App {
     /// Open the shell or background context menu anchored to the focused pane.
     pub(crate) fn open_context_menu_focused(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
         let tile = self.state.focused_tile;
-        let paths = self.selected_paths();
+        let paths = if self.is_pc_pane(tile) {
+            self.pc_selection(tile).into_iter().collect()
+        } else {
+            self.selected_paths()
+        };
         let anchor = self
             .pane_view_bounds
             .iter()
@@ -1990,6 +2006,11 @@ impl App {
     /// default app / folders open in a new window) rather than silently dropping
     /// the rest of the selection.
     pub(crate) fn open_cursor(&mut self) {
+        let pane = self.state.focused_tile;
+        if self.is_pc_pane(pane) {
+            if let Some(root) = self.pc_selection(pane) { self.navigate(pane, root); }
+            return;
+        }
         if self.miller_open_cursor() {
             return;
         }

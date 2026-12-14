@@ -1,5 +1,5 @@
 //! Real GPUI dispatch and GPU captures without taking over the user's desktop.
-use super::{App, AtlasCmd, CtxRow};
+use super::{App, CtxRow};
 use anyhow::ensure;
 use gpui::prelude::*;
 use gpui::{point, px, size, Entity, Keystroke, Window, WindowBounds, WindowOptions};
@@ -17,7 +17,6 @@ pub(crate) fn prepare_open_with(app: &Entity<App>, path: PathBuf, window: &mut W
         // Ignore late events from the real shell build during this deterministic check.
         menu.menu_id += 1_000_000_000;
         menu.loading = false;
-        menu.stale = false;
         menu.desktop_apps = (1..=8).map(|i| atlas_core::fs::desktop_apps::DesktopApp::parse_str(
             &format!("test-{i}.desktop"), &format!("[Desktop Entry]\nType=Application\nName=Aplicación {i}\nExec=fixture-only %F\n")
         ).unwrap()).collect();
@@ -28,7 +27,7 @@ pub(crate) fn prepare_open_with(app: &Entity<App>, path: PathBuf, window: &mut W
             kind: super::UiItemKind::Submenu { children: Some(vec![leaf(101, "Editor nativo"), leaf(102, "Elegir otra aplicación…")]) },
             disabled: false, is_default: false,
         }, leaf(103, "Open with External Tool")];
-        let rows = app.ctx_menu_rows("", "");
+        let rows = app.ctx_menu_rows();
         let selected = rows.iter().filter(|row| row.selectable()).position(|row| matches!(row, CtxRow::Native { id: super::OPEN_WITH_GROUP, .. })).unwrap();
         app.ctx_menu.as_mut().unwrap().selected = selected;
         cx.notify();
@@ -37,14 +36,13 @@ pub(crate) fn prepare_open_with(app: &Entity<App>, path: PathBuf, window: &mut W
 
 pub(crate) fn check_open_with(app: &Entity<App>, expanded: bool, cx: &gpui::App) -> anyhow::Result<()> {
     let app = app.read(cx);
-    let rows = app.ctx_menu_rows("", "");
+    let rows = app.ctx_menu_rows();
     ensure!(rows.iter().filter(|row| matches!(row, CtxRow::Native { id: super::OPEN_WITH_GROUP, depth: 0, .. })).count() == 1, "Expected exactly one Open with group");
     ensure!(rows.iter().filter(|row| matches!(row, CtxRow::DesktopApp { .. })).count() == if expanded { 8 } else { 0 }, "Applications must stay collapsed and all eight must be reachable");
     ensure!(!rows.iter().any(|row| matches!(row, CtxRow::Native { id: 100 | 101 | 102 | 103, depth: 0, .. })), "Native Open with escaped the group");
     if expanded {
         ensure!(rows.iter().any(|row| matches!(row, CtxRow::Native { id: 102, depth: 1, .. })), "Native application chooser disappeared");
     }
-    ensure!(app.ctx_menu_rows("Aplicación 8", "").iter().any(|row| matches!(row, CtxRow::DesktopApp { app, .. } if app.name == "Aplicación 8")), "Search lost the eighth app");
     Ok(())
 }
 
@@ -60,46 +58,6 @@ fn key(value: &str, window: &mut Window, cx: &mut gpui::App) -> anyhow::Result<(
     Ok(())
 }
 
-fn type_text(value: &str, window: &mut Window, cx: &mut gpui::App) {
-    for character in value.chars() {
-        window.dispatch_keystroke(
-            Keystroke {
-                key: character.to_string(),
-                key_char: Some(character.to_string()),
-                modifiers: Default::default(),
-            },
-            cx,
-        );
-        draw(window, cx);
-    }
-}
-
-fn assert_query(
-    app: &Entity<App>,
-    query: &str,
-    window: &Window,
-    cx: &gpui::App,
-) -> anyhow::Result<()> {
-    let app = app.read(cx);
-    let menu = app
-        .ctx_menu
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("menu closed"))?;
-    ensure!(
-        menu.input.text == query,
-        "expected query {query:?}, got {:?}",
-        menu.input.text
-    );
-    ensure!(menu.focus.is_focused(window), "DG search lost focus");
-    ensure!(
-        !app.state
-            .active_tab_state()
-            .is_some_and(|tab| tab.search.active),
-        "menu typing activated the pane filter"
-    );
-    Ok(())
-}
-
 fn check_menu(
     app: &Entity<App>,
     directory: &std::path::Path,
@@ -107,7 +65,9 @@ fn check_menu(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> anyhow::Result<()> {
-    assert_query(app, "", window, cx)?;
+    let menu = app.read(cx).ctx_menu.as_ref().unwrap();
+    ensure!(menu.input_bounds.is_none(), "Search field is still present");
+    ensure!(menu.focus.is_focused(window), "Menu lost keyboard focus");
     let state = app.read(cx).ctx_menu.as_ref().unwrap();
     ensure!(!state.loading, "native shell menu did not finish loading");
     #[cfg(windows)]
@@ -136,66 +96,11 @@ fn check_menu(
     window
         .render_to_image()?
         .save(directory.join(format!("{label}-bottom.png")))?;
-    type_text("prop", window, cx);
-    assert_query(app, "prop", window, cx)?;
-    app.update(cx, |app, _| {
-        let menu = app.ctx_menu.as_ref().unwrap();
-        let rows = app.ctx_menu_rows(&menu.input.text, &menu.input.text);
-        ensure!(
-            rows.iter().any(|row| matches!(
-                row,
-                CtxRow::Atlas {
-                    cmd: AtlasCmd::Properties
-                }
-            )),
-            "Properties not searchable"
-        );
-        Ok::<_, anyhow::Error>(())
-    })?;
-    window
-        .render_to_image()?
-        .save(directory.join(format!("{label}-search.png")))?;
-    key("ctrl-a", window, cx)?;
-    type_text("café🚀", window, cx);
-    assert_query(app, "café🚀", window, cx)?;
-    key("backspace", window, cx)?;
-    assert_query(app, "café", window, cx)?;
-    key("ctrl-z", window, cx)?;
-    assert_query(app, "café🚀", window, cx)?;
-    key("ctrl-a", window, cx)?;
-    key("backspace", window, cx)?;
-    assert_query(app, "", window, cx)?;
-    // Use the painted input geometry for the pointer path, then type again.
-    let position = app
-        .read(cx)
-        .ctx_menu
-        .as_ref()
-        .unwrap()
-        .input_bounds
-        .unwrap()
-        .center();
-    for down in [true, false] {
-        let input = if down {
-            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                position,
-                button: gpui::MouseButton::Left,
-                modifiers: Default::default(),
-                click_count: 1,
-                first_mouse: false,
-            })
-        } else {
-            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                position,
-                button: gpui::MouseButton::Left,
-                modifiers: Default::default(),
-                click_count: 1,
-            })
-        };
-        window.dispatch_event(input, cx);
-        draw(window, cx);
-    }
-    type_text("abrir", window, cx);
-    assert_query(app, "abrir", window, cx)?;
+    key("home", window, cx)?;
+    key("down", window, cx)?;
+    ensure!(app.read(cx).ctx_menu.as_ref().unwrap().selected == 1, "Down did not advance");
+    key("up", window, cx)?;
+    ensure!(app.read(cx).ctx_menu.as_ref().unwrap().selected == 0, "Up did not return");
     key("escape", window, cx)?;
     ensure!(
         app.read(cx).ctx_menu.is_none(),
@@ -275,7 +180,7 @@ pub fn run(directory: PathBuf) -> anyhow::Result<()> {
                         window.update(cx, |_, window, cx| draw(window, cx))?;
                     }
                     window.update(cx, |_, window, cx| check_menu(&app, &directory, label, window, cx))??;
-                    checks.push(format!("{label}: immediate typing, search, Unicode, editing, undo, click focus and Escape"));
+                    checks.push(format!("{label}: focus, no search field, keyboard navigation and Escape"));
                 }
                 std::fs::write(directory.join("verification.json"), serde_json::to_vec_pretty(&checks)?)?;
                 Ok(())

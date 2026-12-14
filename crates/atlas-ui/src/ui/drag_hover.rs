@@ -1533,7 +1533,7 @@ pub(crate) fn location_drop_command(location: &Location) -> DragHoverDropCommand
         Location::Tag(tag) => DragHoverDropCommand::AssignTag(*tag),
         Location::RecycleBin => DragHoverDropCommand::TrashPaths,
         Location::Archive { .. } => DragHoverDropCommand::RejectArchive,
-        Location::NetworkServer(_) => DragHoverDropCommand::RejectNetworkServer,
+        Location::ThisPc | Location::NetworkServer(_) => DragHoverDropCommand::RejectNetworkServer,
         #[cfg(feature = "provider-host")]
         Location::Remote { id, path } => DragHoverDropCommand::TransferTo(crate::app::cloud::remote_sentinel(id, path)),
     }
@@ -1552,6 +1552,10 @@ pub(crate) fn drop_transfer_with_modifiers(
     paths: Vec<PathBuf>, dest: PathBuf, from_self: bool, ctrl: bool, shift: bool,
 ) -> atlas_model::ops::TransferRequest {
     use atlas_model::ops::{ConflictPolicy, TransferKind, TransferOrigin, TransferRequest};
+    #[cfg(windows)]
+    let (ctrl, shift) = if crate::dnd::windows::staged_archive_drag(&paths, from_self) {
+        (true, false)
+    } else { (ctrl, shift) };
     let effect = transfer_drop_effect(&paths, &dest, ctrl, shift);
     TransferRequest {
         sources: paths,

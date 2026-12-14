@@ -36,6 +36,7 @@ pub(crate) fn file_label<'a>(name: &'a str, is_dir: bool, show_extensions: bool)
 #[cfg(feature = "ui-lab")]
 pub mod chrome_diagnostic;
 pub mod details;
+pub(crate) mod this_pc;
 pub mod details_dg;
 pub mod details_element;
 pub mod details_header_element;

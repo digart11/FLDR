@@ -2304,15 +2304,17 @@ impl App {
         // restore/purge below take their place.
         let mut files = Vec::new();
 
+        if !recycle_focused && !selected_paths.is_empty() {
+            files.push(CommandDef::new(
+                "files.copy",
+                rust_i18n::t!("root_copy"),
+                rust_i18n::t!("cmd_files_copy_desc"),
+                AtlasIcon::Copy,
+                Action::Copy(selected_paths.clone()),
+            ));
+        }
         if !archive_focused && !recycle_focused {
             if !selected_paths.is_empty() {
-                files.push(CommandDef::new(
-                    "files.copy",
-                    rust_i18n::t!("root_copy"),
-                    rust_i18n::t!("cmd_files_copy_desc"),
-                    AtlasIcon::Copy,
-                    Action::Copy(selected_paths.clone()),
-                ));
                 files.push(CommandDef::new(
                     "files.cut",
                     rust_i18n::t!("root_cut"),

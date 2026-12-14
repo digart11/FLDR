@@ -1747,6 +1747,7 @@ impl App {
                         _ => None,
                     };
                     let label = match &t.location {
+                        Location::ThisPc => rust_i18n::t!("this_pc").to_string(),
                         Location::Tag(id) => self.state.tag_cache.def(*id).map_or_else(
                             || display_name(&t.location.display_path()),
                             |def| def.name.to_string(),
@@ -1779,6 +1780,7 @@ impl App {
             let icon = self
                 .tab_data_for(*pane_id)
                 .map_or(AtlasIcon::Folder, |t| match &t.location {
+                    Location::ThisPc => AtlasIcon::Monitor,
                     Location::RecycleBin => AtlasIcon::Trash,
                     Location::NetworkServer(_) => AtlasIcon::GlobeSimple,
                     Location::Remote { .. } => AtlasIcon::Cloud,

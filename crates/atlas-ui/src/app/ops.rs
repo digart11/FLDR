@@ -636,6 +636,7 @@ impl App {
             }
         }
         self.state.ops.clipboard = Some(atlas_model::ops::ClipboardState {
+            archive_source: None,
             paths,
             target_names,
             is_cut,

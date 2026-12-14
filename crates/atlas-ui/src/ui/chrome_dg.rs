@@ -315,7 +315,7 @@ impl Element for DgChromeElement {
         if !self.segments.is_empty() {
             let y_seg = (strip_h - seg_h) * 0.5;
 
-            let has_server = matches!(self.segments[0].location, Location::NetworkServer(_));
+            let has_server = self.segments.iter().any(|s| matches!(s.location, Location::NetworkServer(_)));
             // Narrow SMB panes keep the server crumb reachable. Other paths
             // retain the existing leaf-only layout when space is constrained.
             if slicer.w < 130.0 * zoom && !has_server {
@@ -593,6 +593,11 @@ impl Element for DgChromeElement {
                         paint_rounded(window, b, prepaint.radius * 0.85, self.hover);
                     }
 
+                    if self.segments[*seg_idx].location == Location::ThisPc {
+                        paint_theme_icon(window, cx, origin, *slot, AtlasIcon::Monitor,
+                            self.windows_theme, 15.0 * zoom, self.muted);
+                        continue;
+                    }
                     let text_x = b.origin.x + px(seg_pad_x);
                     let line_h = f32::from(line.ascent + line.descent);
                     let field = prepaint.field.unwrap_or(*slot);
@@ -689,15 +694,9 @@ impl Element for DgChromeElement {
                         }
                         DgNavAction::Segment(i) => {
                             if let Some(seg) = segs.get(i) {
-                                #[cfg(windows)]
-                                if let Location::Directory(path) = &seg.location {
-                                    if seg.parent_dir.is_none() && path.parent().is_none()
-                                        && matches!(path.components().next(), Some(Component::Prefix(prefix))
-                                            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
-                                    {
-                                        this.open_drive_breadcrumb_menu(pane_id, ev.position, cx);
-                                        return;
-                                    }
+                                if seg.location == Location::ThisPc {
+                                    this.open_drive_breadcrumb_menu(pane_id, ev.position, cx);
+                                    return;
                                 }
                                 this.process_actions(vec![Action::NavigateLocation {
                                     tab: pane_id,

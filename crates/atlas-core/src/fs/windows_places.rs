@@ -45,7 +45,7 @@ pub fn discover() -> Vec<Place> {
     places.extend(registered_roots());
     places.retain(|entry| match &entry.target {
         PlaceTarget::Folder(path) => local_drive(path) && path.is_dir(),
-        PlaceTarget::RecycleBin => false,
+        PlaceTarget::ThisPc | PlaceTarget::RecycleBin => false,
     });
     places.extend(network_shortcuts());
     let mut seen = HashSet::new();

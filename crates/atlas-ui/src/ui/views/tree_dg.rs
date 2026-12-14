@@ -46,7 +46,7 @@ use gpui::{
     MouseMoveEvent, Pixels, Refineable, ShapedLine, SharedString, Style, StyleRefinement, Styled,
     TextAlign, WeakEntity, Window,
 };
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::scroll::{ScrollableElement, ScrollbarAxis, ScrollbarShow};
 use gpui_component::{v_flex, ActiveTheme};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1393,7 +1393,7 @@ impl App {
                 .children(tooltip_overlay)
                 // Sibling of the scroller, not a child: inside it the bar would
                 // scroll away with the content and size itself to the wrong box.
-                .vertical_scrollbar(&base_scroll);
+                .scrollbar_with_visibility(&base_scroll, ScrollbarAxis::Vertical, Some(ScrollbarShow::Always));
 
             v_flex()
                 .size_full()

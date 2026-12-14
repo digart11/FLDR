@@ -1201,6 +1201,16 @@ impl App {
         items: Vec<(PathBuf, PathBuf)>,
         dest: PathBuf,
     ) {
+        self.run_extraction(items, dest, false);
+    }
+
+    pub(crate) fn extract_archives(&mut self, paths: Vec<PathBuf>, dest: PathBuf, to_folder: bool) {
+        let roots = paths.into_iter().map(|archive| (archive, PathBuf::new())).collect();
+        self.run_extraction(roots, dest, to_folder);
+    }
+
+    fn run_extraction(&mut self, items: Vec<(PathBuf, PathBuf)>, dest: PathBuf, to_folder: bool) {
+        if !dest.is_absolute() || items.is_empty() { return; }
         let affected = self.affected_tabs_for_path(&dest);
         let (op_id, cancel) = self
             .state
@@ -1245,10 +1255,12 @@ impl App {
                             );
                             break 'outer;
                         }
-                        let name = inner
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "extracted".to_string());
+                        let root = inner.as_os_str().is_empty();
+                        let name = if root {
+                            archive_path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                        } else {
+                            inner.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                        };
                         let _ = tx.send(BgResult::OpProgress {
                             id: op_id,
                             done,
@@ -1257,18 +1269,20 @@ impl App {
                             bytes_total: 0,
                             current_file: PathBuf::from(&name),
                         });
-                        let out_base = atlas_core::fs::transfer::unique_target(
-                            &dest,
-                            std::ffi::OsStr::new(&name),
-                        );
-                        let written = extract_entry_recursive(
-                            provider.as_ref(),
-                            &inner,
-                            &out_base,
-                            &cancel,
-                            &mut errors,
-                        );
-                        bytes_done += written;
+                        if root && !to_folder {
+                            bytes_done += extract_children(provider.as_ref(), &inner, &dest, &cancel, &mut errors);
+                        } else {
+                            let output = if root {
+                                let stem = archive_path.file_stem().unwrap_or_default().to_string_lossy();
+                                let stem: &str = if stem.len() > 4 && stem.to_ascii_lowercase().ends_with(".tar") {
+                                    &stem[..stem.len() - 4]
+                                } else { stem.as_ref() };
+                                PathBuf::from(stem)
+                            } else { inner.clone() };
+                            if let Some(out) = archive_target(&dest, &output, &mut errors) {
+                                bytes_done += extract_entry_recursive(provider.as_ref(), &inner, &out, &cancel, &mut errors);
+                            }
+                        }
                         done += 1;
                     }
                 }
@@ -1295,138 +1309,172 @@ impl App {
     }
 }
 
-/// Recursively extract `inner` from `provider` into `dest_path`.
-/// If `inner` is a directory, creates `dest_path/` and extracts all children.
-/// Returns total bytes written.
+/// Sanitize the entire source, then preserve only the selected basename.
+pub(crate) fn archive_target(dest: &std::path::Path, inner: &std::path::Path, errors: &mut Vec<String>) -> Option<PathBuf> {
+    if inner.components().count() > atlas_core::fs::archive::bomb_guard::BombGuard::default().max_depth as usize {
+        errors.push(rust_i18n::t!("fs_sync_zip_bomb", path = inner.display()).to_string());
+        return None;
+    }
+    let safe = atlas_core::fs::archive::sanitize::sanitize_inner_path(inner);
+    let Some(name) = safe.as_ref().and_then(|p| p.file_name()) else {
+        errors.push(rust_i18n::t!("archive_unsafe_path", path = inner.display()).to_string());
+        return None;
+    };
+    Some(atlas_core::fs::transfer::unique_target(dest, name))
+}
+
+fn extract_children(
+    provider: &dyn atlas_core::fs::archive::ArchiveProvider,
+    inner: &std::path::Path,
+    dest: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    errors: &mut Vec<String>,
+) -> u64 {
+    let children = match provider.list(inner) {
+        Ok(entries) => entries,
+        Err(e) => {
+            errors.push(rust_i18n::t!("fs_sync_read_err", path = inner.display(), e = e).to_string());
+            return 0;
+        }
+    };
+    let mut total = 0;
+    let mut seen_dirs = std::collections::HashSet::new();
+    for child in children {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) { break; }
+        let path = child.path();
+        let dir = child.kind() == atlas_model::file_entry::FileKind::Dir;
+        if dir && !seen_dirs.insert(path.clone()) { continue; }
+        if path.parent() != Some(inner) {
+            errors.push(rust_i18n::t!("archive_unsafe_path", path = path.display()).to_string());
+            continue;
+        }
+        if let Some(out) = archive_target(dest, &path, errors) {
+            total += extract_member(provider, &path, &out, dir, cancel, errors);
+        }
+    }
+    total
+}
+
 pub(crate) fn extract_entry_recursive(
     provider: &dyn atlas_core::fs::archive::ArchiveProvider,
     inner: &std::path::Path,
     dest_path: &std::path::Path,
-    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cancel: &std::sync::atomic::AtomicBool,
+    errors: &mut Vec<String>,
+) -> u64 {
+    // The parent index includes implicit directories and explicit empty folders.
+    let dir = if let Some(parent) = inner.parent() {
+        match provider.list(parent) {
+            Ok(entries) => entries.iter().any(|entry| entry.path() == inner
+                && entry.kind() == atlas_model::file_entry::FileKind::Dir),
+            Err(e) => {
+                errors.push(rust_i18n::t!("fs_sync_read_err", path = inner.display(), e = e).to_string());
+                return 0;
+            }
+        }
+    } else { inner.as_os_str().is_empty() };
+    extract_member(provider, inner, dest_path, dir, cancel, errors)
+}
+
+fn extract_member(
+    provider: &dyn atlas_core::fs::archive::ArchiveProvider,
+    inner: &std::path::Path,
+    dest_path: &std::path::Path,
+    dir: bool,
+    cancel: &std::sync::atomic::AtomicBool,
     errors: &mut Vec<String>,
 ) -> u64 {
     use atlas_core::fs::archive::bomb_guard::BombGuard;
-    use atlas_core::fs::archive::sanitize::sanitize_inner_path;
     use std::io::Read as _;
-
-    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        return 0;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) { return 0; }
+    if dir {
+        // Never merge into a pre-existing directory or follow a conflicting link.
+        if let Err(e) = std::fs::create_dir(dest_path) {
+            errors.push(rust_i18n::t!("fs_sync_create_err", path = dest_path.display(), e = e).to_string());
+            return 0;
+        }
+        return extract_children(provider, inner, dest_path, cancel, errors);
     }
 
-    // Check if this is a directory by listing it.
-    match provider.list(inner) {
-        Ok(children) if !children.is_empty() => {
-            // It's a non-empty directory — create it and recurse.
-            #[allow(clippy::disallowed_methods)]
-            let _ = std::fs::create_dir_all(dest_path);
-            let mut total = 0u64;
-            for child in children {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                let child_name = match sanitize_inner_path(std::path::Path::new(&child.name))
-                    .and_then(|p| p.file_name().map(|n| n.to_os_string()))
-                {
-                    Some(name) => name,
-                    None => {
-                        errors.push(format!(
-                            "Ruta de archivo no segura descartada en extracción: '{}'",
-                            child.name
-                        ));
-                        continue;
-                    }
-                };
-                let child_dest = dest_path.join(&child_name);
-                total +=
-                    extract_entry_recursive(provider, &child.path(), &child_dest, cancel, errors);
-            }
-            total
+    let mut reader = match provider.read_bytes(inner) {
+        Ok(r) => r,
+        Err(e) => {
+            errors.push(rust_i18n::t!("fs_sync_read_err", path = inner.display(), e = e).to_string());
+            return 0;
         }
-        _ => {
-            // Treat as a file (or empty dir — attempt extract, create dir if that fails).
-            let mut reader = match provider.read_bytes(inner) {
-                Ok(r) => r,
-                Err(_) => {
-                    // Likely an empty directory entry — create it and move on.
-                    #[allow(clippy::disallowed_methods)]
-                    let _ = std::fs::create_dir_all(dest_path);
-                    return 0;
-                }
-            };
-            if let Some(parent) = dest_path.parent() {
-                #[allow(clippy::disallowed_methods)]
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let mut out = match std::fs::File::create(dest_path) {
-                Ok(f) => f,
-                Err(e) => {
+    };
+    let mut out = match std::fs::File::create_new(dest_path) {
+        Ok(f) => f,
+        Err(e) => {
+            errors.push(
+                rust_i18n::t!(
+                    "fs_sync_create_err",
+                    path = dest_path.file_name().unwrap_or_default().to_string_lossy(),
+                    e = e
+                )
+                .to_string(),
+            );
+            return 0;
+        }
+    };
+    let mut guard = BombGuard::default();
+    let mut buf = vec![0u8; 65536];
+    let mut total = 0u64;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(out);
+            #[allow(clippy::disallowed_methods)]
+            let _ = std::fs::remove_file(dest_path);
+            return total;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if guard.check_chunk(n as u64).is_err() {
                     errors.push(
                         rust_i18n::t!(
-                            "fs_sync_create_err",
-                            path = dest_path.file_name().unwrap_or_default().to_string_lossy(),
-                            e = e
+                            "fs_sync_zip_bomb",
+                            path =
+                                dest_path.file_name().unwrap_or_default().to_string_lossy()
                         )
                         .to_string(),
                     );
-                    return 0;
-                }
-            };
-            let mut guard = BombGuard::default();
-            let mut buf = [0u8; 65536];
-            let mut total = 0u64;
-            loop {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     drop(out);
                     #[allow(clippy::disallowed_methods)]
                     let _ = std::fs::remove_file(dest_path);
                     return total;
                 }
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if guard.check_chunk(n as u64).is_err() {
-                            errors.push(
-                                rust_i18n::t!(
-                                    "fs_sync_zip_bomb",
-                                    path =
-                                        dest_path.file_name().unwrap_or_default().to_string_lossy()
-                                )
-                                .to_string(),
-                            );
-                            drop(out);
-                            #[allow(clippy::disallowed_methods)]
-                            let _ = std::fs::remove_file(dest_path);
-                            return total;
-                        }
-                        use std::io::Write as _;
-                        if let Err(e) = out.write_all(&buf[..n]) {
-                            errors.push(
-                                rust_i18n::t!(
-                                    "fs_sync_write_err",
-                                    path =
-                                        dest_path.file_name().unwrap_or_default().to_string_lossy(),
-                                    e = e
-                                )
-                                .to_string(),
-                            );
-                            return total;
-                        }
-                        total += n as u64;
-                    }
-                    Err(e) => {
-                        errors.push(
-                            rust_i18n::t!(
-                                "fs_sync_read_err",
-                                path = dest_path.file_name().unwrap_or_default().to_string_lossy(),
-                                e = e
-                            )
-                            .to_string(),
-                        );
-                        return total;
-                    }
+                use std::io::Write as _;
+                if let Err(e) = out.write_all(&buf[..n]) {
+                    errors.push(
+                        rust_i18n::t!(
+                            "fs_sync_write_err",
+                            path =
+                                dest_path.file_name().unwrap_or_default().to_string_lossy(),
+                            e = e
+                        )
+                        .to_string(),
+                    );
+                    drop(out);
+                    let _ = std::fs::remove_file(dest_path);
+                    return total;
                 }
+                total += n as u64;
             }
-            total
+            Err(e) => {
+                errors.push(
+                    rust_i18n::t!(
+                        "fs_sync_read_err",
+                        path = dest_path.file_name().unwrap_or_default().to_string_lossy(),
+                        e = e
+                    )
+                    .to_string(),
+                );
+                drop(out);
+                let _ = std::fs::remove_file(dest_path);
+                return total;
+            }
         }
     }
+    total
 }

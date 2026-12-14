@@ -180,6 +180,8 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(windows)]
         self.refresh_discovered_places(cx);
+        #[cfg(windows)]
+        self.prepare_selection_menu(cx);
         if !self.waiting_for_moved_tab {
             if !self.close_after_tab_transfer {
                 self.load_visible_restored_tabs();

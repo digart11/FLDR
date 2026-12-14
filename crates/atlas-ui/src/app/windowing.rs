@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+pub(crate) mod incoming;
+
 pub(crate) enum WindowRequest {
     Open(Option<PathBuf>),
     Move(TileId),

@@ -25,6 +25,9 @@ impl CommandShortcutPrefs {
         match self.bindings.get(command_id) {
             Some(Some(keys)) if Keystroke::parse(keys).is_ok() => Some(keys.clone()),
             Some(Some(_)) | Some(None) => None,
+            // A profile may already have assigned the new default to another command.
+            None if command_id == "view.hidden" && self.bindings.values().flatten()
+                .any(|keys| keys.eq_ignore_ascii_case("ctrl-h")) => None,
             None => default_command_shortcut(command_id).map(str::to_string),
         }
     }
@@ -149,6 +152,11 @@ impl App {
             .is_some_and(|ts| ts.path_edit.editing)
         {
             return false;
+        }
+
+        if !text_input_focused && !app_modified && !self.modal_overlay_active()
+            && !self.dropzone_focused && self.handle_pc_key(ev.keystroke.key.as_str()) {
+            return true;
         }
 
         if !text_input_focused
