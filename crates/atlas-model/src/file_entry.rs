@@ -174,6 +174,27 @@ impl FileEntry {
         }
     }
 
+    /// Only expose a basename when the stored path really is parent.join(name).
+    /// Exact native paths, display aliases and virtual entries require full comparison.
+    pub fn ordinary_child(&self) -> Option<(&std::path::Path, &std::ffi::OsStr)> {
+        let dir = &self.directory;
+        if dir.exact_path.is_some() || dir.archive_root.is_some() || dir.recycle_info.is_some()
+            || self.name.is_empty() || matches!(self.name.as_str(), "." | "..")
+            || self.name.contains(['/', '\\', ':'])
+            || dir.parent.as_os_str().as_encoded_bytes().starts_with(br"\\?\")
+        {
+            return None;
+        }
+        Some((&dir.parent, std::ffi::OsStr::new(self.name.as_str())))
+    }
+
+    pub fn matches_path(&self, path: &std::path::Path) -> bool {
+        match self.ordinary_child() {
+            Some((parent, name)) => path.file_name() == Some(name) && path.parent() == Some(parent),
+            None => self.path() == path,
+        }
+    }
+
     pub fn path(&self) -> PathBuf {
         self.directory
             .exact_path

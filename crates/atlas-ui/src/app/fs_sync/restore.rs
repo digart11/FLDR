@@ -211,6 +211,7 @@ impl RestoredTabs {
 
 impl App {
     pub(in crate::app) fn cancel_restored_listing(&mut self, tab: TileId) {
+        if let Some(state) = self.state.tab_states.get_mut(&tab) { state.cancel_listing(); }
         if self.restored_tabs.cancel(tab) {
             self.watchers.remove(&tab);
         }

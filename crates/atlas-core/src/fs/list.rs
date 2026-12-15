@@ -167,6 +167,21 @@ pub async fn list_branch_dir_with_preview(
     Ok(entries)
 }
 
+#[derive(Debug)]
+pub struct ListingCancelled;
+
+impl std::fmt::Display for ListingCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("directory listing cancelled")
+    }
+}
+impl std::error::Error for ListingCancelled {}
+
+fn check_listing(ticket: &atlas_model::tab::ListingTicket) -> anyhow::Result<()> {
+    if ticket.cancelled() { return Err(ListingCancelled.into()); }
+    Ok(())
+}
+
 pub async fn list_dir_with_preview(
     path: &Path,
     show_hidden: bool,
@@ -175,7 +190,20 @@ pub async fn list_dir_with_preview(
     folder_order: impl Into<FolderOrder>,
     preview: impl FnOnce(Vec<FileEntry>) + Send + 'static,
 ) -> anyhow::Result<Vec<FileEntry>> {
+    list_dir_with_preview_cancellable(path, show_hidden, sort_col, sort_dir, folder_order, Default::default(), preview).await
+}
+
+pub async fn list_dir_with_preview_cancellable(
+    path: &Path,
+    show_hidden: bool,
+    sort_col: SortColumn,
+    sort_dir: SortDir,
+    folder_order: impl Into<FolderOrder>,
+    ticket: atlas_model::tab::ListingTicket,
+    preview: impl FnOnce(Vec<FileEntry>) + Send + 'static,
+) -> anyhow::Result<Vec<FileEntry>> {
     let folder_order = folder_order.into();
+    check_listing(&ticket)?;
     let dir = crate::fs::paths::normalize_wsl_unc_path(path.to_path_buf());
     anyhow::ensure!(!crate::vault::is_private_path(&dir), "vault_access_denied");
     // Native Windows queries return a 64 KiB page of cached metadata per syscall.
@@ -187,24 +215,32 @@ pub async fn list_dir_with_preview(
             let mut entries = Vec::new();
             let mut preview = Some(preview);
             // Unsupported filesystems/providers transparently retain read_dir.
-            let native = atlas_win_space::directory::enumerate(&dir, |raw| {
+            check_listing(&ticket)?;
+            let native = atlas_win_space::directory::enumerate_while(&dir, |raw| {
+                if ticket.cancelled() { return false; }
                 let name = raw.name.to_string_lossy();
                 let hidden = raw.attributes & (0x2 | 0x4) != 0
                     || name.starts_with('.');
                 if !show_hidden && hidden && !name.starts_with(crate::vault::PREFIX) {
-                    return;
+                    return true;
                 }
                 entries.push(native_entry(raw, &directory, hidden));
                 if entries.len() == 256 {
+                    if ticket.cancelled() { return false; }
                     let mut first = entries.clone();
                     sort_entries(&mut first, &sort_col, &sort_dir, folder_order);
                     if let Some(preview) = preview.take() {
+                        if ticket.cancelled() { return false; }
                         preview(first);
                     }
                 }
+                !ticket.cancelled()
             });
+            // A cooperative stop is a successful short read, never a portable fallback.
+            check_listing(&ticket)?;
             if native.is_ok() {
                 sort_entries(&mut entries, &sort_col, &sort_dir, folder_order);
+                check_listing(&ticket)?;
                 return Ok(entries);
             }
             return list_dir_portable(
@@ -213,6 +249,7 @@ pub async fn list_dir_with_preview(
                 &sort_col,
                 &sort_dir,
                 folder_order,
+                &ticket,
                 preview,
             );
         }
@@ -223,6 +260,7 @@ pub async fn list_dir_with_preview(
             &sort_col,
             &sort_dir,
             folder_order,
+            &ticket,
             Some(preview),
         )
     })
@@ -276,11 +314,14 @@ fn list_dir_portable(
     sort_col: &SortColumn,
     sort_dir: &SortDir,
     folder_order: FolderOrder,
+    ticket: &atlas_model::tab::ListingTicket,
     mut preview: Option<impl FnOnce(Vec<FileEntry>)>,
 ) -> anyhow::Result<Vec<FileEntry>> {
     let directory = atlas_model::file_entry::EntryDirectory::new(dir.to_path_buf());
     let mut entries = Vec::new();
+    check_listing(ticket)?;
     for raw in std::fs::read_dir(&dir)? {
+        check_listing(ticket)?;
         let Ok(de) = raw else { continue };
         let path = de.path();
         if !show_hidden && crate::util::display::is_hidden(&path) && !crate::vault::is_private_path(&path) {
@@ -333,14 +374,18 @@ fn list_dir_portable(
             recycle_info: None,
         }, directory.clone()).with_native_metadata(cached_attributes(meta.as_ref()), 0));
         if entries.len() == 256 {
+            check_listing(ticket)?;
             let mut first = entries.clone();
             sort_entries(&mut first, &sort_col, &sort_dir, folder_order);
             if let Some(preview) = preview.take() {
+                check_listing(ticket)?;
                 preview(first);
             }
         }
     }
+    check_listing(ticket)?;
     sort_entries(&mut entries, &sort_col, &sort_dir, folder_order);
+    check_listing(ticket)?;
     Ok(entries)
 }
 
@@ -647,6 +692,38 @@ mod tests {
         sort_entries(&mut entries, &SortColumn::Name, &SortDir::Asc, false);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["alpha", "midway", "zeta"]);
+    }
+
+    #[tokio::test]
+    async fn listing_cancellation_does_not_publish_partial_success() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..300 {
+            std::fs::File::create(dir.path().join(format!("{i}.txt"))).unwrap();
+        }
+        let mut tab = atlas_model::tab::TabState::default();
+        let ticket = tab.start_listing();
+        let result = list_dir_with_preview_cancellable(
+            dir.path(), true, SortColumn::Name, SortDir::Asc, true, ticket,
+            move |first| { assert_eq!(first.len(), 256); tab.cancel_listing(); },
+        ).await;
+        assert!(result.unwrap_err().is::<ListingCancelled>());
+        let mut closed = atlas_model::tab::TabState::default();
+        let ticket = closed.start_listing();
+        drop(closed);
+        let missing = dir.path().join("missing");
+        let cancelled = list_dir_with_preview_cancellable(
+            &missing, true, SortColumn::Name, SortDir::Asc, true, ticket,
+            |_| panic!("cancelled preview"),
+        ).await;
+        assert!(cancelled.unwrap_err().is::<ListingCancelled>());
+        assert!(!list_dir_with_preview(&missing, true, SortColumn::Name, SortDir::Asc,
+            true, |_| {}).await.unwrap_err().is::<ListingCancelled>());
+
+        let mut portable = atlas_model::tab::TabState::default();
+        let ticket = portable.start_listing();
+        let result = list_dir_portable(dir.path(), true, &SortColumn::Name, &SortDir::Asc,
+            true.into(), &ticket, Some(move |_: Vec<FileEntry>| portable.cancel_listing()));
+        assert!(result.unwrap_err().is::<ListingCancelled>());
     }
 
     #[tokio::test]

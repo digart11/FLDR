@@ -110,6 +110,7 @@ pub(crate) mod theme_editor;
 #[cfg(windows)]
 pub(crate) mod shell_overlays;
 pub mod thumbs;
+pub(crate) mod thumbnail_demand;
 pub(crate) mod thumbnail_cache;
 pub mod tooltips;
 pub mod type_filter_menu;

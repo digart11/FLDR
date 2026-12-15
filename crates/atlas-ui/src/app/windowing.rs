@@ -448,7 +448,8 @@ impl App {
         } else {
             None
         };
-        let runtime = self.state.tab_states.remove(&tab)?;
+        let mut runtime = self.state.tab_states.remove(&tab)?;
+        runtime.cancel_listing();
         let watcher = self
             .watchers
             .remove(&tab)

@@ -181,8 +181,7 @@ pub struct App {
     // Workers check this before decoding; paths absent are skipped (and removed
     // from thumb_textures so they re-request when scrolled back into view).
     pub(crate) thumb_wanted: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<PathBuf>>>,
-    /// Per-pane slice of `thumb_wanted` (visible + prefetch cells of each grid).
-    pub(crate) thumb_wanted_by_pane: HashMap<atlas_model::pane::TabId, Vec<PathBuf>>,
+    pub(crate) thumb_demand: crate::ui::thumbnail_demand::Demand,
     // Track native requests independently of the evictable texture cache.
     pub(crate) native_thumb_inflight: std::collections::HashSet<PathBuf>,
     pub(crate) thumbnail_waiting_for_slot: bool,

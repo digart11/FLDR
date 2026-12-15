@@ -27,8 +27,6 @@ use atlas_model::layout_tree::TileId;
 use atlas_model::preview_cache::{
     MultiPreviewState, PreviewRequest, PreviewResult, DIR_PREVIEW_LIMIT,
 };
-use atlas_model::settings::ViewMode;
-use atlas_model::tab::TabState;
 use gpui::prelude::*;
 use gpui::ColorExt as _;
 use gpui::SharedString;
@@ -857,12 +855,9 @@ impl App {
         let selected = self.context_selection(self.state.focused_tile);
         self.sync_context_metadata(self.state.focused_tile, &selected);
         let expanded = self.preview_view_for_focused().expanded;
-        let summary = self
-            .state
-            .active_tab_state()
-            .zip(self.state.active_tab_data())
-            .map(|(tab, data)| selection_summary(tab, &data.view_mode))
-            .unwrap_or_default();
+        // Metadata already requested this ordered snapshot. Fold it without a
+        // second selection traversal or a temporary vector of references.
+        let summary = selection_summary(&selected);
         // Nothing selected: the panel describes the folder being browsed
         // instead of showing an empty state.
         let summary = if summary.count == 0 {
@@ -1233,7 +1228,8 @@ impl App {
             }
         }
         if summary.count > 1 {
-            properties.extend(self.selected_paths().into_iter().take(20).map(|path| {
+            properties.extend(summary.items.iter().take(20).map(|item| {
+                let path = &item.path;
                 (
                     path.file_name()
                         .unwrap_or_default()
@@ -2186,9 +2182,8 @@ impl App {
 
     /// Ask for the thumbnails of the folder's image/video files (the ring cards).
     fn request_dir_ring_thumbnails(&mut self, paths: &[PathBuf]) {
-        if let Some(mut wanted) = self.thumb_wanted.lock().or_else(atlas_model::sync::recover).ok() {
-            wanted.extend(paths.iter().cloned());
-        }
+        self.thumb_demand.replace(&self.thumb_wanted,
+            crate::ui::thumbnail_demand::Owner::Inspector(self.state.focused_tile), paths.iter());
         for path in paths {
             if self.thumb_textures.contains_key(path) {
                 continue;
@@ -3133,12 +3128,12 @@ pub struct SelectedEntry {
     pub extension: Option<String>,
 }
 
-fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSummary {
-    let entries = tab_state.selected_entries(view_mode);
+fn selection_summary(entries: &[atlas_model::file_entry::FileEntry]) -> SelectionSummary {
 
     let mut s = SelectionSummary::default();
-    for entry in &entries {
+    for entry in entries {
         s.count += 1;
+        let extension = entry.extension();
         match entry.kind() {
             FileKind::Dir => s.dir_count += 1,
             FileKind::File | FileKind::Symlink => s.file_count += 1,
@@ -3152,19 +3147,16 @@ fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSum
                 name: entry.name.to_string(),
                 path: entry.path(),
                 kind: entry.kind().clone(),
-                extension: entry.extension().as_ref().map(ToString::to_string),
+                extension: extension.as_ref().map(ToString::to_string),
                 size: entry.size(),
             });
         }
-        if entry
-            .extension()
-            .as_deref()
-            .is_some_and(atlas_model::preview_cache::is_image_ext)
+        if extension.as_deref().is_some_and(atlas_model::preview_cache::is_image_ext)
         {
             s.image_count += 1;
         }
     }
-    if let [entry] = entries.as_slice() {
+    if let [entry] = entries {
         s.single = Some(SelectedEntry {
             name: entry.name.to_string(),
             path: entry.path(),
@@ -3175,4 +3167,25 @@ fn selection_summary(tab_state: &TabState, view_mode: &ViewMode) -> SelectionSum
         });
     }
     s
+}
+
+#[test]
+fn phase1_inspector_order_totals_and_bounded_sample() {
+    use atlas_model::file_entry::{EntryDirectory, FileEntry};
+    let dir = EntryDirectory::new("fixture".into());
+    let mut entries: Vec<_> = (0..250).rev().map(|i| {
+        let kind = if i == 0 { FileKind::Dir } else { FileKind::File };
+        FileEntry::from_directory_child(std::ffi::OsStr::new(&format!("{i}.jpg")),
+            dir.clone(), kind, (i > 1).then_some(10), None, false)
+    }).collect();
+    let summary = selection_summary(&entries);
+    assert_eq!((summary.count, summary.file_count, summary.dir_count), (250, 249, 1));
+    assert_eq!((summary.image_count, summary.known_size_count, summary.total_size), (250, 248, 2480));
+    assert_eq!(summary.items.len(), MULTI_LIST_LIMIT);
+    assert!(summary.items.iter().take(20).map(|item| item.path.clone())
+        .eq(entries.iter().take(20).map(FileEntry::path)));
+    entries.swap(0, 1);
+    assert_eq!(selection_summary(&entries[..1]).single.unwrap().path, entries[0].path());
+    assert_eq!(selection_summary(&entries).items[0].path, entries[0].path());
+    assert_eq!(selection_summary(&[]).count, 0);
 }

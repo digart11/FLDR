@@ -1067,3 +1067,50 @@ fn verify_source(
 
 #[cfg(test)]
 mod tests;
+
+/// A single public parent and lossless single-component children are sufficient
+/// to exclude both reserved namespaces. Anything ambiguous takes the full filter.
+pub fn public_listing(entries: &[atlas_model::file_entry::FileEntry]) -> bool {
+    let Some((parent, _)) = entries.first().and_then(|e| e.ordinary_child()) else {
+        return false;
+    };
+    parent.is_absolute() && !live::is_private(parent) && storage_root(parent).is_none()
+        && entries.iter().all(|entry| {
+            entry.ordinary_child().is_some_and(|(dir, name)| {
+                let bytes = name.as_encoded_bytes();
+                dir.as_os_str() == parent.as_os_str()
+                    && !bytes.eq_ignore_ascii_case(live::NAMESPACE.as_bytes())
+                    && !bytes.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX.as_bytes()))
+            })
+        })
+}
+
+#[test]
+fn phase1_public_listing_parity() {
+    use atlas_model::file_entry::{EntryDirectory, FileEntry, FileKind};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let child = |parent: &Path, name: &std::ffi::OsStr| FileEntry::from_directory_child(
+        name, EntryDirectory::new(parent.into()), FileKind::Dir, None, None, false);
+    let ordinary = child(dir, "Δ".as_ref());
+    let check = |entries: Vec<FileEntry>, expected| {
+        let filter = |entries: Vec<FileEntry>| filter_entries(entries.into_iter()
+            .filter(|e| !live::is_private(&e.path())).collect(), "test", "locked");
+        let paths = |entries: Vec<FileEntry>| entries.iter().map(FileEntry::path).collect::<Vec<_>>();
+        let reference = paths(filter(entries.clone()));
+        assert_eq!(public_listing(&entries), expected);
+        assert_eq!(paths(if public_listing(&entries) { entries } else { filter(entries) }), reference);
+    };
+    check(vec![ordinary.clone(), child(dir, ".hidden".as_ref())], true);
+    for name in [".ATLAS-vault-secret", "Atlas-Private-Mounts"] {
+        check(vec![ordinary.clone(), child(dir, name.as_ref())], false);
+        check(vec![child(&dir.join(name).join("nested"), "x".as_ref())], false);
+    }
+    check(vec![ordinary, child(&dir.join("other"), "Δ".as_ref())], false);
+    check(vec![child(dir, "a/b".as_ref())], false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        check(vec![child(dir, &std::ffi::OsString::from_wide(&[0xd800]))], false);
+    }
+}

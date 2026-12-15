@@ -12,6 +12,34 @@ use atlas_model::app_state::BgResult;
 use atlas_model::preview_cache::ImageData;
 use atlas_model::tab::LoadState;
 
+/// Check before taking ownership: a dequeued result must always leave Loading.
+fn take_icons<T>(rx: &flume::Receiver<T>, mut in_budget: impl FnMut() -> bool) -> Vec<T> {
+    let mut ready = Vec::new();
+    while in_budget() {
+        let Ok(result) = rx.try_recv() else { break };
+        ready.push(result);
+    }
+    ready
+}
+
+#[test]
+fn phase1_icon_boundary_keeps_the_next_result() {
+    let (tx, rx) = flume::unbounded();
+    tx.send((0, Some(7))).unwrap();
+    tx.send((1, None)).unwrap();
+    let mut cache = [None, None];
+    let mut checks = 0;
+    for (key, value) in take_icons(&rx, || { checks += 1; checks == 1 }) {
+        cache[key] = Some(value);
+    }
+    assert_eq!(cache, [Some(Some(7)), None]);
+    assert!(take_icons(&rx, || false).is_empty());
+    assert_eq!(rx.len(), 1);
+    for (key, value) in take_icons(&rx, || true) { cache[key] = Some(value); }
+    assert_eq!(cache[1], Some(None));
+    assert!(rx.is_empty());
+}
+
 impl App {
     /// The initial layout is frame one. Queue only the bounded startup
     /// sequence; after frame sixty the normal demand-driven loop can park.
@@ -463,13 +491,7 @@ impl App {
         };
 
         // Drain icon channel first.
-        let mut icon_results = Vec::new();
-        for res in self.icon_rx.try_iter() {
-            if start.elapsed() > max_duration {
-                break;
-            }
-            icon_results.push(res);
-        }
+        let icon_results = take_icons(&self.icon_rx, || start.elapsed() <= max_duration);
         let icon_len = icon_results.len();
         let icon_changed = !icon_results.is_empty();
         let mut changed = icon_changed | self.poll_vault();
@@ -548,13 +570,7 @@ impl App {
             std::time::Duration::from_millis(2)
         };
 
-        let mut icon_results = Vec::new();
-        for res in self.icon_rx.try_iter() {
-            if start.elapsed() > max_duration {
-                break;
-            }
-            icon_results.push(res);
-        }
+        let icon_results = take_icons(&self.icon_rx, || start.elapsed() <= max_duration);
         let icon_len = icon_results.len();
         let icon_changed = !icon_results.is_empty();
         let mut changed = icon_changed | self.poll_vault();
@@ -683,7 +699,11 @@ impl App {
                     }
                     let handled_at = std::time::Instant::now();
                     super::fs_sync::nav_trace("preview_received", op_id, entries.len(), 0);
-                    let mut entries = self.private_folder_entries(entries);
+                    let mut entries = if self.ordinary_flat_parent(tab).is_some() && atlas_core::vault::public_listing(&entries) {
+                        entries
+                    } else {
+                        self.private_folder_entries(entries)
+                    };
                     if let Some(tab_data) = self.tab_data_for(tab).filter(|tab| tab.view_mode == atlas_model::settings::ViewMode::Details) {
                         self.sort_folder_statistics_entries(&mut entries, &tab_data.sort_col, &tab_data.sort_dir, tab_data.folder_order);
                     }
@@ -768,7 +788,11 @@ impl App {
                     }
                     let handled_at = std::time::Instant::now();
                     super::fs_sync::nav_trace("final_received", op_id, entries.len(), 0);
-                    let mut entries = self.private_folder_entries(entries);
+                    let mut entries = if self.ordinary_flat_parent(tab).is_some() && atlas_core::vault::public_listing(&entries) {
+                        entries
+                    } else {
+                        self.private_folder_entries(entries)
+                    };
                     let network_server = self.is_network_server_pane(tab);
                     if let Some(data) = self.tab_data_for(tab) {
                         if network_server {
@@ -798,6 +822,7 @@ impl App {
                     let is_miller = self.tab_data_for(tab).is_some_and(|pane| {
                         pane.view_mode == atlas_model::settings::ViewMode::Miller
                     });
+                    let flat_parent = self.ordinary_flat_parent(tab).map(Path::to_path_buf);
                     // Tree selection indexes visible tree rows, not `entries`.
                     let is_tree = self.tab_data_for(tab).is_some_and(|pane| {
                         pane.view_mode == atlas_model::settings::ViewMode::Tree
@@ -808,9 +833,11 @@ impl App {
                             self.file_filter_projections.remove(&tab);
                             // Selection continuity is the model invariant (tree rows or
                             // flat listing); a real navigation cleared it beforehand.
-                            ts.mutate_preserving_selection(is_tree, |ts| {
-                                ts.set_entries(entries);
-                            });
+                            if let Some(parent) = flat_parent {
+                                ts.mutate_flat_with(&parent, |path| path, |ts| ts.set_entries(entries));
+                            } else {
+                                ts.mutate_preserving_selection(is_tree, |ts| ts.set_entries(entries));
+                            }
                             ts.network_listing_pending = false;
                             ts.load_state = LoadState::Loaded;
                             super::fs_sync::nav_trace("final_applied", op_id, ts.entries.len(), handled_at.elapsed().as_millis());

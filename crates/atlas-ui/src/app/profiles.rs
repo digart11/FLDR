@@ -171,6 +171,7 @@ impl App {
         // revision `ensure_dock` would keep rendering the previous profile's panes
         // (now dangling tile ids -> "Empty folder" / blank). Force a center rebuild.
         self.layout_revision += 1;
+        self.thumb_demand.retain(&self.thumb_wanted, |_| false);
         self.state.tab_states.clear();
         self.state.preview.clear_all();
 

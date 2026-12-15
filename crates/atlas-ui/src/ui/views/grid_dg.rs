@@ -1565,7 +1565,8 @@ impl App {
             return;
         }
         let windows_theme = self.native_file_icons();
-        let mut type_icon_paths: Vec<std::path::PathBuf> = Vec::new();
+        let mut paths = Vec::new();
+        let mut type_icon_paths = Vec::new();
         let mut folder_icon_paths = Vec::new();
         #[cfg(windows)]
         let mut overlay_paths = Vec::new();
@@ -1575,15 +1576,15 @@ impl App {
             };
             // Every request carries `ahead`: true for prefetch-only cells, which
             // never take the last decode slots from what is on screen.
-            let mut imgs: Vec<(std::path::PathBuf, bool)> = Vec::new();
+            let mut imgs: Vec<(usize, bool)> = Vec::new();
             let mut exts: Vec<(
-                std::path::PathBuf,
+                usize,
                 String,
                 std::collections::HashMap<String, std::path::PathBuf>,
                 bool,
             )> = Vec::new();
             // Windows: non-native-image files routed through IShellItemImageFactory.
-            let mut shell_paths: Vec<(std::path::PathBuf, bool, bool)> = Vec::new();
+            let mut shell_paths: Vec<(usize, bool, bool)> = Vec::new();
             let mut request_folder_icon = false;
             let mut all_visible = Vec::new();
             for vi in prefetch_order(range.clone(), prefetch) {
@@ -1597,13 +1598,15 @@ impl App {
                 let Some(entry) = ts.entries.get(entry_idx) else {
                     continue;
                 };
+                let cell = paths.len();
+                paths.push(entry.path());
                 #[cfg(windows)]
                 if !ahead && matches!(entry.kind(), FileKind::Dir | FileKind::File | FileKind::Symlink) {
-                    overlay_paths.push(entry.path());
+                    overlay_paths.push(cell);
                 }
                 if entry.kind() == FileKind::Dir {
                     request_folder_icon |= windows_theme;
-                    if windows_theme && !ahead { folder_icon_paths.push(entry.path()); }
+                    if windows_theme && !ahead { folder_icon_paths.push(cell); }
                     continue;
                 }
 
@@ -1611,7 +1614,7 @@ impl App {
                     continue;
                 }
                 if windows_theme {
-                    type_icon_paths.push(entry.path());
+                    type_icon_paths.push(cell);
                 }
 
                 let thumbable = is_thumbnailable(entry);
@@ -1625,17 +1628,17 @@ impl App {
                 let shell_thumbable = false;
 
                 if thumbable {
-                    all_visible.push(entry.path());
-                    if !self.thumb_textures.contains_key(&entry.path()) {
-                        imgs.push((entry.path(), ahead));
+                    all_visible.push(cell);
+                    if !self.thumb_textures.contains_key(&paths[cell]) {
+                        imgs.push((cell, ahead));
                     }
                 } else if shell_thumbable {
-                    all_visible.push(entry.path());
-                    if !self.thumb_textures.contains_key(&entry.path()) {
-                        shell_paths.push((entry.path(), false, ahead));
+                    all_visible.push(cell);
+                    if !self.thumb_textures.contains_key(&paths[cell]) {
+                        shell_paths.push((cell, false, ahead));
                     }
-                } else if self.thumb_textures.contains_key(&entry.path()) {
-                    all_visible.push(entry.path());
+                } else if self.thumb_textures.contains_key(&paths[cell]) {
+                    all_visible.push(cell);
                 } else {
                     let ext_cmd = entry.extension().as_deref().and_then(|ext| {
                         self.ext_registry
@@ -1643,51 +1646,43 @@ impl App {
                             .map(|cmd| (cmd.command.run.clone(), cmd.tools))
                     });
                     if let Some((run, tools)) = ext_cmd {
-                        all_visible.push(entry.path());
-                        exts.push((entry.path(), run, tools, ahead));
+                        all_visible.push(cell);
+                        exts.push((cell, run, tools, ahead));
                     }
                 }
             }
             (imgs, exts, shell_paths, request_folder_icon, all_visible)
         };
 
-        // Each pane owns its slice; the decode workers see the union so one grid
-        // never cancels another pane's pending thumbnails.
-        self.thumb_wanted_by_pane.insert(pane_id, all_visible);
-        let panes = &self.state.tab_states;
-        self.thumb_wanted_by_pane.retain(|pane, _| panes.contains_key(pane));
-        {
-            let mut wanted = self.thumb_wanted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            wanted.clear();
-            for paths in self.thumb_wanted_by_pane.values() {
-                wanted.extend(paths.iter().cloned());
-            }
-        }
+        // Publication is independent of admission. Retry even on an unchanged frame.
+        self.thumb_demand.replace(&self.thumb_wanted,
+            crate::ui::thumbnail_demand::Owner::Grid(pane_id),
+            all_visible.iter().map(|&i| &paths[i]));
         #[cfg(target_os = "windows")]
         if request_folder_icon {
             self.request_shell_folder_icon();
         }
         #[cfg(target_os = "windows")]
-        for path in &folder_icon_paths { self.request_shell_folder_icon_for_path(path); }
+        for &path in &folder_icon_paths { self.request_shell_folder_icon_for_path(&paths[path]); }
         #[cfg(target_os = "windows")]
-        for path in &type_icon_paths {
-            self.request_shell_grid_icon(path);
+        for &path in &type_icon_paths {
+            self.request_shell_grid_icon(&paths[path]);
         }
         #[cfg(not(target_os = "windows"))]
         drop(type_icon_paths);
 
         #[cfg(windows)]
-        for path in &overlay_paths {
-            self.request_shell_overlay(path);
+        for &path in &overlay_paths {
+            self.request_shell_overlay(&paths[path]);
         }
         for (path, ahead) in to_request {
             if !(ahead && self.native_thumb_inflight.len() + PREFETCH_HEADROOM >= MAX_NATIVE_THUMB_INFLIGHT) {
-                self.request_thumbnail(&path);
+                self.request_thumbnail(&paths[path]);
             }
         }
         for (path, run, tools, ahead) in to_request_ext {
             if !(ahead && self.ext_thumb_inflight.len() + PREFETCH_HEADROOM >= MAX_EXT_THUMB_INFLIGHT) {
-                self.request_ext_thumbnail(&path, run, tools);
+                self.request_ext_thumbnail(&paths[path], run, tools);
             }
         }
         #[cfg(target_os = "windows")]
@@ -1696,9 +1691,9 @@ impl App {
                 continue;
             }
             if allow_icon {
-                self.request_shell_thumbnail_or_icon(&path);
+                self.request_shell_thumbnail_or_icon(&paths[path]);
             } else {
-                self.request_visible_shell_thumbnail(&path);
+                self.request_visible_shell_thumbnail(&paths[path]);
             }
         }
         #[cfg(not(target_os = "windows"))]

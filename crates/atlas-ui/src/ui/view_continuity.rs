@@ -46,6 +46,19 @@ impl App {
         self.tab_data_for(pane).is_some_and(|tab| tab.view_mode == ViewMode::Tree)
     }
 
+    pub(crate) fn ordinary_flat_parent(&self, pane: TabId) -> Option<&std::path::Path> {
+        use atlas_model::file_entry::SortColumn;
+        let tab = self.tab_data_for(pane)?;
+        if tab.is_branch_view || tab.group_by != atlas_model::tab::GroupBy::None
+            || !matches!(tab.view_mode, ViewMode::Details | ViewMode::Grid | ViewMode::List)
+            || matches!(tab.sort_col, SortColumn::Size | SortColumn::Folders | SortColumn::Files)
+            || self.state.tab_states.get(&pane)?.search.recursive
+        {
+            return None;
+        }
+        tab.location.fs_dir()
+    }
+
     /// The single entry point for structural tab changes (listing, re-sort, tree
     /// expand/collapse, children arriving, watcher deltas):
     /// - the selection stays on the same files (model invariant), and
@@ -68,9 +81,14 @@ impl App {
         mutate: impl FnOnce(&mut atlas_model::tab::TabState),
     ) {
         let tree = self.selection_is_tree(pane);
+        let parent = self.ordinary_flat_parent(pane).map(std::path::Path::to_path_buf);
         let anchor = self.row_scroll_anchor(pane);
         if let Some(ts) = self.state.tab_states.get_mut(&pane) {
-            ts.mutate_preserving_selection_with(tree, rename, mutate);
+            if let Some(parent) = parent {
+                ts.mutate_flat_with(&parent, rename, mutate);
+            } else {
+                ts.mutate_preserving_selection_with(tree, rename, mutate);
+            }
         }
         if let Some(anchor) = anchor {
             self.restore_row_scroll_anchor(pane, anchor);
@@ -102,27 +120,46 @@ impl App {
         if row_h <= 0.0 || offset < 0.5 {
             return None;
         }
-        let rows = self.display_row_paths(pane)?;
         let top = (offset / row_h).floor() as usize;
-        let path = rows.get(top)?.clone();
+        let path = if self.ordinary_flat_parent(pane).is_some()
+            && self.tab_data_for(pane)?.view_mode == ViewMode::Details
+        {
+            let visible = self.flat_visible_indices(pane);
+            self.state.tab_states.get(&pane)?.entries.get(*visible.get(top)?)?.path()
+        } else {
+            self.display_row_paths(pane)?.get(top)?.clone()
+        };
         Some((path, offset - top as f32 * row_h))
     }
 
     fn restore_row_scroll_anchor(&mut self, pane: TabId, (path, intra): (PathBuf, f32)) {
-        let Some(rows) = self.display_row_paths(pane) else { return };
-        // The anchor row may have collapsed away: pin its nearest visible ancestor.
-        let (index, intra) = match rows.iter().position(|row| *row == path) {
-            Some(index) => (index, intra),
-            None => {
-                let Some(index) = path
-                    .ancestors()
-                    .skip(1)
-                    .find_map(|ancestor| rows.iter().position(|row| row.as_path() == ancestor))
-                else {
-                    return;
-                };
-                (index, 0.0)
-            }
+        let (index, intra) = if self.ordinary_flat_parent(pane).is_some()
+            && self.tab_data_for(pane).is_some_and(|tab| tab.view_mode == ViewMode::Details)
+        {
+            let visible = self.flat_visible_indices(pane);
+            let Some(state) = self.state.tab_states.get(&pane) else { return };
+            let Some(anchor) = path.ancestors().enumerate().find_map(|(depth, candidate)| {
+                state.projected_row(&visible, candidate)
+                    .map(|index| (index, if depth == 0 { intra } else { 0.0 }))
+            }) else { return };
+            anchor
+        } else {
+            let Some(rows) = self.display_row_paths(pane) else { return };
+            // The anchor row may have collapsed away: pin its nearest visible ancestor.
+            let (index, intra) = match rows.iter().position(|row| *row == path) {
+                Some(index) => (index, intra),
+                None => {
+                    let Some(index) = path
+                        .ancestors()
+                        .skip(1)
+                        .find_map(|ancestor| rows.iter().position(|row| row.as_path() == ancestor))
+                    else {
+                        return;
+                    };
+                    (index, 0.0)
+                }
+            };
+            (index, intra)
         };
         let Some(handle) = self.scroll_handles.get(&pane) else { return };
         let base = handle.0.borrow().base_handle.clone();
@@ -597,7 +634,7 @@ mod tests {
             last_pointer_click: None,
         };
         let result = remap(&selection, &old, &new);
-        assert_eq!(result.selected, [0].into_iter().collect());
+        assert_eq!(result.selected, std::collections::HashSet::from([0]));
         assert_eq!(result.keyboard_cursor, Some(0));
         assert_eq!(result.selection_anchor, None);
         assert_eq!(result.last_clicked_index, Some(0));

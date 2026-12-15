@@ -351,6 +351,18 @@ impl Render for App {
             let pane_closing = &self.pane_closing;
             let sidebar_visible = self.state.settings.show_sidebar && !crate::perf::skip_sidebar();
             let inspector_visible = self.preview_visible_for_focused();
+            use crate::ui::thumbnail_demand::Owner;
+            let visible = std::cell::OnceCell::new();
+            let active = |id| !closing.contains_key(&id) && !pane_closing.contains_key(&id)
+                && visible.get_or_init(|| tree.visible_panes()).contains(&id);
+            self.thumb_demand.retain(&self.thumb_wanted, |owner| match owner {
+                Owner::Grid(id) => active(id)
+                    && matches!(tree.tiles.get(id), Some(atlas_model::layout_tree::Tile::Pane(p)) if p.view_mode == ViewMode::Grid),
+                Owner::Inspector(id) => inspector_visible && id == self.state.focused_tile && active(id)
+                    && matches!(self.state.preview.results.get(&id), Some(atlas_model::preview_cache::PreviewResult::Dir { .. })),
+                Owner::Dock => sidebar_visible && self.state.settings.drop_zone_expanded
+                    && !self.state.profiles.active().scoped::<atlas_model::places::SidebarFeature>().hide_file_dock,
+            });
             let breadcrumb_menu_visible = self.breadcrumb_menu.is_some();
             if !self.pending_drag_hover_targets.is_empty() {
                 let visible_panes: std::collections::HashSet<_> = tree.tiles.iter().filter_map(|(_, tile)| {

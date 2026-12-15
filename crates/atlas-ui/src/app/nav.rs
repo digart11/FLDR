@@ -119,6 +119,9 @@ impl App {
             }
         }
         self.pc_panes.remove(&tab_id);
+        use crate::ui::thumbnail_demand::Owner;
+        self.thumb_demand.retain(&self.thumb_wanted,
+            |owner| !matches!(owner, Owner::Grid(id) | Owner::Inspector(id) if id == tab_id));
         self.cancel_restored_listing(tab_id);
         atlas_core::fs::paths::normalize_wsl_location_path(&mut loc);
         #[cfg(feature = "provider-host")]

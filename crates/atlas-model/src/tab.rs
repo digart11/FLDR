@@ -214,6 +214,11 @@ impl SelectionState<usize> {
         let exact = |idx: usize| -> Option<usize> {
             old.get(idx).and_then(|path| position.get(path.as_path()).copied())
         };
+        self.remap_indices(locate, exact)
+    }
+
+    fn remap_indices(&self, locate: impl Fn(usize) -> Option<usize> + Copy,
+        exact: impl Fn(usize) -> Option<usize> + Copy) -> Self {
         let cursor = self.keyboard_cursor.and_then(locate);
         let moved = self.keyboard_cursor.is_some() && self.keyboard_cursor.and_then(exact).is_none();
         Self {
@@ -412,8 +417,27 @@ pub struct VisibleCounts {
     pub bytes_shown: u128,
 }
 
+/// Only the live tab owns the listing. Snapshots cannot keep abandoned work alive.
+#[derive(Default)]
+struct ListingOwner(Option<Arc<()>>);
+
+impl Clone for ListingOwner {
+    fn clone(&self) -> Self { Self::default() }
+}
+
+/// A default ticket is for callers outside the navigation lifecycle.
+#[derive(Clone, Default)]
+pub struct ListingTicket(Option<std::sync::Weak<()>>);
+
+impl ListingTicket {
+    pub fn cancelled(&self) -> bool {
+        self.0.as_ref().is_some_and(|owner| owner.strong_count() == 0)
+    }
+}
+
 #[derive(Clone)]
 pub struct TabState {
+    listing_owner: ListingOwner,
     pub listing_elapsed: Option<std::time::Duration>,
     pub group_by: GroupBy,
     pub collapsed_groups: std::collections::BTreeSet<String>,
@@ -497,6 +521,7 @@ impl Default for TabState {
             show_folders: true,
             has_excluded_items: false,
             load_state: LoadState::NotLoaded,
+            listing_owner: ListingOwner::default(),
             last_nav_op_id: 0,
             grid_columns: 1,
             selection: SelectionState::default(),
@@ -525,6 +550,15 @@ impl Default for TabState {
 }
 
 impl TabState {
+    pub fn start_listing(&mut self) -> ListingTicket {
+        let owner = self.listing_owner.0.insert(Arc::new(()));
+        ListingTicket(Some(Arc::downgrade(owner)))
+    }
+
+    pub fn cancel_listing(&mut self) {
+        self.listing_owner.0 = None;
+    }
+
     /// Paths of the index space `self.selection` lives in: the visible tree rows
     /// in Tree view, the flat listing everywhere else (Miller columns own their
     /// own selection and remap themselves in `set_entries`).
@@ -543,6 +577,55 @@ impl TabState {
         } else {
             self.entries.get(idx).map(|entry| entry.path())
         }
+    }
+
+    /// Locate one anchor in the filtered Details projection, preserving first-match order.
+    pub fn projected_row(&self, visible: &[usize], path: &std::path::Path) -> Option<usize> {
+        visible.iter().filter_map(|&idx| self.entries.get(idx)).position(|e| e.matches_path(path))
+    }
+
+    /// A flat listing only needs identities referenced by selection state.
+    /// The ordinary name lookup is case-sensitive, including on Windows.
+    pub fn mutate_flat_with(&mut self, parent: &std::path::Path,
+        rename: impl Fn(std::path::PathBuf) -> std::path::PathBuf, mutate: impl FnOnce(&mut Self)) {
+        use std::collections::HashMap;
+        let selection = self.selection.clone();
+        let extra = [selection.keyboard_cursor, selection.selection_anchor, selection.last_clicked_index];
+        if selection.selected.is_empty() && extra.iter().all(Option::is_none) {
+            mutate(self);
+            self.selection.last_pointer_click = None;
+            return;
+        }
+        let mut old = HashMap::new();
+        for idx in selection.selected.iter().copied().chain(extra.into_iter().flatten()) {
+            if let Some(entry) = self.entries.get(idx) {
+                old.entry(idx).or_insert_with(|| rename(entry.path()));
+            }
+        }
+        mutate(self);
+        // The normal case has no listed ancestors. Compare lossless, case-sensitive
+        // names only after verifying both sides' parents. Last duplicate wins.
+        if old.values().all(|p| p.parent() == Some(parent) && p.file_name().is_some()) {
+            let mut wanted: HashMap<_, Option<usize>> =
+                old.values().filter_map(|p| p.file_name().map(|name| (name, None))).collect();
+            let ordinary = self.entries.iter().enumerate().all(|(index, entry)| {
+                let Some((dir, name)) = entry.ordinary_child() else { return false };
+                if dir != parent { return false; }
+                if let Some(slot) = wanted.get_mut(name) { *slot = Some(index); }
+                true
+            });
+            if ordinary {
+                let index = |idx| wanted.get(old.get(&idx)?.file_name()?).copied().flatten();
+                self.selection = selection.remap_indices(index, index);
+                return;
+            }
+        }
+
+        // Exact path and ancestor rules for exceptional entries or mixed parents.
+        let after: HashMap<_, _> = self.entries.iter().enumerate().map(|(i, e)| (e.path(), i)).collect();
+        let exact = |idx| after.get(old.get(&idx)?).copied();
+        let locate = |idx| old.get(&idx)?.ancestors().find_map(|p| after.get(p).copied());
+        self.selection = selection.remap_indices(locate, exact);
     }
 
     /// The one entry point for structural changes (new listing, re-sort, tree
@@ -764,6 +847,7 @@ impl TabState {
     }
 
     pub fn begin_navigation_preserving_filter(&mut self, sticky: bool) {
+        self.cancel_listing();
         let query = (sticky && self.search.active).then(|| self.search.query.clone());
         self.listing_elapsed = None;
         // A real navigation (not a watch refresh) — the next completed load should
@@ -1071,17 +1155,17 @@ mod tests {
         let mut selection = super::SelectionState::default();
         selection.select(11, &visible, false, false);
         selection.navigate(21, &visible, true, false, Some(3));
-        assert_eq!(selection.selected, [11, 21].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([11, 21]));
         selection.navigate(22, &visible, true, false, Some(3));
-        assert_eq!(selection.selected, [11, 12, 21, 22].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([11, 12, 21, 22]));
         selection.navigate(31, &visible, true, false, Some(3));
-        assert_eq!(selection.selected, [11, 21, 31].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([11, 21, 31]));
         selection.navigate(10, &visible, true, false, Some(3));
-        assert_eq!(selection.selected, [10, 11].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([10, 11]));
         assert_eq!(selection.selection_anchor, Some(11));
         selection.select(12, &visible, false, false);
         selection.navigate(31, &visible, true, false, Some(3));
-        assert_eq!(selection.selected, [11, 12, 21, 22, 31].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([11, 12, 21, 22, 31]));
     }
 
     #[test]
@@ -1090,13 +1174,13 @@ mod tests {
         let mut selection = super::SelectionState::default();
         selection.select(0, &visible, false, false);
         selection.navigate(2, &visible, false, true, None);
-        assert_eq!(selection.selected, [0].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([0]));
         assert_eq!(selection.keyboard_cursor, Some(2));
         selection.select(2, &visible, false, true);
         selection.navigate(4, &visible, true, true, None);
-        assert_eq!(selection.selected, [0, 2, 3, 4].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([0, 2, 3, 4]));
         selection.navigate(3, &visible, true, false, None);
-        assert_eq!(selection.selected, [2, 3].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([2, 3]));
     }
 
     #[test]
@@ -1114,9 +1198,9 @@ mod tests {
         assert!(selection.last_pointer_click.is_none());
         assert!(!selection.scroll_to_selected);
         selection.navigate(1, &visible, true, false, None);
-        assert_eq!(selection.selected, [1].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([1]));
         selection.navigate(2, &visible, true, false, None);
-        assert_eq!(selection.selected, [1, 2].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([1, 2]));
     }
 
     #[test]
@@ -1125,10 +1209,10 @@ mod tests {
         let mut selection = super::SelectionState::default();
         selection.keyboard_cursor = Some(0);
         selection.select(2, &visible, true, false);
-        assert_eq!(selection.selected, [0, 1, 2].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([0, 1, 2]));
         assert_eq!(selection.selection_anchor, Some(0));
         selection.select(9, &visible, false, false);
-        assert_eq!(selection.selected, [0, 1, 2].into());
+        assert_eq!(selection.selected, std::collections::HashSet::from([0, 1, 2]));
         assert_eq!(selection.keyboard_cursor, Some(2));
     }
 
@@ -1145,7 +1229,7 @@ mod tests {
         assert_eq!(tab.visible_indices(), &[0]);
         let visible = tab.visible_indices_shared();
         tab.selection.select(0, &visible, true, false);
-        assert_eq!(tab.selection.selected, [0].into());
+        assert_eq!(tab.selection.selected, std::collections::HashSet::from([0]));
         assert_eq!(tab.grouped_row_for_entry(1), None);
         assert_eq!(tab.grouped_rows_shared().len(), 3);
         tab.filter = "alpha".into();
@@ -1205,7 +1289,7 @@ mod tests {
         // Re-sort: same files, new positions.
         let resorted = paths(&["z", "dir", "dir/y", "dir/x", "a"]);
         let next = selection.remap_by_path(&old, &resorted);
-        assert_eq!(next.selected, [3, 0].into_iter().collect());
+        assert_eq!(next.selected, [3, 0].into_iter().collect::<std::collections::HashSet<_>>());
         assert_eq!(next.keyboard_cursor, Some(3));
         assert_eq!(next.selection_anchor, Some(0));
         assert!(!next.scroll_to_selected);
@@ -1213,7 +1297,7 @@ mod tests {
         // Collapse `dir`: its selected child hands the selection to `dir`.
         let collapsed = paths(&["a", "dir", "z"]);
         let next = selection.remap_by_path(&old, &collapsed);
-        assert_eq!(next.selected, [1, 2].into_iter().collect());
+        assert_eq!(next.selected, [1, 2].into_iter().collect::<std::collections::HashSet<_>>());
         assert_eq!(next.keyboard_cursor, Some(1));
         assert!(next.scroll_to_selected);
 
@@ -1261,7 +1345,7 @@ mod tests {
         selection.select(visible[3].clone(), &visible, true, false);
         assert_eq!(selection.selected.len(), 4);
         selection.select(visible[1].clone(), &visible, true, false);
-        assert_eq!(selection.selected, visible[..2].iter().cloned().collect());
+        assert_eq!(selection.selected, visible[..2].iter().cloned().collect::<std::collections::HashSet<_>>());
         selection.select(visible[0].clone(), &visible, false, true);
         assert_eq!(selection.selected, HashSet::from([visible[1].clone()]));
     }
@@ -1500,7 +1584,7 @@ mod tests {
         ts.miller.columns.push(column);
         assert!(ts.select_typed_prefix(&ViewMode::Miller, "needle", false));
         assert_eq!(ts.miller.columns[0].selection.keyboard_cursor, Some(1));
-        assert_eq!(ts.miller.columns[0].selection.selected, [1].into());
+        assert_eq!(ts.miller.columns[0].selection.selected, std::collections::HashSet::from([1]));
     }
 
     #[test]
@@ -1615,4 +1699,60 @@ fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
 
     score -= i64::try_from(candidate.len()).unwrap_or(i64::MAX / 2) / 8;
     Some(score)
+}
+
+#[test]
+fn listing_ticket_is_per_tab_and_expires_on_replacement_navigation_or_drop() {
+    let mut a = TabState::default();
+    let mut b = TabState::default();
+    let other = b.start_listing();
+    let first = a.start_listing();
+    let _snapshot = a.clone();
+    let second = a.start_listing();
+    assert!(first.cancelled());
+    assert!(!second.cancelled());
+    a.begin_navigation();
+    assert!(second.cancelled());
+    let third = a.start_listing();
+    drop(a);
+    assert!(third.cancelled());
+    assert!(!other.cancelled());
+    assert!(!ListingTicket::default().cancelled());
+}
+
+#[test]
+fn phase1_flat_remap_and_scroll_match_reference() {
+    use std::path::Path;
+    use crate::file_entry::EntryDirectory;
+    let parent = Path::new("parent");
+    let directory = EntryDirectory::new(parent.into());
+    let entry = |name: &str| FileEntry::from_directory_child(name.as_ref(), directory.clone(),
+        FileKind::File, Some(1), None, false);
+    let names = ["one", "Straße", "Δ", "alpha", "ALPHA", "gone"];
+    let rename = |p: std::path::PathBuf| if p == parent.join("one") { parent.join("ONE") } else { p };
+    for selected in [vec![], vec![1], vec![0,1,2,3,4,5]] {
+        let mut state = TabState::default();
+        state.set_entries(names.iter().map(|name| entry(name)).collect());
+        state.selection.selected = selected.into_iter().collect();
+        state.selection.keyboard_cursor = Some(0);
+        state.selection.last_clicked_index = Some(5);
+        state.selection.selection_anchor = Some(2);
+        state.selection.scroll_to_selected = true;
+        let next: Arc<[FileEntry]> = ["ALPHA", "alpha", "Δ", "Straße", "ONE"]
+            .iter().map(|name| entry(name)).collect();
+        let mut reference = state.clone();
+        reference.mutate_preserving_selection_with(false, rename, |s| s.set_entries(next.clone()));
+        let calls = std::cell::Cell::new(0);
+        state.mutate_flat_with(parent, |path| { calls.set(calls.get()+1); rename(path) }, |s| s.set_entries(next));
+        assert_eq!(state.selection.selected, reference.selection.selected);
+        assert_eq!(state.selection.keyboard_cursor, reference.selection.keyboard_cursor);
+        assert_eq!(state.selection.selection_anchor, reference.selection.selection_anchor);
+        assert_eq!(state.selection.last_clicked_index, reference.selection.last_clicked_index);
+        assert_eq!(state.selection.scroll_to_selected, reference.selection.scroll_to_selected);
+        assert_eq!(calls.get(), match state.selection.selected.len() { 0 => 3, 1 => 4, _ => 6 });
+        assert_eq!(state.projected_row(&[4,3,1], &parent.join("Straße")), Some(1));
+        assert_eq!(state.projected_row(&[4,3,1], &parent.join("ALPHA")), None);
+        assert_eq!(state.projected_row(&[4,3,1], &parent.join("one")), None);
+        assert_eq!(state.projected_row(&[4,3,1], &parent.join("gone")), None);
+    }
 }

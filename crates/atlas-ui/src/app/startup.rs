@@ -676,7 +676,7 @@ impl App {
             _rubber_escape_sub: Some(rubber_escape_sub),
             tag_picker_scroll: gpui::ScrollHandle::new(),
             thumb_wanted: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
-            thumb_wanted_by_pane: HashMap::new(),
+            thumb_demand: Default::default(),
             native_thumb_inflight: Default::default(),
             thumbnail_waiting_for_slot: false,
             thumbnail_retry_at: None,

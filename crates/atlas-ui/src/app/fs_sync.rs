@@ -1,6 +1,6 @@
 use atlas_model::pane::FolderOrder;
 use crate::app::App;
-use atlas_core::fs::list::{entries_for_paths, list_branch_dir_with_preview, list_dir, list_dir_with_preview};
+use atlas_core::fs::list::{entries_for_paths, list_branch_dir_with_preview, list_dir, list_dir_with_preview_cancellable};
 use atlas_model::app_state::BgResult;
 use atlas_model::layout_tree::{Tile, TileId};
 use atlas_model::location::Location;
@@ -257,6 +257,8 @@ impl App {
         let preview_needed = ts.entries.is_empty();
         ts.load_state = LoadState::Loading;
         ts.last_nav_op_id = op_id;
+        ts.cancel_listing();
+        let ticket = if is_branch_view { Default::default() } else { ts.start_listing() };
         let watcher = restore.as_ref().map(|_| {
             let (start, wait_for_start) = oneshot::channel();
             let (ready, wait_for_ready) = oneshot::channel();
@@ -275,10 +277,13 @@ impl App {
             } else {
                 None
             };
+            if ticket.cancelled() { return; }
             nav_trace("async_started", op_id, 0, requested_at.elapsed().as_millis());
             let started = std::time::Instant::now();
             if explicit_path {
-                match tokio::fs::metadata(&path).await {
+                let metadata = tokio::fs::metadata(&path).await;
+                if ticket.cancelled() { return; }
+                match metadata {
                     Ok(metadata) if metadata.is_dir() => {}
                     Ok(_) => {
                         if let Some(parent) = path.parent() {
@@ -300,6 +305,7 @@ impl App {
             // admitted. Hold the slot until both have finished their I/O.
             let watch_ready = watcher.and_then(|(start, ready)| start.send(()).ok().map(|()| ready));
             let preview_tx = tx.clone();
+            let preview_ticket = ticket.clone();
             let res = if is_branch_view {
                 list_branch_dir_with_preview(
                     &path,
@@ -318,14 +324,15 @@ impl App {
                 )
                 .await
             } else {
-                list_dir_with_preview(
+                list_dir_with_preview_cancellable(
                     &path,
                     show_hidden,
                     sort_col,
                     sort_dir,
                     folder_order,
+                    ticket.clone(),
                     move |entries| {
-                        if !preview_needed { return; }
+                        if preview_ticket.cancelled() || !preview_needed { return; }
                         nav_trace("preview_queued", op_id, entries.len(), requested_at.elapsed().as_millis());
                         let _ = preview_tx.send(BgResult::DirListPreview {
                             tab: tab_id,
@@ -336,28 +343,30 @@ impl App {
                 )
                 .await
             };
+            // Keep the restore admission until its watcher is ready, even on cancellation.
             match res {
+                _ if ticket.cancelled() => {}
                 Ok(entries) => {
                     nav_trace("final_queued", op_id, entries.len(), requested_at.elapsed().as_millis());
-                    let _ = tx.send(BgResult::DirListTiming { tab: tab_id, op_id, elapsed: started.elapsed() });
-                    // Only an empty filtered listing needs this extra query. It
-                    // reads a directory record, never the contents of a file.
+                    if !ticket.cancelled() {
+                        let _ = tx.send(BgResult::DirListTiming { tab: tab_id, op_id, elapsed: started.elapsed() });
+                    }
                     let empty = entries.is_empty();
-                    let _ = tx.send(BgResult::DirListed {
-                        tab: tab_id,
-                        op_id,
-                        entries,
-                    });
-                    let has_excluded_items = has_excluded_directory_items(&path, show_hidden, empty).await;
-                    let _ = tx.send(BgResult::DirListExclusions { tab: tab_id, op_id, has_excluded_items });
+                    if !ticket.cancelled() {
+                        let _ = tx.send(BgResult::DirListed { tab: tab_id, op_id, entries });
+                    }
+                    if !ticket.cancelled() {
+                        let has_excluded_items = has_excluded_directory_items(&path, show_hidden, empty).await;
+                        if !ticket.cancelled() {
+                            let _ = tx.send(BgResult::DirListExclusions { tab: tab_id, op_id, has_excluded_items });
+                        }
+                    }
                 }
                 Err(e) => {
                     nav_trace("list_error", op_id, 0, requested_at.elapsed().as_millis());
-                    let _ = tx.send(BgResult::DirListError {
-                        tab: tab_id,
-                        op_id,
-                        error: e.to_string(),
-                    });
+                    if !ticket.cancelled() {
+                        let _ = tx.send(BgResult::DirListError { tab: tab_id, op_id, error: e.to_string() });
+                    }
                 }
             }
             if let Some(ready) = watch_ready {

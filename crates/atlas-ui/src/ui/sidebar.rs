@@ -1953,12 +1953,8 @@ fn staged_file_meta(path: &std::path::Path) -> (FileKind, Option<String>) {
 }
 
 fn prime_drop_zone_thumbnails(app: &mut AtlasApp, items: &[(PathBuf, FileKind, Option<String>)], windows_theme: bool) {
-    {
-        let Ok(mut wanted) = app.thumb_wanted.lock() else {
-            return;
-        };
-        wanted.extend(items.iter().map(|(path, _, _)| path.clone()));
-    }
+    app.thumb_demand.replace(&app.thumb_wanted, crate::ui::thumbnail_demand::Owner::Dock,
+        items.iter().map(|(path, _, _)| path));
     for (path, kind, extension) in items {
         if app.thumb_textures.contains_key(path) {
             continue;
