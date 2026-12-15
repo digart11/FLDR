@@ -460,6 +460,8 @@
 "view_list": "Liste"
 "view_columns": "Colonnes"
 "view_tree": "Arborescence"
+ctx_delete: "Supprimer"
+ctx_more_options: "Plus d’options"
 "ctx_view": "Affichage"
 "view_icons_xl": "Très grandes icônes"
 "view_icons_large": "Grandes icônes"

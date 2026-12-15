@@ -12,6 +12,50 @@ use atlas_model::app_state::BgResult;
 use atlas_model::preview_cache::ImageData;
 use atlas_model::tab::LoadState;
 
+// Only look ahead after a watcher message. A different directory or another
+// result is a barrier: deliver it separately after flushing the first batch.
+fn watcher_batch(first: BgResult, rx: &flume::Receiver<BgResult>, in_budget: impl Fn() -> bool)
+    -> (Vec<BgResult>, Option<BgResult>)
+{
+    let mut batch = vec![first];
+    let BgResult::FsChanges { directory, changes } = &batch[0] else { return (batch, None) };
+    let directory = directory.clone();
+    let mut count = changes.len();
+    while batch.len() < 8 && count < 256 && in_budget() {
+        let Ok(next) = rx.try_recv() else { break };
+        match &next {
+            BgResult::FsChanges { directory: dir, changes } if *dir == directory => {
+                count += changes.len();
+                batch.push(next);
+            }
+            _ => return (batch, Some(next)),
+        }
+    }
+    (batch, None)
+}
+
+#[test]
+fn stage2_watcher_boundaries() {
+    use atlas_model::app_state::FsChange;
+    let change = |dir: &str, name: &str| BgResult::FsChanges {
+        directory: dir.into(), changes: vec![FsChange::Remove(name.into())],
+    };
+    let (tx, rx) = flume::unbounded();
+    tx.send(change("a", "2")).unwrap();
+    tx.send(BgResult::FsEvent("stop".into())).unwrap();
+    tx.send(change("a", "3")).unwrap();
+    let (batch, barrier) = watcher_batch(change("a", "1"), &rx, || true);
+    assert_eq!(batch.len(), 2);
+    assert!(matches!(barrier, Some(BgResult::FsEvent(_))));
+    assert_eq!(rx.len(), 1);
+    let (_, barrier) = watcher_batch(change("b", "4"), &rx, || true);
+    assert!(matches!(barrier, Some(BgResult::FsChanges { directory, .. }) if directory == Path::new("a")));
+    for _ in 0..10 { tx.send(change("a", "x")).unwrap(); }
+    assert_eq!(watcher_batch(change("a", "1"), &rx, || false).0.len(), 1);
+    assert_eq!(watcher_batch(change("a", "1"), &rx, || true).0.len(), 8);
+    assert_eq!(rx.len(), 3);
+}
+
 /// Check before taking ownership: a dequeued result must always leave Loading.
 fn take_icons<T>(rx: &flume::Receiver<T>, mut in_budget: impl FnMut() -> bool) -> Vec<T> {
     let mut ready = Vec::new();
@@ -219,7 +263,7 @@ impl App {
                 else { Duration::from_secs(300).saturating_sub(d.last_activity.elapsed()) }))
             .min();
         if let Some(menu) = self.ctx_menu.as_ref().filter(|menu| menu.loading) {
-            let timeout = Duration::from_secs(5).saturating_sub(menu.opened_at.elapsed());
+            let timeout = Duration::from_secs(5).saturating_sub(menu.shell_started.map_or(Duration::ZERO, |t| t.elapsed()));
             deadline = Some(deadline.map_or(timeout, |d| d.min(timeout)));
         }
         if self.state.batch_rename.is_some() {
@@ -511,11 +555,14 @@ impl App {
         };
         if start.elapsed() < max_duration {
             while let Ok(res) = self.rx.try_recv() {
-                results_len += 1;
-                let sub_info = self.process_bg_results(vec![res]);
-                info.changed |= sub_info.changed;
-                info.notify_all |= sub_info.notify_all;
-                info.notify_panes.extend(sub_info.notify_panes);
+                let (batch, barrier) = watcher_batch(res, &self.rx, || start.elapsed() < max_duration);
+                for group in std::iter::once(batch).chain(barrier.map(|item| vec![item])) {
+                    results_len += group.len();
+                    let sub_info = self.process_bg_results(group);
+                    info.changed |= sub_info.changed;
+                    info.notify_all |= sub_info.notify_all;
+                    info.notify_panes.extend(sub_info.notify_panes);
+                }
                 if start.elapsed() > max_duration {
                     break;
                 }
@@ -589,11 +636,14 @@ impl App {
         };
         if start.elapsed() < max_duration {
             while let Ok(res) = self.rx.try_recv() {
-                results_len += 1;
-                let sub_info = self.process_bg_results(vec![res]);
-                info.changed |= sub_info.changed;
-                info.notify_all |= sub_info.notify_all;
-                info.notify_panes.extend(sub_info.notify_panes);
+                let (batch, barrier) = watcher_batch(res, &self.rx, || start.elapsed() < max_duration);
+                for group in std::iter::once(batch).chain(barrier.map(|item| vec![item])) {
+                    results_len += group.len();
+                    let sub_info = self.process_bg_results(group);
+                    info.changed |= sub_info.changed;
+                    info.notify_all |= sub_info.notify_all;
+                    info.notify_panes.extend(sub_info.notify_panes);
+                }
                 if start.elapsed() > max_duration {
                     break;
                 }

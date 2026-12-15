@@ -259,11 +259,7 @@ unsafe fn drain_requests(hwnd: HWND) {
                         queues.events = Default::default();
                         return None;
                     }
-                    // Real requests jump ahead of background prewarming.
-                    let pos = queues.requests.iter()
-                        .position(|r| !matches!(r, ShellMenuRequest::Prewarm { .. }))
-                        .unwrap_or(0);
-                    queues.requests.remove(pos)
+                    queues.requests.pop_front()
                 })
         });
         let Some(req) = req else { break };
@@ -300,9 +296,6 @@ unsafe fn process(hwnd: HWND, req: ShellMenuRequest) {
         } => {
             let result = invoke(hwnd, id, item_id, screen_pt);
             push_event(ShellMenuEvent::InvokeDone { id, result });
-        }
-        ShellMenuRequest::Prewarm { path } => {
-            let _ = build_menu(hwnd, 0, &[path]);
         }
         ShellMenuRequest::Dismiss { id } => {
             WORKER.with(|w| {

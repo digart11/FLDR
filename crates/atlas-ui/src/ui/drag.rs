@@ -45,8 +45,7 @@ impl App {
                 return;
             }
         }
-        #[cfg(not(windows))]
-        let _ = pane;
+        self.state.focused_tile = pane;
         self.open_ctx_menu(paths, origin, window, cx);
     }
 }
@@ -106,6 +105,8 @@ pub(crate) fn right_drag_layer(view: Entity<App>) -> impl gpui::IntoElement {
             release.update(cx, |app, cx| {
                 if let Some(press) = app.right_drag_press.take() {
                     if window.is_window_active() {
+                        if app.tab_data_for(press.pane).is_none() { return; }
+                        app.state.focused_tile = press.pane;
                         app.open_ctx_menu(press.menu_paths, event.position, window, cx);
                         cx.notify();
                     }

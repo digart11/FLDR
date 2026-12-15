@@ -90,8 +90,6 @@ pub enum ShellMenuRequest {
     },
     /// Free the COM objects backing menu `id`.
     Dismiss { id: u64 },
-    /// Load third-party handlers at low priority without retaining command IDs.
-    Prewarm { path: PathBuf },
 }
 
 /// An event from the shell worker back to the UI.
@@ -165,28 +163,6 @@ impl ShellMenuHandle {
             queues.stopping = true;
             queues.wake();
         }
-    }
-
-    /// Load shell handlers ahead of the first right-click.
-    /// Representative entries live in a temp dir created off the UI thread.
-    pub fn prewarm(&self) {
-        let handle = self.clone();
-        let _ = std::thread::Builder::new()
-            .name("atlas-shell-menu-prewarm".into())
-            .spawn(move || {
-                let root = std::env::temp_dir().join("atlas-ctx-prewarm");
-                let folder = root.join("folder");
-                if std::fs::create_dir_all(&folder).is_err() {
-                    return;
-                }
-                handle.send(ShellMenuRequest::Prewarm { path: folder });
-                for ext in ["txt", "zip", "png"] {
-                    let file = root.join(format!("a.{ext}"));
-                    if file.exists() || std::fs::write(&file, b"").is_ok() {
-                        handle.send(ShellMenuRequest::Prewarm { path: file });
-                    }
-                }
-            });
     }
 
     /// Take all pending events. Called from the App's drain loop.

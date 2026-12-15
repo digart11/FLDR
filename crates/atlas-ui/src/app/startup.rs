@@ -314,10 +314,6 @@ impl App {
         // Pre-warm the shell-menu STA worker so the first right-click is instant.
         #[cfg(windows)]
         let shell_menu = Some(crate::shell_menu::spawn());
-        #[cfg(windows)]
-        if let Some(handle) = &shell_menu {
-            handle.prewarm();
-        }
 
         // Extensions: retire official ones whose features are now built in
         // (moved to extensions/.trash, never deleted, never fatal), seed the
@@ -658,8 +654,6 @@ impl App {
             #[cfg(windows)]
             pending_right_drop: None,
             ctx_menu_seq: 0,
-            #[cfg(windows)]
-            ctx_native: Default::default(),
             suppress_next_shell_ctx_menu: false,
             type_filter_scroll: gpui::ScrollHandle::new(),
             settings_scroll: gpui::ScrollHandle::new(),

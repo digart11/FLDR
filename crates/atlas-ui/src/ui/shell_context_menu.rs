@@ -46,12 +46,24 @@ pub(crate) struct UiNativeItem {
 const OPEN_WITH_GROUP: u32 = u32::MAX;
 const VIEW_GROUP: u32 = u32::MAX - 1;
 
+const MORE_GROUP: u32 = u32::MAX - 2;
+const CHOOSE_APP: u32 = u32::MAX - 3;
+
 fn native_open_with(item: &UiNativeItem) -> bool {
-    if item.verb.as_deref().is_some_and(|verb| verb.eq_ignore_ascii_case("openwith")) {
-        return true;
+    item.verb.as_deref().is_some_and(|verb| verb.eq_ignore_ascii_case("openwith"))
+}
+
+fn more_rows(title: String, native: &[UiNativeItem], expanded: &HashSet<u32>, loading: bool, rows: &mut Vec<CtxRow>) {
+    let open = expanded.contains(&MORE_GROUP);
+    rows.push(CtxRow::Native { id: MORE_GROUP, title,
+        icon: None, depth: 0, submenu: true, expanded: open, disabled: false, is_default: false });
+    if open {
+        if loading {
+            rows.push(CtxRow::Loading);
+        } else {
+            push_native_tree(native, 1, expanded, rows);
+        }
     }
-    let label = item.title.replace('&', "").trim().trim_end_matches(['.', '…']).to_lowercase();
-    ["open with", "abrir con"].iter().any(|prefix| label == *prefix || label.starts_with(&format!("{prefix} ")))
 }
 
 #[derive(Clone)]
@@ -59,22 +71,6 @@ pub(crate) enum UiItemKind {
     Normal,
     Separator,
     Submenu { children: Option<Vec<UiNativeItem>> },
-}
-
-/// At most one speculative build. Its offsets belong to the worker's live HMENU.
-#[cfg(windows)]
-#[derive(Default)]
-pub(crate) struct NativeMenuCache {
-    selection: Option<(PathBuf, u64, u32)>,
-    prepared: Option<PreparedMenu>,
-    timer: Option<gpui::Task<()>>,
-}
-
-#[cfg(windows)]
-struct PreparedMenu {
-    id: u64,
-    started: Instant,
-    items: Option<Vec<UiNativeItem>>,
 }
 
 /// State for the open right-click menu. `None` on `App` when closed.
@@ -92,17 +88,19 @@ pub(crate) struct CtxMenuState {
     pub input_scroll_x: f32,
     pub input_drag: bool,
     pub scroll_drag: Option<f32>,
-    /// One timeline per opening; hover and native results never replay it.
-    pub opened_at: Instant,
     /// Top-left of the panel, in window-logical pixels.
     pub anchor: Point<Pixels>,
     /// Physical screen pixels for the native `InvokeCommand` (`ptInvoke`).
     pub screen_pt: (i32, i32),
-    // reason: retained for a future "rebuild menu" path; not read yet.
-    #[allow(dead_code)]
     pub paths: Vec<PathBuf>,
     pub native: Vec<UiNativeItem>,
-    /// Keep the entire menu hidden until the worker finishes.
+    origin: atlas_model::pane::TabId,
+    private: bool,
+    can_bookmark: bool,
+    folder: bool,
+    chooser: bool,
+    shell_allowed: bool,
+    pub shell_started: Option<Instant>,
     pub loading: bool,
     /// Keyboard cursor into the flattened list of selectable rows.
     pub selected: usize,
@@ -198,7 +196,7 @@ impl AtlasCmd {
             Self::Paste => rust_i18n::t!("root_paste").to_string(),
             #[cfg(windows)]
             Self::PasteShortcut => rust_i18n::t!("cmd_paste_shortcut_title").to_string(),
-            Self::Trash => rust_i18n::t!("root_move_to_trash").to_string(),
+            Self::Trash => rust_i18n::t!("ctx_delete").to_string(),
             Self::DeletePerm => rust_i18n::t!("root_delete_permanently").to_string(),
             Self::Restore => rust_i18n::t!("root_restore").to_string(),
             Self::Properties => rust_i18n::t!("root_properties").to_string(),
@@ -367,8 +365,7 @@ const ATLAS_ITEMS: &[(AtlasCmd, bool)] = &[
     (AtlasCmd::Paste, true),
     #[cfg(windows)]
     (AtlasCmd::PasteShortcut, true),
-    (AtlasCmd::Trash, false),
-    (AtlasCmd::DeletePerm, true),
+    (AtlasCmd::Trash, true),
     (AtlasCmd::Properties, false),
 ];
 
@@ -455,76 +452,12 @@ pub(crate) struct PendingRightDrop {
 
 impl App {
     #[cfg(windows)]
-    fn menu_selection(&self) -> Option<(PathBuf, u64, u32)> {
-        let tab = self.state.active_tab_state()?;
-        let data = self.state.active_tab_data()?;
-        if tab.selection.selected.len() != 1 || matches!(data.view_mode, ViewMode::Tree | ViewMode::Miller)
-            || !matches!(data.location, atlas_model::location::Location::Directory(_)) {
-            return None;
-        }
-        let path = tab.entries.get(*tab.selection.selected.iter().next()?)?.path();
-        if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
-            if matches!(p.kind(), std::path::Prefix::Disk(_))) || path.parent().is_none()
-            || atlas_core::vault::is_private_path(&path) {
-            return None;
-        }
-        Some((path, tab.entries_version, crate::dnd::windows::ole_clipboard::sequence()))
-    }
-
-    #[cfg(windows)]
-    fn discard_preparation(&mut self) {
-        self.ctx_native.timer = None;
-        if let Some(menu) = self.ctx_native.prepared.take() {
-            if let Some(handle) = &self.shell_menu {
-                handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id: menu.id });
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn prepare_selection_menu(&mut self, cx: &mut Context<Self>) {
-        if self.ctx_menu.is_some() || self.shell_menu.is_none() { return; }
-        let selection = self.menu_selection();
-        if selection == self.ctx_native.selection { return; }
-        self.discard_preparation();
-        self.ctx_native.selection = selection;
-        if self.ctx_native.selection.is_none() { return; }
-
-        // Changing selection cancels the timer. Expiry does not rebuild an idle selection.
-        self.ctx_native.timer = Some(cx.spawn(async move |this, cx| {
-            smol::Timer::after(std::time::Duration::from_millis(220)).await;
-            let id = this.update(cx, |app, _| {
-                if app.ctx_menu.is_some() || app.menu_selection() != app.ctx_native.selection { return None; }
-                let (path, _, _) = app.ctx_native.selection.as_ref()?;
-                app.ctx_menu_seq += 1;
-                let id = app.ctx_menu_seq;
-                app.shell_menu.as_ref()?.send(crate::shell_menu::ShellMenuRequest::Build {
-                    id, paths: vec![path.clone()],
-                });
-                app.ctx_native.prepared = Some(PreparedMenu { id, started: Instant::now(), items: None });
-                Some(id)
-            }).ok().flatten();
-            let Some(id) = id else { return };
-            smol::Timer::after(std::time::Duration::from_secs(4)).await;
-            let _ = this.update(cx, |app, _| {
-                if app.ctx_native.prepared.as_ref().is_some_and(|p| p.id == id) {
-                    app.ctx_native.prepared = None;
-                    if let Some(handle) = &app.shell_menu {
-                        handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
-                    }
-                }
-            });
-        }));
-    }
-
-    #[cfg(windows)]
     pub(crate) fn open_pending_right_drop(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(drop) = self.pending_right_drop.take() else { return; };
-        self.discard_preparation();
         self.close_ctx_menu(cx);
         self.close_type_filter_menu(cx);
         self.close_breadcrumb_menu(cx);
@@ -542,12 +475,13 @@ impl App {
             input_scroll_x: 0.0,
             input_drag: false,
             scroll_drag: None,
-            opened_at: Instant::now(),
             anchor: drop.anchor,
             screen_pt: cursor_screen_pos(),
             paths: Vec::new(),
             native: Vec::new(),
-            loading: false,
+            origin: self.state.focused_tile,
+            private: false, can_bookmark: false, folder: false, chooser: false, shell_allowed: false,
+            shell_started: None, loading: false,
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
@@ -560,7 +494,7 @@ impl App {
         cx.notify();
     }
     /// Open the right-click menu for `paths` anchored at `anchor` (window-logical
-    /// px). Sends a `Build` request to the shell worker (Windows).
+    /// px). Shell commands are requested only on expansion.
     pub(crate) fn open_ctx_menu(
         &mut self,
         paths: Vec<PathBuf>,
@@ -578,26 +512,11 @@ impl App {
         }
         self.close_type_filter_menu(cx);
         self.close_breadcrumb_menu(cx);
+        if self.ctx_menu.is_some() { self.close_ctx_menu(cx); }
         self.ctx_menu_seq += 1;
         let menu_id = self.ctx_menu_seq;
 
-        #[cfg(windows)]
-        let mut menu_id = menu_id;
-        #[cfg(windows)]
-        let mut native = Vec::new();
-        #[cfg(not(windows))]
         let native = Vec::new();
-        #[cfg(windows)]
-        let prepared = {
-            let matching = self.ctx_native.selection.as_ref().is_some_and(|(path, _, _)|
-                paths.as_slice() == std::slice::from_ref(path))
-                && self.ctx_native.selection == self.menu_selection()
-                && self.ctx_native.prepared.as_ref().is_some_and(|p| p.started.elapsed().as_secs() < 4);
-            let prepared = matching.then(|| self.ctx_native.prepared.take()).flatten();
-            self.discard_preparation();
-            prepared
-        };
-
         // Physical screen pixels for the eventual native invoke.
         let screen_pt = cursor_screen_pos();
 
@@ -617,34 +536,39 @@ impl App {
 
         let is_network_root = paths.iter().any(|path| atlas_model::location::is_network_root(path));
         let virtual_members = self.state.active_tab_data().is_some_and(|tab| tab.location.is_archive());
+        let private = paths.iter().any(|p| atlas_core::vault::is_private_path(p));
         #[cfg(windows)]
-        let loading = {
-            // Skip the native shell Build for RecycleBin items: the $R paths are not
-            // valid shell namespace objects and the native menu would duplicate Restore.
-            if (drive || same_parent) && !virtual_members && !is_recycle_bin && !is_network_root && !paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
-                if let Some(prepared) = prepared {
-                    menu_id = prepared.id;
-                    let waiting = prepared.items.is_none();
-                    native = prepared.items.unwrap_or_default();
-                    waiting
-                } else if let Some(handle) = &self.shell_menu {
-                    handle.send(crate::shell_menu::ShellMenuRequest::Build {
-                        id: menu_id,
-                        paths: paths.clone(),
-                    });
-                    true
-                } else {
-                    false
+        let shell_allowed = self.shell_menu.is_some() && (drive || same_parent)
+            && !virtual_members && !is_recycle_bin && !is_network_root && !private;
+        #[cfg(not(windows))]
+        let shell_allowed = false;
+
+        // Resolve directory membership once. Multi-selection used to rescan
+        // the listing and allocate every path on every menu paint.
+        let selected_kind = self.state.active_tab_state().and_then(|tab| {
+            let [path] = paths.as_slice() else { return None };
+            let entry = tab.entries.get(*tab.selection.selected.iter().next()?)?;
+            entry.matches_path(path).then(|| entry.kind())
+        });
+        let directories = self.state.active_tab_state().map(|tab| {
+            tab.entries.iter().chain(tab.miller.columns.iter().flat_map(|c| c.entries.iter()))
+                .filter(|e| e.kind() == atlas_model::file_entry::FileKind::Dir)
+        });
+        let can_bookmark = match paths.as_slice() {
+            [_] if selected_kind.is_some() => selected_kind == Some(atlas_model::file_entry::FileKind::Dir),
+            [path] => drive || directories.is_some_and(|mut dirs| dirs.any(|e| e.matches_path(path))),
+            _ => {
+                let mut remaining: HashSet<_> = paths.iter().map(PathBuf::as_path).collect();
+                for entry in directories.into_iter().flatten() {
+                    remaining.remove(entry.path().as_path());
+                    if remaining.is_empty() { break; }
                 }
-            } else {
-                false
+                remaining.is_empty()
             }
         };
-        #[cfg(not(windows))]
-        let loading = {
-            let _ = (same_parent, is_recycle_bin);
-            false
-        };
+        let folder = paths.len() == 1 && !drive && !virtual_members && !is_network_root
+            && !private && !is_recycle_bin && (can_bookmark || (selected_kind != Some(atlas_model::file_entry::FileKind::File) && paths[0].is_dir()));
+        let chooser = shell_allowed && !folder && !drive && paths.len() == 1;
 
         let selection: Vec<(Option<String>, bool)> = paths
             .iter()
@@ -655,12 +579,12 @@ impl App {
                 )
             })
             .collect();
-        let ext_cmds = if virtual_members || drive || is_network_root || paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
+        let ext_cmds = if virtual_members || drive || is_network_root || private {
             Vec::new()
         } else {
             self.ext_registry.context_commands_for(&selection)
         };
-        let desktop_apps = if virtual_members || drive || paths.is_empty() || is_recycle_bin || is_network_root || paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
+        let desktop_apps = if cfg!(windows) || virtual_members || drive || paths.is_empty() || is_recycle_bin || is_network_root || private {
             Vec::new()
         } else {
             paths
@@ -684,12 +608,13 @@ impl App {
             input_scroll_x: 0.0,
             input_drag: false,
             scroll_drag: None,
-            opened_at: Instant::now(),
             anchor,
             screen_pt,
             paths,
             native,
-            loading,
+            origin: self.state.focused_tile,
+            private, can_bookmark, folder, chooser, shell_allowed,
+            shell_started: None, loading: false,
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
@@ -710,7 +635,7 @@ impl App {
         }
         if let Some(state) = self.ctx_menu.take() {
             #[cfg(windows)]
-            if let Some(handle) = &self.shell_menu {
+            if let Some(handle) = self.shell_menu.as_ref().filter(|_| state.shell_started.is_some()) {
                 handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id: state.menu_id });
             }
             let _ = state;
@@ -725,7 +650,7 @@ impl App {
             return false;
         };
         if menu.loading
-            && menu.opened_at.elapsed() >= std::time::Duration::from_secs(5)
+            && menu.shell_started.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(5))
         {
             #[cfg(windows)]
             if let Some(handle) = &self.shell_menu {
@@ -734,6 +659,7 @@ impl App {
                 });
             }
             menu.native.clear();
+            menu.shell_allowed = false;
             menu.loading = false;
             return true;
         }
@@ -757,16 +683,6 @@ impl App {
         for ev in events {
             match ev {
                 ShellMenuEvent::Built { id, mut items } => {
-                    if let Some(prepared) = self.ctx_native.prepared.as_mut().filter(|p| p.id == id) {
-                        items.retain(|item| !native_properties_item(item));
-                        if items.is_empty() {
-                            self.ctx_native.prepared = None;
-                            handle.send(crate::shell_menu::ShellMenuRequest::Dismiss { id });
-                        } else {
-                            prepared.items = Some(native_items_to_ui(items, cx));
-                        }
-                        continue;
-                    }
                     let stale = !self.ctx_menu.as_ref().is_some_and(|m|
                         m.menu_id == id && m.loading);
                     if stale {
@@ -780,6 +696,7 @@ impl App {
                     }
                     let ui = native_items_to_ui(items, cx);
                     if let Some(m) = self.ctx_menu.as_mut() {
+                        m.shell_allowed = !ui.is_empty();
                         m.native = ui;
                         m.loading = false;
                     }
@@ -870,16 +787,9 @@ impl App {
                 atlas_model::location::network_server_root(path).is_some()));
         let network_items = !state.background && state.paths.iter()
             .any(|path| atlas_model::location::is_network_root(path));
-        let can_add_place = self.state.active_tab_data().is_some_and(|tab| {
-            if state.background { return server || tab.location.fs_dir().is_some(); }
-            !state.paths.is_empty() && state.paths.iter().all(|path| {
-                self.state.active_tab_state().is_some_and(|state| {
-                    state.entries.iter().chain(state.miller.columns.iter().flat_map(|col| col.entries.iter()))
-                        .any(|entry| entry.path().as_path() == path.as_path() && entry.kind() == atlas_model::file_entry::FileKind::Dir)
-                })
-                    || atlas_model::places::normalized_path(&path.to_string_lossy()).is_some_and(|key| key.len() == 3)
-            })
-        });
+        let can_add_place = if state.background {
+            server || self.tab_data_for(state.origin).is_some_and(|tab| tab.location.fs_dir().is_some())
+        } else { state.can_bookmark };
         let drive_root = cfg!(windows)
             && !state.background
             && state.paths.len() == 1
@@ -906,9 +816,9 @@ impl App {
             _ => true,
         });
         if !network_items && !state.background && !is_recycle_bin && !drive_root {
-            if state.paths.iter().any(|p| atlas_core::vault::is_private_path(p)) {
+            if state.private {
                 atlas_items = vec![(AtlasCmd::UnlockFolder, false)];
-            } else if state.paths.len() == 1 && state.paths[0].is_dir()
+            } else if state.folder
                 && self.state.active_tab_data().is_some_and(|t| !t.location.is_archive()) {
                 atlas_items.insert(2, (AtlasCmd::ProtectFolder, false));
             }
@@ -934,23 +844,22 @@ impl App {
             atlas_items.retain(|(cmd, _)| matches!(cmd, AtlasCmd::Open | AtlasCmd::Copy | AtlasCmd::Refresh | AtlasCmd::SelectAll));
         } else if !state.background && !is_recycle_bin && !server && !network_items
             && archive_files(&state.paths) && !can_add_place
-            && !state.paths.iter().any(|p| atlas_core::vault::is_private_path(p))
+            && !state.private
         {
             atlas_items.splice(1..1, [(AtlasCmd::ExtractHere, false), (AtlasCmd::ExtractFolder, true)]);
         }
         let current_view = self
-            .state
-            .active_tab_data()
+            .tab_data_for(state.origin)
             .map_or(ViewPreset::Details, |tab| ViewPreset::current(&tab.view_mode, tab.thumbnail_size));
 
         let rows = {
             let mut rows = Vec::new();
-            if state.background {
+            let view = |rows: &mut Vec<CtxRow>| {
                 let expanded = state.expanded.contains(&VIEW_GROUP);
                 rows.push(CtxRow::Native { id: VIEW_GROUP, title: rust_i18n::t!("ctx_view").to_string(), icon: None,
                     depth: 0, submenu: true, expanded, disabled: false, is_default: false });
                 if expanded {
-                    if pc_background {
+                    if self.is_pc_pane(state.origin) {
                         for mode in PcView::ALL {
                             rows.push(CtxRow::View { preset: ViewPreset::Pc(mode),
                                 active: mode == self.state.settings.pc_view, depth: 1 });
@@ -962,10 +871,14 @@ impl App {
                     }
                 }
                 rows.push(CtxRow::Separator);
-            }
+            };
+            if state.background { view(&mut rows); }
             for (cmd, sep_after) in &atlas_items {
                 rows.push(CtxRow::Atlas { cmd: *cmd });
-                if *cmd == AtlasCmd::Open && (!state.desktop_apps.is_empty() || state.native.iter().any(native_open_with)) {
+                if *cmd == AtlasCmd::Open && state.chooser && state.desktop_apps.is_empty() {
+                    rows.push(CtxRow::Native { id: CHOOSE_APP, title: rust_i18n::t!("open_with").to_string(),
+                        icon: None, depth: 0, submenu: false, expanded: false, disabled: false, is_default: false });
+                } else if *cmd == AtlasCmd::Open && (!state.desktop_apps.is_empty()) {
                     let expanded = state.expanded.contains(&OPEN_WITH_GROUP);
                     rows.push(CtxRow::Native { id: OPEN_WITH_GROUP, title: rust_i18n::t!("open_with").to_string(), icon: None,
                         depth: 0, submenu: true, expanded, disabled: false, is_default: false });
@@ -986,6 +899,10 @@ impl App {
                     rows.push(CtxRow::Separator);
                 }
             }
+            if !state.background {
+                rows.push(CtxRow::Separator);
+                view(&mut rows);
+            }
             if !state.ext_cmds.is_empty() {
                 rows.push(CtxRow::Separator);
                 for cmd in &state.ext_cmds {
@@ -996,13 +913,9 @@ impl App {
                     });
                 }
             }
-            if !state.native.is_empty() || state.loading {
+            if state.shell_allowed {
                 rows.push(CtxRow::Separator);
-            }
-            let native: Vec<_> = state.native.iter().filter(|item| state.background || !native_open_with(item)).cloned().collect();
-            push_native_tree(&native, 0, &state.expanded, &mut rows);
-            if state.loading {
-                rows.push(CtxRow::Loading);
+                more_rows(rust_i18n::t!("ctx_more_options").to_string(), &state.native, &state.expanded, state.loading, &mut rows);
             }
             rows
         };
@@ -1015,31 +928,6 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(menu) = self.ctx_menu.as_ref()
-            .filter(|m| m.loading)
-        {
-            let focus = menu.focus.clone();
-            let view = cx.entity();
-            let left_view = view.clone();
-
-            return gpui::deferred(
-                div()
-                    .id("ctx-menu-scrim")
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .track_focus(&focus)
-                    .on_mouse_down(MouseButton::Left, move |_e, _w, cx| {
-                        left_view.update(cx, |this, cx| this.close_ctx_menu(cx));
-                    })
-                    .on_mouse_down(MouseButton::Right, move |_e, _w, cx| {
-                        view.update(cx, |this, cx| this.close_ctx_menu(cx));
-                    }),
-            )
-            .priority(2)
-            .into_any_element();
-        }
-
         let (fg, muted, border, accent, accent_fg, bg, radius) = {
             let t = cx.theme();
             (
@@ -1153,7 +1041,7 @@ impl App {
                     ..
                 } => {
                     item.label = title.clone().into();
-                    item.icon = if *id == OPEN_WITH_GROUP {
+                    item.icon = if matches!(*id, OPEN_WITH_GROUP | CHOOSE_APP) {
                         Some(MenuIcon::Theme(AtlasIcon::Grid))
                     } else if *id == VIEW_GROUP {
                         Some(MenuIcon::Theme(AtlasIcon::Eye))
@@ -1381,13 +1269,6 @@ impl App {
         }
         let key = ev.keystroke.key.as_str();
 
-        if self.ctx_menu.as_ref().is_some_and(|m| m.loading) {
-            if key == "escape" {
-                self.close_ctx_menu(cx);
-            }
-            return true;
-        }
-
         #[cfg(windows)]
         if self.ctx_menu.as_ref().is_some_and(|m| m.right_drop.is_some())
             && !matches!(key, "escape" | "up" | "down" | "enter")
@@ -1450,6 +1331,12 @@ impl App {
     }
 
     fn ctx_expand_selected(&mut self, rows: &[CtxRow], selectable: &[usize], expand: bool) {
+        let more = self.ctx_menu.as_ref().and_then(|m| selectable.get(m.selected))
+            .and_then(|&i| rows.get(i)).is_some_and(|row| matches!(row, CtxRow::Native { id: MORE_GROUP, .. }));
+        if more {
+            self.set_more_expanded(expand);
+            return;
+        }
         let local_group = self.ctx_menu.as_ref().and_then(|m| selectable.get(m.selected))
             .and_then(|&index| rows.get(index)).is_some_and(|row| matches!(row, CtxRow::Native { id: OPEN_WITH_GROUP, .. }));
         if local_group {
@@ -1555,8 +1442,9 @@ impl App {
     }
 
     fn run_ctx_view(&mut self, preset: ViewPreset, cx: &mut Context<Self>) {
+        let Some(pane) = self.ctx_menu.as_ref().map(|menu| menu.origin) else { return };
         self.close_ctx_menu(cx);
-        let pane = self.state.focused_tile;
+        if self.tab_data_for(pane).is_none() { return; }
         if let ViewPreset::Pc(mode) = preset {
             self.set_pc_view(mode);
             self.notify_all_panes(cx);
@@ -1830,6 +1718,7 @@ impl App {
         }
         self.close_type_filter_menu(cx);
         self.close_breadcrumb_menu(cx);
+        if self.ctx_menu.is_some() { self.close_ctx_menu(cx); }
         self.ctx_menu_seq += 1;
         let menu_id = self.ctx_menu_seq;
         let screen_pt = cursor_screen_pos();
@@ -1841,30 +1730,11 @@ impl App {
                 .then(|| tab.location.display_path())
         }));
         #[cfg(windows)]
-        let loading = {
-            self.discard_preparation();
-            if let Some(dir) = current_dir.as_ref()
-                .filter(|path| atlas_model::location::network_server_root(path).is_none()
-                    && !atlas_core::cleanup::is_drive_root(path))
-            {
-                if let Some(handle) = &self.shell_menu {
-                    handle.send(crate::shell_menu::ShellMenuRequest::Build {
-                        id: menu_id,
-                        paths: vec![dir.clone()],
-                    });
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
+        let shell_allowed = self.shell_menu.is_some() && current_dir.as_ref().is_some_and(|path|
+            atlas_model::location::network_server_root(path).is_none()
+                && !atlas_core::cleanup::is_drive_root(path));
         #[cfg(not(windows))]
-        let loading = {
-            let _ = &current_dir;
-            false
-        };
+        let shell_allowed = false;
 
         let native = Vec::new();
         let focus = cx.focus_handle();
@@ -1882,12 +1752,13 @@ impl App {
             input_scroll_x: 0.0,
             input_drag: false,
             scroll_drag: None,
-            opened_at: Instant::now(),
             anchor,
             screen_pt,
             paths: current_dir.into_iter().collect(),
             native,
-            loading,
+            origin: self.state.focused_tile,
+            private: false, can_bookmark: false, folder: false, chooser: false, shell_allowed,
+            shell_started: None, loading: false,
             selected: 0,
             scroll_to_selected: true,
             expanded: HashSet::new(),
@@ -1907,6 +1778,19 @@ impl App {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id == MORE_GROUP {
+            let expand = self.ctx_menu.as_ref().is_some_and(|m| !m.expanded.contains(&MORE_GROUP));
+            self.set_more_expanded(expand);
+            cx.notify();
+            return;
+        }
+        #[cfg(windows)]
+        if id == CHOOSE_APP {
+            let path = self.ctx_menu.as_ref().filter(|m| m.chooser).and_then(|m| m.paths.first()).cloned();
+            self.close_ctx_menu(cx);
+            if let Some(path) = path { queue_properties(PropertiesRequest::Choose(path)); }
+            return;
+        }
         if id == OPEN_WITH_GROUP {
             let expanded = self.ctx_menu.as_ref().is_some_and(|menu| menu.expanded.contains(&OPEN_WITH_GROUP));
             self.set_open_with_expanded(!expanded);
@@ -1974,6 +1858,26 @@ impl App {
         cx.notify();
     }
 
+    fn set_more_expanded(&mut self, expand: bool) {
+        let Some(menu) = self.ctx_menu.as_mut().filter(|m| m.shell_allowed) else { return };
+        menu.scroll_to_selected = true;
+        if !expand {
+            menu.expanded.remove(&MORE_GROUP);
+            return;
+        }
+        menu.expanded.insert(MORE_GROUP);
+        #[cfg(windows)]
+        if menu.shell_started.is_none() {
+            if let Some(handle) = &self.shell_menu {
+                menu.shell_started = Some(Instant::now());
+                menu.loading = true;
+                handle.send(crate::shell_menu::ShellMenuRequest::Build {
+                    id: menu.menu_id, paths: menu.paths.clone(),
+                });
+            }
+        }
+    }
+
     fn set_open_with_expanded(&mut self, expanded: bool) {
         let Some(menu) = &mut self.ctx_menu else { return; };
         if expanded { menu.expanded.insert(OPEN_WITH_GROUP); }
@@ -2023,6 +1927,7 @@ fn ctx_row_height(row: &CtxRow) -> f32 {
 /// Work item for the dedicated Properties thread.
 #[cfg(windows)]
 enum PropertiesRequest {
+    Choose(PathBuf),
     Path(PathBuf),
     Multi(Vec<PathBuf>),
     ThisPc,
@@ -2055,6 +1960,17 @@ fn queue_properties(request: PropertiesRequest) {
                 loop {
                     loop {
                         match rx.try_recv() {
+                            Ok(PropertiesRequest::Choose(path)) => {
+                                use std::os::windows::ffi::OsStrExt;
+                                use windows::Win32::UI::Shell::{SHOpenWithDialog, OPENASINFO, OAIF_EXEC};
+                                let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                                let info = OPENASINFO {
+                                    pcszFile: windows::core::PCWSTR(file.as_ptr()),
+                                    pcszClass: windows::core::PCWSTR::null(),
+                                    oaifInFlags: OAIF_EXEC,
+                                };
+                                let _ = SHOpenWithDialog(None, &info);
+                            }
                             Ok(PropertiesRequest::Path(path)) => shell_properties(&path),
                             Ok(PropertiesRequest::Multi(paths)) => multi_properties(&paths),
                             Ok(PropertiesRequest::ThisPc) => {
@@ -2312,6 +2228,26 @@ fn raw_icon_to_texture(raw: crate::shell_menu::RawIcon) -> Option<Arc<RenderImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage2_primary_and_lazy_native_rows() {
+        assert_eq!(ATLAS_ITEMS.iter().filter(|(cmd, _)| *cmd == AtlasCmd::Trash).count(), 1);
+        assert!(!ATLAS_ITEMS.iter().any(|(cmd, _)| *cmd == AtlasCmd::DeletePerm));
+        assert_eq!(ATLAS_ITEMS.iter().filter(|(cmd, _)| *cmd == AtlasCmd::CopyPath).count(), 1);
+        let native = [UiNativeItem { id: 42, verb: None, title: "Open with".into(),
+            icon: None, kind: UiItemKind::Normal, disabled: false, is_default: false }];
+        assert!(!native_open_with(&native[0]));
+        let mut rows = Vec::new();
+        more_rows("More options".into(), &native, &HashSet::new(), false, &mut rows);
+        assert!(matches!(rows.as_slice(), [CtxRow::Native { id: MORE_GROUP, .. }]));
+        let expanded = HashSet::from([MORE_GROUP]);
+        rows.clear();
+        more_rows("More options".into(), &native, &expanded, true, &mut rows);
+        assert!(matches!(rows.as_slice(), [_, CtxRow::Loading]));
+        rows.clear();
+        more_rows("More options".into(), &native, &expanded, false, &mut rows);
+        assert!(matches!(rows.as_slice(), [_, CtxRow::Native { id: 42, depth: 1, .. }]));
+    }
 
     #[test]
     fn view_presets_round_trip_and_snap_grid_sizes() {

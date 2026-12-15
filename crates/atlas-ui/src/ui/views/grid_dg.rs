@@ -1570,21 +1570,16 @@ impl App {
         let mut folder_icon_paths = Vec::new();
         #[cfg(windows)]
         let mut overlay_paths = Vec::new();
-        let (to_request, to_request_ext, to_request_shell, request_folder_icon, all_visible) = {
+        let (to_request, shared_requests, request_folder_icon, all_visible) = {
             let Some(ts) = self.state.tab_states.get(&pane_id) else {
                 return;
             };
             // Every request carries `ahead`: true for prefetch-only cells, which
             // never take the last decode slots from what is on screen.
             let mut imgs: Vec<(usize, bool)> = Vec::new();
-            let mut exts: Vec<(
-                usize,
-                String,
-                std::collections::HashMap<String, std::path::PathBuf>,
-                bool,
-            )> = Vec::new();
-            // Windows: non-native-image files routed through IShellItemImageFactory.
-            let mut shell_paths: Vec<(usize, bool, bool)> = Vec::new();
+            // Shell and extension work share one admission limit. Keep the
+            // visible-first cell order across both backends.
+            let mut shared = Vec::new();
             let mut request_folder_icon = false;
             let mut all_visible = Vec::new();
             for vi in prefetch_order(range.clone(), prefetch) {
@@ -1635,7 +1630,7 @@ impl App {
                 } else if shell_thumbable {
                     all_visible.push(cell);
                     if !self.thumb_textures.contains_key(&paths[cell]) {
-                        shell_paths.push((cell, false, ahead));
+                        shared.push((cell, ahead, None));
                     }
                 } else if self.thumb_textures.contains_key(&paths[cell]) {
                     all_visible.push(cell);
@@ -1647,11 +1642,11 @@ impl App {
                     });
                     if let Some((run, tools)) = ext_cmd {
                         all_visible.push(cell);
-                        exts.push((cell, run, tools, ahead));
+                        shared.push((cell, ahead, Some((run, tools))));
                     }
                 }
             }
-            (imgs, exts, shell_paths, request_folder_icon, all_visible)
+            (imgs, shared, request_folder_icon, all_visible)
         };
 
         // Publication is independent of admission. Retry even on an unchanged frame.
@@ -1680,25 +1675,33 @@ impl App {
                 self.request_thumbnail(&paths[path]);
             }
         }
-        for (path, run, tools, ahead) in to_request_ext {
-            if !(ahead && self.ext_thumb_inflight.len() + PREFETCH_HEADROOM >= MAX_EXT_THUMB_INFLIGHT) {
-                self.request_ext_thumbnail(&paths[path], run, tools);
-            }
-        }
-        #[cfg(target_os = "windows")]
-        for (path, allow_icon, ahead) in to_request_shell {
-            if ahead && self.ext_thumb_inflight.len() + PREFETCH_HEADROOM >= MAX_EXT_THUMB_INFLIGHT {
+        for (path, ahead, extension) in shared_requests {
+            if !shared_slot_available(ahead, self.ext_thumb_inflight.len()) {
                 continue;
             }
-            if allow_icon {
-                self.request_shell_thumbnail_or_icon(&paths[path]);
+            if let Some((run, tools)) = extension {
+                self.request_ext_thumbnail(&paths[path], run, tools);
             } else {
+                #[cfg(target_os = "windows")]
                 self.request_visible_shell_thumbnail(&paths[path]);
             }
         }
-        #[cfg(not(target_os = "windows"))]
-        drop(to_request_shell);
     }
+}
+
+fn shared_slot_available(ahead: bool, inflight: usize) -> bool {
+    inflight + if ahead { PREFETCH_HEADROOM } else { 0 } < MAX_EXT_THUMB_INFLIGHT
+}
+
+#[test]
+fn stage2_shared_thumbnail_admission() {
+    let reserved = MAX_EXT_THUMB_INFLIGHT - PREFETCH_HEADROOM;
+    assert!(!shared_slot_available(true, reserved));
+    assert!(shared_slot_available(false, reserved));
+    assert!(!shared_slot_available(false, MAX_EXT_THUMB_INFLIGHT));
+    let order = prefetch_order(2..4, 0..6);
+    let scheduled: Vec<_> = order.into_iter().filter(|i| [0, 2, 3, 4].contains(i)).collect();
+    assert_eq!(&scheduled[..2], &[2, 3]);
 }
 
 /// Decode slots always kept free for on-screen cells while prefetching.

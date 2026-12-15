@@ -171,6 +171,7 @@ pub fn run(directory: PathBuf) -> anyhow::Result<()> {
                             app.state.settings.global_zoom = zoom;
                             app.apply_active_theme(window, cx);
                             app.open_ctx_menu(vec![file.clone()], point(px(420.), px(120.)), window, cx);
+                            app.set_more_expanded(true);
                             cx.notify();
                         });
                         draw(window, cx);

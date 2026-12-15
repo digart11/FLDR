@@ -421,9 +421,6 @@ pub struct App {
     pub(crate) pending_right_drop: Option<crate::ui::shell_context_menu::PendingRightDrop>,
     // Monotonic id: stale `Built` events from a previous open are ignored.
     pub(crate) ctx_menu_seq: u64,
-    /// Single-use native menu for the current selection.
-    #[cfg(windows)]
-    pub(crate) ctx_native: crate::ui::shell_context_menu::NativeMenuCache,
     pub(crate) suppress_next_shell_ctx_menu: bool,
     /// When `NewFolder` is invoked, stores (tile, path) so the FS-watcher result
     /// can auto-select that entry once it appears in the listing.
