@@ -338,6 +338,7 @@ struct RawCellData {
     show_cell_check: bool,
     icon: FileIcon,
     folder_size: Option<String>,
+    subdued_size: bool,
 }
 
 #[derive(Clone)]
@@ -574,7 +575,11 @@ impl Element for GridDgElement {
                 let icon =
                     app.file_icon_for_entry(&entry.path(), &entry.kind(), entry.extension().as_deref());
 
+                let size_cell = if is_dir {
+                    app.context_info.stats.display_cell(&entry.path(), std::time::Instant::now())
+                } else { atlas_model::folder_stats::SizeCell::Unknown };
                 items.push(RawCellData {
+                    subdued_size: crate::ui::folder_stats_presentation::subdued(size_cell),
                     pos,
                     entry_idx,
                     rel_x,
@@ -597,7 +602,7 @@ impl Element for GridDgElement {
                     show_cell_check,
                     folder_size: crate::ui::grid_presentation::folder_label(&entry.kind(), entry.is_symlink(),
                         folder_icon_side(cell_w, cell_h - GRID_LABEL_H * zoom_scale, &icon), zoom_scale,
-                        app.context_info.stats.cell(&entry.path(), std::time::Instant::now())),
+                        size_cell),
                     icon,
                 });
             }
@@ -730,7 +735,8 @@ impl Element for GridDgElement {
             let mut badge_font = self.font.clone();badge_font.weight = gpui::FontWeight::SEMIBOLD;
             let folder_size_line = raw.folder_size.as_ref().and_then(|text| {
                 let metrics = crate::ui::grid_presentation::badge_metrics(side, zoom_scale)?;
-                Some(shape_text_truncated(text, &badge_font, px(metrics.font), self.colors.fg,
+                Some(shape_text_truncated(text, &badge_font, px(metrics.font),
+                    if raw.subdued_size { self.colors.muted } else { self.colors.fg },
                     metrics.width - metrics.padding*2.0, window))
             });
             cells.push(GridDgPreparedCell {

@@ -469,10 +469,10 @@ impl Element for DetailsBodyElement {
                     let mut files_text = "\u{2014}".to_string();
                     let mut size_cached = false;
                     let size_override = if entry.kind() == FileKind::Dir {
-                        let cell = app.context_info.stats.cell(&entry.path(), Instant::now());
+                        let cell = app.context_info.stats.display_cell(&entry.path(), Instant::now());
                         size_cached = crate::ui::folder_stats_presentation::subdued(cell);
-                        let folders = app.context_info.stats.metric_cell(&entry.path(), atlas_model::folder_stats::Metric::Folders, Instant::now());
-                        let files = app.context_info.stats.metric_cell(&entry.path(), atlas_model::folder_stats::Metric::Files, Instant::now());
+                        let folders = app.context_info.stats.display_metric(&entry.path(), atlas_model::folder_stats::Metric::Folders, Instant::now());
+                        let files = app.context_info.stats.display_metric(&entry.path(), atlas_model::folder_stats::Metric::Files, Instant::now());
                         folders_text = crate::ui::folder_stats_presentation::count(folders);
                         files_text = crate::ui::folder_stats_presentation::count(files);
                         let mut hash = std::collections::hash_map::DefaultHasher::new();

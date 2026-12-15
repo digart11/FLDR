@@ -1,5 +1,5 @@
 //! Disposable, deterministic scanner benchmark. No release build is required.
-//! --tree <Cargo profile directory> measures .fingerprint, its parent, then repeat.
+//! --tree <root> measures coordinator delivery. FLDR_STATS_CASE selects siblings or auto.
 //! --create <new-root> creates fixtures; <root> scans the same fixtures seven times.
 #![allow(unsafe_code)]
 use std::{alloc::{GlobalAlloc, Layout, System}, path::Path, sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, time::Instant};
@@ -99,33 +99,113 @@ fn main() {
 
 #[cfg(windows)]
 fn tree(root: &Path) {
-    use atlas_model::folder_stats::{Cache, Inbox};
-    use std::cell::RefCell;
+    use atlas_model::folder_stats::{Cache, Inbox, SizeCell};
+    use atlas_core::fs::statistics::{Coordinator, Request};
+    use std::{path::PathBuf, sync::{Arc, Mutex, mpsc}, time::Duration};
+    #[link(name="kernel32")]
+    extern "system" {
+        fn GetProcessIoCounters(handle: isize, counters: *mut [u64;6]) -> i32;
+        fn GetProcessHandleCount(handle: isize, count: *mut u32) -> i32;
+    }
+    fn counters() -> (u64,u64,u32) {
+        let mut io = [0;6];
+        let mut handles = 0;
+        unsafe {
+            assert_ne!(GetProcessIoCounters(-1,&mut io),0);
+            assert_ne!(GetProcessHandleCount(-1,&mut handles),0);
+        }
+        (io[0],io[2],handles)
+    }
+    // Loading User32 for the first hidden watcher initializes process-wide
+    // handles. Prime and close one watcher before comparing handle counts.
+    if std::env::var_os("FLDR_STATS_IDLE").is_some() {
+        drop(atlas_win_space::directory::DirectoryWatcher::statistics(root, |_| {}).unwrap());
+    }
+    let baseline = counters();
+    let children = || {
+        let mut p: Vec<_> = root.read_dir().unwrap().flatten()
+            .filter(|e| e.file_type().is_ok_and(|m| m.is_dir())).map(|e| e.path()).collect();
+        p.sort();
+        p.truncate(96);
+        p
+    };
+    let (changed, events) = mpsc::channel();
     let mut cache = Cache::default();
-    for path in [root.join(".fingerprint"), root.to_owned(), root.to_owned()] {
-        let paths = vec![path.clone()];
+    let coordinator = Coordinator::connect(move |changes| { let _ = changed.send(changes); });
+    let mut run = |mode: &str, paths: Vec<PathBuf>, automatic: bool| {
+        let start = Instant::now();
+        let cpu = cpu_ns();
+        let io = counters();
         let live = LIVE.load(Relaxed);
         PEAK.store(live, Relaxed);
-        let cpu = cpu_ns();
-        let wall = Instant::now();
-        let before = cache.revision;
-        let reuse = atlas_core::fs::folder_size::Reuse::from_cache(&mut cache);
-        let invalidations = cache.revision - before;
-        let ticket = cache.calculate(&paths, Instant::now()).unwrap();
-        let inbox = RefCell::new(Inbox::new(&paths));
-        let mut drain = |_| {
-            for stats in inbox.borrow_mut().drain() {
-                cache.publish(ticket, stats, Instant::now());
+        cache.set_visible(paths.clone());
+        coordinator.visible(&paths);
+        let mut first = None;
+        let mut emitted = 0;
+        for chunk in paths.chunks(if automatic {2} else {128}) {
+            let ticket = if automatic { cache.begin_automatic(chunk,Instant::now()) }
+                else {cache.calculate(chunk,Instant::now())}.unwrap();
+            let (tx,rx) = mpsc::channel();
+            let inbox = Arc::new(Mutex::new(Inbox::new(chunk)));
+            let out = inbox.clone();
+            coordinator.submit(Request {
+                paths:chunk.to_vec(),directories:chunk.to_vec(),automatic,concurrency:2,
+                cancel:Arc::new(AtomicBool::new(false)),
+                progress:Box::new(move |r| tx.send(r).unwrap()),
+                result:Box::new(move |s| out.lock().unwrap().push(s)),
+            });
+            loop {
+                let r = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+                for batch in events.try_iter() { for change in batch { cache.mutation(&change); } }
+                for s in inbox.lock().unwrap().drain() {
+                    emitted += 1;
+                    cache.publish(ticket,s,Instant::now());
+                }
+                if first.is_none() && chunk.iter().any(|p| matches!(cache.cell(p,Instant::now()),SizeCell::Exact(_))) {
+                    first = Some(start.elapsed().as_micros());
+                }
+                if r.done {
+                    cache.finish_missing(ticket,r.cancelled,Instant::now());
+                    assert_eq!((r.skipped,r.errors,r.cancelled),(0,0,false),"{r:?}");
+                    break
+                }
             }
-        };
-        let cancel = AtomicBool::new(false);
-        let report = atlas_core::fs::folder_size::calculate(paths, &cancel, &reuse,
-            &mut drain, |s| inbox.borrow_mut().push(s));
-        let (opens, hits) = (reuse.enumerated.load(Relaxed), reuse.hits.load(Relaxed));
-        cache.finish_missing(ticket, false, Instant::now());
-        assert!(report.done && !report.cancelled && report.errors == 0 && report.skipped == 0, "{report:?}");
-        println!("{} elapsed_us={} cpu_us={} extra_peak={} live={} enumerated={} hits={} invalidations={} files={} dirs={} bytes={}",
-            path.display(), wall.elapsed().as_micros(), (cpu_ns()-cpu)/1000,
-            PEAK.load(Relaxed).saturating_sub(live), LIVE.load(Relaxed), opens, hits, invalidations, report.files, report.folders, report.bytes);
+        }
+        let mut totals = (0,0,0);
+        for p in &paths {
+            assert!(matches!(cache.cell(p,Instant::now()),SizeCell::Exact(_)),"{p:?}");
+            let r = &cache.entry(p).unwrap().stats.report;
+            totals.0+=r.bytes;totals.1+=r.files;totals.2+=r.folders;
+        }
+        let wall=start.elapsed().as_micros();
+        let end = counters();
+        println!("{mode} visible={} first_us={} all_us={wall} cpu_us={} reads={} other={} handles={} live={} peak_extra={} delivered={emitted} totals={totals:?}",
+            paths.len(),first.unwrap(),(cpu_ns()-cpu)/1000,end.0-io.0,end.1-io.1,end.2,LIVE.load(Relaxed),
+            PEAK.load(Relaxed).saturating_sub(live));
+    };
+    let mode = std::env::var("FLDR_STATS_CASE").unwrap_or_default();
+    if mode=="siblings" {
+        run("siblings",children(),false);
+        run("repeat",children(),false);
+    } else if mode=="auto" {
+        run("auto",children().into_iter().take(12).collect(),true);
+    } else {
+        run("parent",vec![root.into()],false);
+        run("repeat",vec![root.into()],false);
+        run("children",children(),false);
+    }
+    if std::env::var_os("FLDR_STATS_IDLE").is_some() {
+        std::thread::sleep(Duration::from_millis(250));
+        let io=counters();
+        let cpu=cpu_ns();
+        let live=LIVE.load(Relaxed);
+        std::thread::sleep(Duration::from_secs(10));
+        let end=counters();
+        println!("idle_us={} reads={} other={} handles={} live={} end_live={}",(cpu_ns()-cpu)/1000,
+            end.0-io.0,end.1-io.1,end.2,live,LIVE.load(Relaxed));
+        let start=Instant::now();
+        drop(coordinator);
+        while counters().2>baseline.2 && start.elapsed()<Duration::from_secs(1) {std::thread::sleep(Duration::from_millis(1));}
+        println!("shutdown_us={} handles_before={} handles_after={}",start.elapsed().as_micros(),baseline.2,counters().2);
     }
 }

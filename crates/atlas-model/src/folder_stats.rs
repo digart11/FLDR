@@ -7,6 +7,13 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[derive(Clone, Debug)]
+pub struct Mutation {
+    pub path: PathBuf,
+    pub subtree: bool,
+    pub suppress: bool,
+}
+
 pub const CACHE_CAPACITY: usize = 512;
 pub const REFRESH_AGE: Duration = Duration::from_secs(15 * 60);
 pub const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -74,12 +81,6 @@ pub enum State {
     Failed,
     Cancelled,
 }
-/// Session-only proof. No persisted snapshot can authorize skipping traversal.
-pub trait SubtreeProof: Send + Sync + std::fmt::Debug {
-    fn unchanged(&self) -> bool;
-    fn matches(&self, canonical: &Path, automatic: bool) -> bool;
-}
-
 #[derive(Clone, Debug)]
 pub struct DirectoryStats {
     pub path: PathBuf,
@@ -87,7 +88,6 @@ pub struct DirectoryStats {
     pub state: State,
     pub calculated_at: SystemTime,
     pub observed_at: Instant,
-    pub proof: Option<std::sync::Arc<dyn SubtreeProof>>,
 }
 impl DirectoryStats {
     pub fn new(path: PathBuf, report: SizeReport) -> Self {
@@ -108,7 +108,6 @@ impl DirectoryStats {
             state,
             calculated_at: SystemTime::now(),
             observed_at: Instant::now(),
-            proof: None,
         }
     }
 }
@@ -130,6 +129,7 @@ pub enum SizeCell {
     Failed,
     Cancelled,
     Stale,
+    Previous(u64),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Ticket {
@@ -164,7 +164,9 @@ pub struct Cache {
     automatic: bool,
     automatic_slots: usize,
     epoch: u64,
-    changes: VecDeque<(u64, Option<PathBuf>)>,
+    changes: VecDeque<(u64, Option<PathBuf>, bool)>,
+    unverified: HashSet<PathBuf>,
+    suppressed: HashSet<PathBuf>,
     clock: Cell<u64>,
     pub revision: u64,
 }
@@ -189,6 +191,8 @@ impl Cache {
             automatic_slots: capacity.max(MAX_REQUEST_PATHS),
             epoch: 0,
             changes: VecDeque::new(),
+            unverified: HashSet::new(),
+            suppressed: HashSet::new(),
             clock: Cell::new(0),
             revision: 0,
         }
@@ -237,6 +241,7 @@ impl Cache {
                     return false;
                 }
             }
+            self.unverified.remove(victim);
             self.entries.remove(victim);
             self.victims.as_mut().unwrap().pop_first();
             return true;
@@ -260,8 +265,19 @@ impl Cache {
         }
         if old != self.visible { self.victims = None; }
     }
+    pub fn visible_paths(&self) -> Vec<PathBuf> {
+        self.visible.iter().cloned().collect()
+    }
+    pub fn guard_newly_visible(&mut self, paths: &[PathBuf]) {
+        for p in paths {
+            let p = key(p);
+            if !self.visible.contains(&p) && self.entries.get(&p).is_some_and(|e| e.stats.report.done) {
+                self.unverified.insert(p);
+            }
+        }
+    }
     pub fn automatic_candidate(&self, path: &Path, now: Instant) -> bool {
-        self.automatic_slots > 0
+        !self.unverified.contains(&key(path)) && self.automatic_slots > 0
             && self.visible.contains(&key(path))
             && self.entry(path).is_none_or(|e| e.retry_after.is_none_or(|at| at <= now))
             && (matches!(self.cell(path, now), SizeCell::Unknown | SizeCell::Stale)
@@ -270,21 +286,6 @@ impl Cache {
     }
     pub fn automatic_slots(&self) -> usize {
         self.automatic_slots
-    }
-    /// Only armed, complete snapshots may be offered to a worker. The worker
-    /// still checks policy, identity and access on the canonical directory.
-    pub fn reusable(&mut self) -> HashMap<PathBuf, DirectoryStats> {
-        self.retire_changed();
-        self.entries.iter().filter(|(_,e)| !e.invalidated && e.stats.state == State::Completed
-            && e.stats.proof.is_some()).map(|(p,e)| (p.clone(),e.stats.clone())).collect()
-    }
-    fn retire_changed(&mut self) -> bool {
-        let dirty: Vec<_> = self.entries.iter().filter(|(_, e)| !e.invalidated
-            && e.stats.proof.as_ref().is_some_and(|p| !p.unchanged()))
-            .map(|(path, _)| path.clone()).collect();
-        if dirty.is_empty() { return false; }
-        for path in dirty { self.invalidate(Some(&path)); }
-        true
     }
     pub fn calculate(&mut self, paths: &[PathBuf], now: Instant) -> Option<Ticket> {
         self.begin_request(paths, now, false, false)
@@ -331,6 +332,7 @@ impl Cache {
         self.automatic = automatic;
         self.roots = paths.iter().cloned().collect();
         self.generation += 1;
+        self.suppressed.clear();
         self.active = Some(self.generation);
         let ticket = Ticket {
             generation: self.generation,
@@ -397,16 +399,19 @@ impl Cache {
         }
         let pinned = self.entries.get(&path).is_some_and(|entry| entry.pinned);
         let requested = self.entries.get(&path).is_some_and(|entry| entry.requested);
-        let invalidated = self
-            .changes
-            .front()
-            .is_some_and(|(epoch, _)| ticket.change_epoch + 1 < *epoch)
-            || self.changes.iter().any(|(epoch, changed)| {
-                *epoch > ticket.change_epoch
-                    && changed
-                        .as_ref()
-                        .is_none_or(|changed| related(&path, changed))
-            });
+        // Reserved roots carry their own dirty bit throughout the request.
+        // Bounded history only affects incidental results with no reservation.
+        if self.suppressed.iter().any(|p| path.starts_with(p)) { return false; }
+        let invalidated = if pinned {
+            self.entries[&path].invalidated
+        } else {
+            self.changes.front().is_some_and(|(epoch, _, _)| ticket.change_epoch + 1 < *epoch)
+                || self.changes.iter().any(|(epoch, changed, subtree)| {
+                    *epoch > ticket.change_epoch && changed.as_ref().is_none_or(|p|
+                        p.starts_with(&path) || (*subtree && path.starts_with(p)))
+                })
+        };
+        self.unverified.remove(&path);
         // A newly measured change is evidence against older ancestors, even
         // when the filesystem event came from outside the watched viewport.
         if stats.state == State::Completed && self.fallbacks.get(&path).is_some_and(|old| {
@@ -417,7 +422,6 @@ impl Cache {
             for parent in path.ancestors().skip(1) {
                 if let Some(entry) = self.entries.get_mut(parent).filter(|e| e.generation < ticket.generation) {
                     entry.invalidated = true;
-                    entry.stats.proof = None;
                 }
             }
         }
@@ -447,9 +451,54 @@ impl Cache {
         true
     }
     pub fn entry(&self, path: &Path) -> Option<&Entry> {
-        let entry = self.entries.get(&key(path))?;
+        let path = key(path);
+        if self.unverified.contains(&path) { return None; }
+        let entry = self.entries.get(&path)?;
         entry.used.set(self.touch());
         Some(entry)
+    }
+    /// Keep presentation separate from freshness and sorting decisions.
+    pub fn display_metric(&self, path: &Path, metric: Metric, now: Instant) -> SizeCell {
+        let state = self.metric_cell(path, metric, now);
+        let previous = match state {
+            SizeCell::Stale => self.entry(path),
+            SizeCell::Calculating => self.fallbacks.get(&key(path)),
+            _ => None,
+        };
+        if let Some(old) = previous.filter(|e| matches!(e.stats.state, State::Completed | State::Partial)) {
+            let r = &old.stats.report;
+            return SizeCell::Previous(match metric {
+                Metric::Bytes => r.bytes, Metric::Files => r.files, Metric::Folders => r.folders,
+            });
+        }
+        state
+    }
+    pub fn display_cell(&self, path: &Path, now: Instant) -> SizeCell {
+        self.display_metric(path, Metric::Bytes, now)
+    }
+    pub fn install_visible(&mut self, mut stats: DirectoryStats, now: Instant) {
+        let path = key(&stats.path);
+        if !self.visible.contains(&path) || self.entries.contains_key(&path)
+            || !self.make_room(&path, None, false, false) { return; }
+        stats.path = path.clone();
+        let used = self.touch();
+        self.entries.insert(path, Entry { stats, generation: self.generation,
+            invalidated: false, completed: now, aged: false, refresh_due: false,
+            retry_after: None, used: Cell::new(used), pinned: false, requested: false, depth: 0 });
+        self.victims = None;
+        self.revision += 1;
+    }
+    pub fn guard_restored(&mut self) {
+        self.unverified.extend(self.entries.iter().filter(|(_,e)| e.generation == 0).map(|(p,_)| p.clone()));
+    }
+    pub fn validation_paths(&self) -> Vec<PathBuf> {
+        self.unverified.intersection(&self.visible).cloned().collect()
+    }
+    pub fn validated(&mut self, path: PathBuf, allowed: bool) {
+        if self.unverified.remove(&path) {
+            if !allowed { self.entries.remove(&path); self.fallbacks.remove(&path); }
+            self.revision += 1;
+        }
     }
     pub fn cell(&self, path: &Path, now: Instant) -> SizeCell {
         self.metric_cell(path, Metric::Bytes, now)
@@ -492,17 +541,50 @@ impl Cache {
     /// Scope invalidation covers known ancestors and descendants (rename/delete/overflow).
     /// None is conservative invalidation for operation messages without path information.
     pub fn invalidate(&mut self, path: Option<&Path>) {
+        self.change(path, true);
+    }
+    pub fn mutation(&mut self, event: &Mutation) {
+        let path = key(&event.path);
+        self.change(Some(&path), event.subtree);
+        if event.suppress {
+            self.fallbacks.retain(|p,_| !p.starts_with(&path));
+            self.unverified.retain(|p| !p.starts_with(&path));
+            self.entries.retain(|p,e| {
+                if !p.starts_with(&path) { return true; }
+                if !e.pinned { return false; }
+                e.stats = DirectoryStats::new(p.clone(), SizeReport { errors: 1, done: true, ..Default::default() });
+                e.invalidated = false;
+                true
+            });
+            if self.active.is_some() && self.roots.iter().any(|r| related(r,&path)) {
+                if self.suppressed.len() >= CACHE_CAPACITY {
+                    self.suppressed = self.roots.iter().cloned().collect();
+                } else {
+                    self.suppressed.insert(path);
+                }
+            }
+            self.victims = None;
+        }
+    }
+    fn change(&mut self, path: Option<&Path>, subtree: bool) {
         self.automatic_slots = self.capacity;
         self.epoch += 1;
         let path = path.map(key);
-        for (cached, entry) in self.entries.iter_mut().chain(self.fallbacks.iter_mut()) {
-            if path.as_ref().is_none_or(|path| related(cached, path)) {
-                entry.invalidated = true;
-                entry.stats.proof = None;
-                entry.retry_after = None;
+        let dirty = |entry: &mut Entry| {
+            entry.invalidated = true;
+            entry.retry_after = None;
+        };
+        if let Some(changed) = path.as_ref().filter(|_| !subtree) {
+            for ancestor in changed.ancestors() {
+                if let Some(entry) = self.entries.get_mut(ancestor) { dirty(entry); }
+                if let Some(entry) = self.fallbacks.get_mut(ancestor) { dirty(entry); }
+            }
+        } else {
+            for (cached, entry) in self.entries.iter_mut().chain(self.fallbacks.iter_mut()) {
+                if path.as_ref().is_none_or(|p| related(p,cached)) { dirty(entry); }
             }
         }
-        self.changes.push_back((self.epoch, path));
+        self.changes.push_back((self.epoch, path, subtree));
         while self.changes.len() > 128 {
             self.changes.pop_front();
         }
@@ -510,7 +592,7 @@ impl Cache {
     }
     /// Request a repaint at the freshness boundary without invalidating snapshots.
     pub fn expire(&mut self, now: Instant) -> bool {
-        let mut changed = self.retire_changed();
+        let mut changed = false;
         for entry in self.entries.values_mut() {
             if entry.retry_after.is_some_and(|at| at <= now) {
                 entry.retry_after = None;
@@ -570,6 +652,7 @@ impl Cache {
             for (path, mut previous) in self.fallbacks.drain() {
                 if let Some(current) = self.entries.get(&path).filter(|e|
                     matches!(e.stats.state, State::Cancelled | State::Failed)) {
+                    if current.stats.report.errors > 0 { continue; }
                     previous.invalidated |= current.invalidated;
                     if current.stats.state == State::Failed {
                         // Retain the old cached value without turning a failed
@@ -671,7 +754,7 @@ impl Cache {
             let path = key(&path);
             if !path.is_absolute() || self.entries.contains_key(&path) || self.entries.len() >= self.capacity { continue; }
             let invalidated = record.invalidated || self.epoch > self.changes.len() as u64
-                || self.changes.iter().any(|(_, changed)| changed.as_ref().is_none_or(|p| related(&path, p)));
+                || self.changes.iter().any(|(_, changed, subtree)| changed.as_ref().is_none_or(|p| p.starts_with(&path) || (*subtree && path.starts_with(p))));
             let mut stats = DirectoryStats::new(path.clone(), record.report);
             if !matches!(stats.state, State::Completed | State::Partial) { continue; }
             stats.calculated_at = record.calculated_at;
@@ -880,7 +963,24 @@ mod tests {
         assert_eq!(cache.cell(&root, now), SizeCell::Stale);
     }
     #[test]
-    fn invalidation_history_overflow_fails_closed_for_inflight_results() {
+    fn refresh_retains_display_until_denied_and_never_leaks_a_pending_snapshot() {
+        let now=Instant::now();
+        let mut cache=Cache::default();
+        let path=PathBuf::from("visible");
+        let t=cache.calculate(std::slice::from_ref(&path),now).unwrap();
+        cache.publish(t,completed(&path,42,now),now);
+        cache.finish_missing(t,false,now);
+        cache.invalidate(Some(&path.join("changed")));
+        assert_eq!(cache.display_cell(&path,now),SizeCell::Previous(42));
+        let t=cache.calculate(std::slice::from_ref(&path),now).unwrap();
+        assert_eq!(cache.display_cell(&path,now),SizeCell::Previous(42));
+        cache.mutation(&Mutation {path:path.clone(),subtree:true,suppress:true});
+        assert!(!cache.publish(t,completed(&path,99,now),now));
+        cache.finish_missing(t,false,now);
+        assert_eq!(cache.display_cell(&path,now),SizeCell::Failed);
+    }
+    #[test]
+    fn unrelated_history_overflow_preserves_reserved_results() {
         let now = Instant::now();
         let root = PathBuf::from("root");
         let mut cache = Cache::default();
@@ -890,7 +990,7 @@ mod tests {
         }
         cache.publish(ticket, completed(&root, 5, now), now);
         cache.finish_missing(ticket, false, now);
-        assert_eq!(cache.cell(&root, now), SizeCell::Stale);
+        assert_eq!(cache.cell(&root, now), SizeCell::Exact(5));
     }
     #[test]
     fn reads_and_invalidation_never_create_automatic_work() {

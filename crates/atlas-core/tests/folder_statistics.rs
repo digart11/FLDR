@@ -153,12 +153,11 @@ fn existing_size_cell_formats_complete_progress_partial_and_unavailable() {
     assert!(!presentation::subdued(SizeCell::Stale));
     assert_eq!(presentation::text(SizeCell::Calculating), "…");
     assert_eq!(presentation::text(SizeCell::Partial(5120)), "5 KB");
-    for cell in [
-        SizeCell::Unknown,
-        SizeCell::Failed,
-        SizeCell::Cancelled,
-        SizeCell::Stale,
-    ] {
+    assert_eq!(presentation::text(SizeCell::Failed), "!");
+    assert_eq!(presentation::text(SizeCell::Cancelled), "×");
+    assert_eq!(presentation::text(SizeCell::Previous(5120)), "5 KB");
+    assert!(presentation::subdued(SizeCell::Previous(5120)));
+    for cell in [SizeCell::Unknown, SizeCell::Stale] {
         assert_eq!(presentation::text(cell), "—");
     }
 }
@@ -337,7 +336,7 @@ fn denied_policy_and_missing_root_never_produce_exact_zero() {
     assert_eq!(cache.cell(&missing, Instant::now()), SizeCell::Failed);
     assert_eq!(
         presentation::text(cache.cell(&missing, Instant::now())),
-        "—"
+        "!"
     );
 }
 
@@ -358,7 +357,7 @@ fn group441_missing_legacy_columns_are_visible_even_with_reference_width() {
     assert_eq!(prefs.widths.name, 302.7266);
     assert_eq!(prefs.widths.reference_width, Some(650.));
     for width in [650., 1000., 1600.] {
-        let fitted = columns::responsive_widths(width, 1., prefs.widths, &prefs.order);
+        let fitted = columns::responsive_widths(width, 1., prefs.widths, &prefs.order, None);
         assert!(fitted[4] >= 46. && fitted[5] >= 46.);
     }
     assert_eq!(&prefs.order[..3], &[C::Size, C::Modified, C::Type]);
@@ -642,6 +641,8 @@ fn selection_totals_include_folders_without_overlap_and_mark_incomplete_snapshot
 pub mod column_fit;
 // Supply the same pure projection dependency used by the actual column policy.
 mod ui {
+    // The lightweight column harness exercises non-split panes (None).
+    pub mod views { pub mod details { pub const ROW_NAME_MIN_W: f32 = 88.; } }
     pub mod dg {
         pub use crate::column_fit as table;
     }
@@ -657,7 +658,7 @@ fn visible_columns_resize_and_fit_without_mutating_saved_preferences() {
     prefs.widths.resize("files", 96.0, 790.0);
     let saved = serde_json::to_string(&prefs).unwrap();
     for width in [0.0, 120.0, 222.0, 480.0, 790.0, 1400.0] {
-        let fitted = columns::responsive_widths(width, 1.0, prefs.widths, &prefs.order);
+        let fitted = columns::responsive_widths(width, 1.0, prefs.widths, &prefs.order, None);
         assert_eq!(fitted[2], 0.0); // Modified hidden
         assert_eq!(fitted[4], 0.0); // Folders hidden
         assert!(fitted.iter().all(|n| n.is_finite() && *n >= 0.0));
@@ -666,7 +667,7 @@ fn visible_columns_resize_and_fit_without_mutating_saved_preferences() {
     assert_eq!(serde_json::to_string(&prefs).unwrap(), saved);
     let legacy: ColWidths =
         serde_json::from_str(r#"{"name":300,"size":90,"modified":150,"type_w":110}"#).unwrap();
-    let fitted = columns::responsive_widths(650.0, 1.0, legacy, &C::DEFAULT_ORDER);
+    let fitted = columns::responsive_widths(650.0, 1.0, legacy, &C::DEFAULT_ORDER, None);
     assert!(fitted[4] > 0.0 && fitted[5] > 0.0);
     assert!((fitted.iter().sum::<f32>() - 650.0).abs() < 0.01);
 }

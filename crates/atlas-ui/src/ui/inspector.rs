@@ -1180,7 +1180,7 @@ impl App {
                 let cache = &self.context_info.stats;
                 let cell = cache.cell(&entry.path, now);
                 let status = match cell { SizeCell::Exact(_) => "info_stats_fresh", SizeCell::Cached(_) => "info_stats_cached",
-                    SizeCell::Partial(_) => "info_stats_incomplete", SizeCell::Stale => "info_stats_invalidated",
+                    SizeCell::Partial(_) => "info_stats_incomplete", SizeCell::Stale | SizeCell::Previous(_) => "info_stats_invalidated",
                     SizeCell::Calculating => "info_stats_calculating", SizeCell::Failed => "info_stats_unavailable",
                     SizeCell::Cancelled => "info_stats_cancelled", SizeCell::Unknown => "info_stats_unknown" };
                 let status = rust_i18n::t!(status).to_string();
@@ -1188,8 +1188,8 @@ impl App {
                 if let Some(snapshot) = cache.entry(&entry.path) {
                     if snapshot.stats.report.done {
                         properties.push((rust_i18n::t!("info_total_size").to_string(), format!("{} bytes — {status}", snapshot.stats.report.bytes)));
-                        properties.push((rust_i18n::t!("info_recursive_folders").to_string(), crate::ui::folder_stats_presentation::count(cache.metric_cell(&entry.path, Metric::Folders, now))));
-                        properties.push((rust_i18n::t!("properties_files").to_string(), crate::ui::folder_stats_presentation::count(cache.metric_cell(&entry.path, Metric::Files, now))));
+                        properties.push((rust_i18n::t!("info_recursive_folders").to_string(), crate::ui::folder_stats_presentation::count(cache.display_metric(&entry.path, Metric::Folders, now))));
+                        properties.push((rust_i18n::t!("properties_files").to_string(), crate::ui::folder_stats_presentation::count(cache.display_metric(&entry.path, Metric::Files, now))));
                         properties.push((rust_i18n::t!("info_calculated").to_string(), format_date(snapshot.stats.calculated_at)));
                     }
                 }

@@ -115,6 +115,13 @@ pub struct StatisticsCursor {
 }
 
 impl StatisticsCursor {
+    pub fn identity(&self) -> Option<(u64, [u8; 16])> {
+        let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandleEx(self.handle.0, FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(), std::mem::size_of_val(&id) as u32) };
+        (ok != 0).then_some((id.VolumeSerialNumber, id.FileId.Identifier))
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         let handle = unsafe { CreateFileW(wide(path).as_ptr(),
             FILE_LIST_DIRECTORY | 0x0010_0000,
@@ -510,6 +517,16 @@ impl DirectoryWatcher {
     pub fn watch_with_subtree(
         path: &Path,
         recursive: bool,
+        emit: impl FnMut(Vec<Change>) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start(path, recursive, false, emit)
+    }
+
+    pub fn statistics(path: &Path, emit: impl FnMut(Vec<Change>) + Send + 'static) -> io::Result<Self> {
+        Self::start(path, true, true, emit)
+    }
+
+    fn start(path: &Path, recursive: bool, statistics: bool,
         mut emit: impl FnMut(Vec<Change>) + Send + 'static,
     ) -> io::Result<Self> {
         use windows_sys::Win32::System::Threading::*;
@@ -703,7 +720,8 @@ impl DirectoryWatcher {
                                 | FILE_NOTIFY_CHANGE_DIR_NAME
                                 | FILE_NOTIFY_CHANGE_ATTRIBUTES
                                 | FILE_NOTIFY_CHANGE_SIZE
-                                | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                                | FILE_NOTIFY_CHANGE_LAST_WRITE
+                                | if statistics { FILE_NOTIFY_CHANGE_SECURITY } else { 0 },
                             null_mut(),
                             &mut overlapped,
                             None,
@@ -1107,59 +1125,5 @@ mod tests {
         drop(watcher);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         std::fs::remove_dir(&root).unwrap();
-    }
-}
-
-/// A one-shot subtree notification. Never reset it: any signal or wait error
-/// permanently disqualifies the snapshot. No thread or callback is needed.
-#[derive(Debug)]
-pub struct StatisticsWatch {
-    notification: HANDLE,
-    identity: (u64, [u8; 16]),
-}
-
-static WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-impl StatisticsWatch {
-    fn identity(cursor: &StatisticsCursor) -> Option<(u64, [u8; 16])> {
-        let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-        let ok = unsafe { GetFileInformationByHandleEx(cursor.handle.0, FileIdInfo,
-            (&mut id as *mut FILE_ID_INFO).cast(), std::mem::size_of_val(&id) as u32) };
-        (ok != 0).then_some((id.VolumeSerialNumber, id.FileId.Identifier))
-    }
-
-    pub fn arm(path: &Path, cursor: &StatisticsCursor) -> Option<Self> {
-        use std::sync::atomic::Ordering::Relaxed;
-        let identity = Self::identity(cursor)?;
-        WATCHES.fetch_update(Relaxed, Relaxed, |n| (n < 64).then_some(n + 1)).ok()?;
-        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
-            | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE
-            | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SECURITY;
-        let notification = unsafe { FindFirstChangeNotificationW(wide(path).as_ptr(), 1, filter) };
-        if notification == INVALID_HANDLE_VALUE {
-            WATCHES.fetch_sub(1, Relaxed);
-            return None;
-        }
-        let watch = Self { notification, identity };
-        watch.valid_for(path).then_some(watch)
-    }
-
-    pub fn unchanged(&self) -> bool {
-        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.notification, 0)
-            == windows_sys::Win32::Foundation::WAIT_TIMEOUT }
-    }
-
-    pub fn valid_for(&self, path: &Path) -> bool {
-        // Reopen with LIST_DIRECTORY and OPEN_REPARSE_POINT. A renamed or
-        // inaccessible root must never inherit another directory's totals.
-        StatisticsCursor::open(path).ok().and_then(|c| Self::identity(&c)) == Some(self.identity)
-            && self.unchanged()
-    }
-}
-
-impl Drop for StatisticsWatch {
-    fn drop(&mut self) {
-        unsafe { FindCloseChangeNotification(self.notification); }
-        WATCHES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }

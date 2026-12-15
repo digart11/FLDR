@@ -960,6 +960,7 @@ impl App {
         let mut removed = false;
         for &pane_id in panes {
             if seen.insert(pane_id) && self.state.pane_tree.tiles.get(pane_id).is_some() {
+                self.leave_statistics_viewport(pane_id);
                 self.remove_pane_from_tree_without_reconcile(pane_id, true);
                 removed = true;
             }

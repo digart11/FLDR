@@ -209,40 +209,6 @@ impl Classifications {
     }
 }
 
-/// Allow one debounce interval for a second cold SSD classification, without
-/// letting a slow device query starve a sibling that is already eligible.
-#[derive(Default)]
-pub struct BatchWindow {
-    waiting: Option<(PathBuf, std::time::Instant)>,
-}
-impl BatchWindow {
-    pub fn ready(
-        &mut self,
-        first: &Path,
-        known: usize,
-        capacity: usize,
-        query_pending: bool,
-        now: std::time::Instant,
-    ) -> bool {
-        if capacity < 2 || known >= 2 || !query_pending {
-            self.waiting = None;
-            return true;
-        }
-        let first = crate::folder_stats::key(first);
-        match &self.waiting {
-            Some((path, until)) if *path == first && *until <= now => {
-                self.waiting = None;
-                true
-            }
-            Some((path, _)) if *path == first => false,
-            _ => {
-                self.waiting = Some((first, now + std::time::Duration::from_millis(300)));
-                false
-            }
-        }
-    }
-}
-
 /// Viewport repainting alone is not a reason to keep the automatic timer alive.
 #[derive(Default)]
 pub struct ObservationWake {
@@ -257,7 +223,7 @@ impl ObservationWake {
             settings.folder_statistics_network,
         ];
         let settings_changed = self.settings.replace(stamp) != Some(stamp);
-        running || (settings.automatic_folder_statistics && (changed || settings_changed))
+        (running || settings.automatic_folder_statistics) && (changed || settings_changed)
     }
 }
 
@@ -346,22 +312,12 @@ mod tests {
         assert!(wake.update(false, false, &s));
     }
     #[test]
-    fn cold_ssd_batching_waits_briefly_but_never_starves_a_known_candidate() {
-        let now = std::time::Instant::now();
-        let path = Path::new("fixture/first");
-        let mut batch = BatchWindow::default();
-        assert!(!batch.ready(path, 1, 2, true, now));
-        assert!(batch.ready(path, 2, 2, false, now)); // second classification arrived
-        assert!(!batch.ready(path, 1, 2, true, now));
-        assert!(batch.ready(
-            path,
-            1,
-            2,
-            true,
-            now + std::time::Duration::from_millis(300)
-        )); // blocked query cannot starve first
-        assert!(batch.ready(path, 1, 1, true, now)); // seeking/remote media never wait for parallel work
-        assert!(batch.ready(path, 1, 2, false, now)); // only one visible eligible directory
+    fn running_job_is_woken_by_navigation_and_never_by_identical_frames() {
+        let mut wake = ObservationWake::default();
+        let s = Settings { automatic_folder_statistics: true, ..Default::default() };
+        assert!(wake.update(true, true, &s));
+        assert!(!wake.update(false, true, &s));
+        assert!(wake.update(true, true, &s));
     }
     #[test]
     fn fixed_unknown_never_bypasses_media_or_network_gates() {

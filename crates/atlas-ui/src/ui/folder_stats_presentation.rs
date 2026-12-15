@@ -2,10 +2,12 @@
 use atlas_model::folder_stats::SizeCell;
 pub(crate) fn text(cell: SizeCell) -> String {
     match cell {
-        SizeCell::Exact(bytes) | SizeCell::Cached(bytes) | SizeCell::Partial(bytes) =>
+        SizeCell::Exact(bytes) | SizeCell::Cached(bytes) | SizeCell::Partial(bytes) | SizeCell::Previous(bytes) =>
             atlas_core::util::display::format_size(bytes),
         SizeCell::Calculating => "\u{2026}".into(),
-        SizeCell::Unknown | SizeCell::Failed | SizeCell::Cancelled | SizeCell::Stale => {
+        SizeCell::Failed => "!".into(),
+        SizeCell::Cancelled => "×".into(),
+        SizeCell::Unknown | SizeCell::Stale => {
             "\u{2014}".into()
         }
     }
@@ -13,13 +15,13 @@ pub(crate) fn text(cell: SizeCell) -> String {
 
 /// Cached snapshots remain readable but are visually quieter than fresh results.
 pub(crate) fn subdued(cell: SizeCell) -> bool {
-    matches!(cell, SizeCell::Cached(_) | SizeCell::Partial(_))
+    matches!(cell, SizeCell::Cached(_) | SizeCell::Partial(_) | SizeCell::Previous(_))
 }
 
 /// Counts share the size state policy, without a byte unit.
 pub(crate) fn count(cell: SizeCell) -> String {
     match cell {
-        SizeCell::Exact(n) | SizeCell::Cached(n) | SizeCell::Partial(n) => n.to_string(),
+        SizeCell::Exact(n) | SizeCell::Cached(n) | SizeCell::Partial(n) | SizeCell::Previous(n) => n.to_string(),
         other => text(other),
     }
 }

@@ -156,39 +156,10 @@ pub fn scan_manual(
         publish, directory_ready)
 }
 
-type Proof = std::sync::Arc<dyn atlas_model::folder_stats::SubtreeProof>;
-
-#[cfg(windows)]
-#[derive(Debug)]
-struct Verified {
-    canonical: PathBuf,
-    automatic: bool,
-    watch: atlas_win_space::directory::StatisticsWatch,
+pub(super) struct Reuse {
+    pub index: std::sync::Arc<std::sync::Mutex<super::statistics::Index>>,
 }
-
-#[cfg(windows)]
-impl atlas_model::folder_stats::SubtreeProof for Verified {
-    fn unchanged(&self) -> bool { self.watch.unchanged() }
-    fn matches(&self, canonical: &Path, automatic: bool) -> bool {
-        self.automatic == automatic && self.canonical == canonical && self.watch.valid_for(canonical)
-    }
-}
-
-/// Immutable candidates for one job. The cache remains the sole owner between jobs.
-#[derive(Default)]
-pub struct Reuse {
-    candidates: std::collections::HashMap<PathBuf, atlas_model::folder_stats::DirectoryStats>,
-    pub enumerated: std::sync::atomic::AtomicU64,
-    pub hits: std::sync::atomic::AtomicU64,
-}
-
-impl Reuse {
-    pub fn from_cache(cache: &mut atlas_model::folder_stats::Cache) -> Self {
-        Self { candidates: cache.reusable(), ..Default::default() }
-    }
-}
-
-pub fn calculate(paths: Vec<PathBuf>, cancel: &AtomicBool, reuse: &Reuse,
+pub(super) fn calculate(paths: Vec<PathBuf>, cancel: &AtomicBool, reuse: &Reuse,
     publish: impl FnMut(SizeReport),
     directory_ready: impl FnMut(atlas_model::folder_stats::DirectoryStats),
 ) -> SizeReport {
@@ -203,7 +174,7 @@ fn walk(
     mut directory_ready: impl FnMut(atlas_model::folder_stats::DirectoryStats),
 ) -> SizeReport {
     use atlas_model::folder_stats::DirectoryStats;
-    struct Frame { path: PathBuf, entries: Entries, before: SizeReport, fold: bool, proof: Option<Proof> }
+    struct Frame { path: PathBuf, entries: Entries, before: SizeReport, fold: bool }
     fn delta(report: &SizeReport, before: &SizeReport, cancelled: bool) -> SizeReport {
         SizeReport { bytes: report.bytes.saturating_sub(before.bytes), files: report.files.saturating_sub(before.files),
             folders: report.folders.saturating_sub(before.folders), skipped: report.skipped.saturating_sub(before.skipped),
@@ -241,23 +212,21 @@ fn walk(
             covered.insert(root.0.clone()); unique.push(root);
         }
     }
+    // An aggregate cannot stand in for a requested descendant. Only skip
+    // subtrees with no outstanding request strictly below them.
+    let required: std::collections::HashSet<_> = requested_aliases.keys()
+        .flat_map(|p| p.ancestors().skip(1).map(Path::to_path_buf)).collect();
     let mut last = Instant::now();
     let mut directory_scratch = None;
     let mut paced = Instant::now();
     for (root, original, _is_directory) in unique {
-        #[cfg(windows)]
-        let local = policy != Policy::Custom && _is_directory
-            && atlas_win_space::storage::local_statistics_ntfs(&root);
+        if cancel.load(Ordering::Relaxed) { break; }
         let mut pending = Some((root.clone(), None));
         let mut stack: Vec<Frame> = Vec::new();
         let public_path = |path: &Path| original.join(path.strip_prefix(&root).unwrap_or(Path::new("")));
-        let mut emit = |path: &Path, result: SizeReport, proof: Option<Proof>| {
+        let mut emit = |path: &Path, result: SizeReport| {
             let primary = public_path(path);
-            let mut stats = DirectoryStats::new(primary.clone(), result.clone());
-            if stats.state == atlas_model::folder_stats::State::Completed {
-                stats.proof = proof;
-            }
-            directory_ready(stats);
+            directory_ready(DirectoryStats::new(primary.clone(), result.clone()));
             if let Some(aliases) = requested_aliases.get(path) {
                 for alias in aliases {
                     if atlas_model::folder_stats::key(alias) != atlas_model::folder_stats::key(&primary) {
@@ -266,6 +235,22 @@ fn walk(
                 }
             }
         };
+        #[cfg(windows)]
+        if _is_directory && !excluded(&root) && !required.contains(&root) {
+            if let Some(session) = reuse {
+                let saved = session.index.lock().unwrap().lookup(&root, policy == Policy::Automatic);
+                if let Some(saved) = saved {
+                    report.bytes = report.bytes.saturating_add(saved.bytes);
+                    report.files = report.files.saturating_add(saved.files);
+                    report.folders = report.folders.saturating_add(saved.folders);
+                    emit(&root, saved);
+                    continue;
+                }
+            }
+        }
+        #[cfg(windows)]
+        let local = policy != Policy::Custom && _is_directory
+            && atlas_win_space::storage::local_statistics_ntfs(&root);
         loop {
             if cancel.load(Ordering::Relaxed) { break; }
             if policy == Policy::Automatic && paced.elapsed() >= Duration::from_millis(8) {
@@ -289,11 +274,15 @@ fn walk(
                     Some(Err(why)) => { error(&mut report, &frame.path, &why); continue; }
                     None => {
                         let frame = stack.pop().unwrap();
-                        if frame.proof.as_ref().is_some_and(|p| !p.unchanged()) {
-                            // Mutation during enumeration: this is at best a partial observation.
-                            report.skipped += 1;
+                        let result = delta(&report, &frame.before, false);
+                        #[cfg(windows)]
+                        if local && result.errors == 0 && result.skipped == 0 {
+                            if let (Some(index), Entries::Native { cursor, .. }) =
+                                (reuse.map(|r| &r.index), &frame.entries) {
+                                index.lock().unwrap().record(&frame.path, cursor, &result, policy == Policy::Automatic);
+                            }
                         }
-                        emit(&frame.path, delta(&report, &frame.before, false), frame.proof);
+                        emit(&frame.path, result);
                         continue;
                     }
                 }
@@ -314,19 +303,16 @@ fn walk(
                         if stack.len() >= 256 { report.skipped += 1; terminal_directory = true; }
                         else {
                             #[cfg(windows)]
-                            if let Some(session) = reuse.filter(|r| local && !r.candidates.is_empty()) {
-                                let key = atlas_model::folder_stats::key(&public_path(&path));
-                                if let Some(saved) = session.candidates.get(&key).filter(|s|
-                                    s.proof.as_ref().is_some_and(|p| p.matches(&path, policy == Policy::Automatic))) {
-                                    session.hits.fetch_add(1, Ordering::Relaxed);
-                                    report.bytes = report.bytes.saturating_add(saved.report.bytes);
-                                    report.files = report.files.saturating_add(saved.report.files);
-                                    report.folders = report.folders.saturating_add(saved.report.folders);
-                                    emit(&path, saved.report.clone(), saved.proof.clone());
+                            if let Some(session) = reuse.filter(|_| local && path != root && !required.contains(&path)) {
+                                let saved = session.index.lock().unwrap().lookup(&path, policy == Policy::Automatic);
+                                if let Some(saved) = saved {
+                                    report.bytes = report.bytes.saturating_add(saved.bytes);
+                                    report.files = report.files.saturating_add(saved.files);
+                                    report.folders = report.folders.saturating_add(saved.folders);
+                                    emit(&path, saved);
                                     continue;
                                 }
                             }
-                            if let Some(session) = reuse { session.enumerated.fetch_add(1, Ordering::Relaxed); }
                             match Entries::open(&path) {
                                 Ok(entries) => {
                                     #[cfg(windows)]
@@ -334,20 +320,7 @@ fn walk(
                                         || super::scan_policy::children_inherit_statistics_policy(&path));
                                     #[cfg(not(windows))]
                                     let fold = false;
-                                    // Watch requested roots or children of a volume root. Never watch
-                                    // the entire volume or open a handle for every descendant.
-                                    let mut proof: Option<Proof> = None;
-                                    #[cfg(windows)]
-                                    if local && reuse.is_some() && path.parent().is_some()
-                                        && (stack.is_empty() || (stack.len() == 1 && root.parent().is_none())) {
-                                        if let Entries::Native { cursor, .. } = &entries {
-                                            if let Some(watch) = atlas_win_space::directory::StatisticsWatch::arm(&path, cursor) {
-                                                proof = Some(std::sync::Arc::new(Verified { canonical: path.clone(),
-                                                    automatic: policy == Policy::Automatic, watch }));
-                                            }
-                                        }
-                                    }
-                                    stack.push(Frame { path: path.clone(), entries, before: own_start, fold, proof });
+                                    stack.push(Frame { path: path.clone(), entries, before: own_start, fold });
                                 }
                                 Err(why) => { error(&mut report, &path, &why); terminal_directory = true; }
                             }
@@ -360,13 +333,13 @@ fn walk(
             if terminal_directory {
                 let mut result = delta(&report, &before, false);
                 result.folders = 0; // This directory is not its own descendant.
-                emit(&path, result, None);
+                emit(&path, result);
             }
             if last.elapsed() >= Duration::from_millis(150) { publish(report.clone()); last = Instant::now(); }
         }
         if cancel.load(Ordering::Relaxed) {
             for frame in stack.into_iter().rev() {
-                emit(&frame.path, delta(&report, &frame.before, true), None);
+                emit(&frame.path, delta(&report, &frame.before, true));
             }
             break;
         }
@@ -388,18 +361,29 @@ pub fn scan_automatic(
     calculate_automatic(paths, cancel, concurrency, None, publish, directory_ready)
 }
 
-pub fn calculate_automatic(
+pub(super) fn calculate_automatic(
     mut paths: Vec<PathBuf>, cancel: &AtomicBool, concurrency: usize, reuse: Option<&Reuse>,
     publish: impl Fn(SizeReport) + Sync,
     directory_ready: impl Fn(atlas_model::folder_stats::DirectoryStats) + Sync,
 ) -> SizeReport {
     paths.sort_by_key(|p| p.components().count());
-    let mut unique: Vec<PathBuf> = Vec::new();
+    // Keep overlapping requests together. The traversal suppresses duplicate
+    // accounting but still emits every requested child. The public one-batch
+    // helper keeps its existing admission limit.
+    let limit = concurrency.clamp(1,2);
+    let mut unique: Vec<Vec<PathBuf>> = Vec::new();
     for path in paths {
         let key = atlas_model::folder_stats::key(&path);
-        if !unique.iter().any(|p| key.starts_with(atlas_model::folder_stats::key(p))) { unique.push(path); }
+        if let Some(group) = unique.iter_mut().find(|group|
+            group.iter().any(|p| key.starts_with(atlas_model::folder_stats::key(p)))) {
+            group.push(path);
+        } else if unique.len() < limit {
+            unique.push(vec![path]);
+        } else if reuse.is_some() {
+            let i = unique.iter().enumerate().min_by_key(|(_,v)|v.len()).unwrap().0;
+            unique[i].push(path);
+        }
     }
-    unique.truncate(concurrency.clamp(1, 2));
     let reports = std::sync::Mutex::new(vec![SizeReport::default(); unique.len()]);
     fn aggregate(reports: &[SizeReport], done: bool, cancelled: bool) -> SizeReport {
         let mut total = SizeReport { done, cancelled, ..Default::default() };
@@ -414,10 +398,10 @@ pub fn calculate_automatic(
         }
         total
     }
-    let run = |index, path: PathBuf| {
+    let run = |index, path: Vec<PathBuf>| {
         #[cfg(windows)]
         let _priority = atlas_win_space::storage::BackgroundStatisticsPriority::enter();
-        walk(vec![path], cancel, Policy::Automatic, reuse, |path| {
+        walk(path, cancel, Policy::Automatic, reuse, |path| {
             path.parent().is_none() || super::scan_policy::is_statistics_excluded(path)
         }, |report| {
             let mut reports = reports.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -623,50 +607,6 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    #[cfg(windows)]
-    #[test]
-    fn guarded_subtrees_reuse_only_unchanged_complete_results() {
-        use atlas_model::folder_stats::Cache;
-        let fixture = Fixture::new();
-        let root = &fixture.0;
-        let child = root.join("child");
-        let nested = child.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-        let file = nested.join("data");
-        fs::write(&file, b"abc").unwrap();
-        let mut cache = Cache::default();
-        let mut run = |path: &Path, force: bool| {
-            if force { cache.invalidate(Some(path)); }
-            let reuse = Reuse::from_cache(&mut cache);
-            let paths = vec![path.to_owned()];
-            let ticket = cache.calculate(&paths, Instant::now()).unwrap();
-            let report = calculate(paths, &AtomicBool::new(false), &reuse, |_| {},
-                |stats| { cache.publish(ticket, stats, Instant::now()); });
-            cache.finish_missing(ticket, false, Instant::now());
-            (report.bytes, report.files, report.folders, reuse.enumerated.load(Ordering::Relaxed),
-                reuse.hits.load(Ordering::Relaxed))
-        };
-        // Windows may deliver delayed notifications for fixture creation.
-        // Wait for a complete guarded observation before checking warm reuse.
-        for _ in 0..10 {
-            assert_eq!(run(&child,true), (3,1,1,2,0));
-            std::thread::sleep(Duration::from_millis(25));
-            if run(&child,false).4 == 1 { break; }
-        }
-        assert_eq!(run(root,false), (3,1,2,1,1));
-        assert_eq!(run(root,false), (3,1,2,0,1));
-        fs::write(&file, b"abcdef").unwrap();
-        assert_eq!(run(root,false), (6,1,2,3,0));
-        let link = child.join("other");
-        fs::hard_link(&file, &link).unwrap();
-        assert_eq!(run(root,false), (12,2,2,3,0));
-        fs::rename(&link, root.join("moved")).unwrap();
-        assert_eq!(run(root,false), (12,2,2,3,0));
-        fs::remove_file(&file).unwrap();
-        assert_eq!(run(root,false), (6,1,2,3,0));
-        assert_eq!(run(root,true), (6,1,2,3,0));
-    }
-
     #[cfg(windows)]
     #[test]
     fn accelerated_mutations_and_cache_match_reference() {

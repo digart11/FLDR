@@ -1,6 +1,21 @@
 //! Local-only snapshot persistence. All callers must use a background worker.
 use atlas_model::folder_stats::{DiskCache, CACHE_CAPACITY};
 use std::{io::Read, path::{Path, PathBuf}};
+static SNAPSHOT_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Atomic cache replacement must not schedule another write or an automatic
+/// calculation of the cache's ancestors. The worker publishes its path once.
+pub fn writer_event(path: &Path) -> bool {
+    SNAPSHOT_PATH.get().is_some_and(|snapshot| is_snapshot_event(snapshot, path))
+}
+
+fn is_snapshot_event(snapshot: &Path, event: &Path) -> bool {
+    let event = atlas_model::folder_stats::key(event);
+    event == snapshot || snapshot.parent() == Some(event.as_path())
+        || (event.parent() == snapshot.parent() && event.file_name().and_then(|s|s.to_str())
+            .is_some_and(|s| s.starts_with(".fldr-") && s.ends_with(".tmp")))
+}
+
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub fn path() -> Option<PathBuf> {
     // No cwd fallback: never put runtime data in the synchronized source tree.
@@ -31,6 +46,7 @@ impl WriteRequest {
     pub fn for_window(source: u64, snapshot: DiskCache) -> Self { Self { source, snapshot, ack: None } }
 }
 pub fn writer_loop(path: Option<PathBuf>, rx: flume::Receiver<WriteRequest>) {
+    if let Some(path) = &path { let _ = SNAPSHOT_PATH.set(atlas_model::folder_stats::key(path)); }
     let mut entries: Vec<(u64, atlas_model::folder_stats::DiskEntry)> = Vec::new();
     while let Ok(request) = rx.recv() {
         let mut acks = Vec::new();
@@ -67,4 +83,15 @@ pub fn flush_window(writer: &flume::Sender<WriteRequest>, source: u64, snapshot:
     let (tx, rx) = flume::bounded(1);
     writer.send_timeout(WriteRequest { source, snapshot, ack: Some(tx) }, std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     rx.recv_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?
+}
+
+#[test]
+fn own_snapshot_notifications_do_not_schedule_more_work() {
+    let dir = Path::new("fixture/Cache");
+    let snapshot = dir.join("folder-statistics-v1.json");
+    assert!(is_snapshot_event(&snapshot, &snapshot));
+    assert!(is_snapshot_event(&snapshot, &dir.join(".fldr-abcdef.tmp")));
+    assert!(is_snapshot_event(&snapshot, dir));
+    assert!(!is_snapshot_event(&snapshot, &dir.join("unrelated")));
+    assert!(!is_snapshot_event(&snapshot, Path::new("elsewhere/.fldr-test.tmp")));
 }

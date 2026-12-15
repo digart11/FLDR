@@ -23,7 +23,9 @@ pub enum BgResult {
     #[cfg(windows)]
     ClipboardFile { tab: TabId, result: Result<PathBuf, String> },
     FolderSizeUpdate { tab: TabId, generation: u64, report: crate::folder_size::SizeReport },
-    FolderStatsExpire(u64),
+    FolderStatsIndexed(Vec<crate::folder_stats::DirectoryStats>),
+    FolderStatsAccess(Vec<(PathBuf, bool)>),
+    FolderStatsChanged(Vec<crate::folder_stats::Mutation>),
     FolderStatsLoaded(Option<crate::folder_stats::DiskCache>),
     FolderStatsPersist,
     FolderStatsResort,

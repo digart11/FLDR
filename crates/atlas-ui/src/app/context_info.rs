@@ -24,9 +24,8 @@ pub(crate) struct ContextInfo {
     selection: RefCell<HashMap<TabId, SelectionSnapshot>>,
     pub shortcuts: atlas_model::shortcut_targets::Cache,
     pub stats: atlas_model::folder_stats::Cache,
-    pub stats_expiry_at: Option<Instant>,
-    pub stats_expiry_generation: u64,
-    pub stats_expiry_task: Option<tokio::task::JoinHandle<()>>,
+    coordinator: Option<atlas_core::fs::statistics::Coordinator>,
+    checking: HashSet<PathBuf>,
     pub stats_sort_armed: bool,
     pub stats_persist_armed: bool,
     pub stats_loaded: bool,
@@ -63,7 +62,6 @@ impl ContextInfo {
 }
 impl Drop for ContextInfo {
     fn drop(&mut self) {
-        if let Some(task) = &self.stats_expiry_task { task.abort(); }
         for state in self.metadata.values() { state.cancel.store(true, Ordering::Relaxed); }
         if let Some(scan) = &self.scan {
             scan.cancel.store(true, Ordering::Relaxed);
@@ -200,7 +198,6 @@ impl App {
         self.start_manual_folder_size(tab, paths, version, directories);
     }
     fn start_manual_folder_size(&mut self, tab: TabId, paths: Vec<PathBuf>, version: u64, directories: Vec<PathBuf>) {
-        let reuse = atlas_core::fs::folder_size::Reuse::from_cache(&mut self.context_info.stats);
         let Some(ticket) = self.context_info.stats.calculate(&directories, Instant::now()) else { return; };
         let inbox = Arc::new(Mutex::new(atlas_model::folder_stats::Inbox::new(&directories)));
         let work = size_job::dispatch(&mut self.context_info.scan, &mut self.context_info.next, Some((tab, paths, version)));
@@ -209,12 +206,50 @@ impl App {
             job.stats_ticket = Some(ticket); job.stats_inbox = Some(inbox.clone());
         }
         self.dirty_panes.extend(self.state.tab_states.keys().copied());
+        self.submit_statistics(Work {tab, generation, paths, cancel}, directories, None, inbox);
+    }
+    fn submit_statistics(&mut self, work: Work<TabId>, directories: Vec<PathBuf>, automatic: Option<usize>,
+        inbox: Arc<Mutex<atlas_model::folder_stats::Inbox>>) {
+        let notify = self.tx.clone();
+        let visible = self.context_info.stats.visible_paths();
+        let coordinator = self.context_info.coordinator.get_or_insert_with(|| {
+            atlas_core::fs::statistics::Coordinator::connect(move |changes| {
+                let _ = notify.send(BgResult::FolderStatsChanged(changes));
+            })
+        });
+        let Work { tab, generation, paths, cancel } = work;
+        let tx = self.tx.clone();
+        coordinator.visible(&visible);
+        coordinator.submit(atlas_core::fs::statistics::Request {
+            paths, directories, cancel, automatic: automatic.is_some(), concurrency: automatic.unwrap_or(1),
+            progress: Box::new(move |report| {
+                let _ = tx.send(BgResult::FolderSizeUpdate { tab, generation, report });
+            }),
+            result: Box::new(move |stats| {
+                inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(stats);
+            }),
+        });
+    }
+    pub(crate) fn validate_statistics(&mut self) {
+        let paths: Vec<_> = self.context_info.stats.validation_paths().into_iter()
+            .filter(|p| self.context_info.checking.insert(p.clone())).collect();
+        if paths.is_empty() { return; }
         let tx = self.tx.clone();
         self.rt.spawn_blocking(move || {
-            atlas_core::fs::folder_size::calculate(paths, &cancel, &reuse,
-                |report| { let _ = tx.send(BgResult::FolderSizeUpdate { tab, generation, report }); },
-                |stats| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(stats));
+            let checks = paths.into_iter().map(|path| {
+                let allowed = atlas_core::fs::statistics::accessible(&path);
+                (path, allowed)
+            }).collect();
+            let _ = tx.send(BgResult::FolderStatsAccess(checks));
         });
+    }
+    pub(crate) fn statistics_access(&mut self, checks: Vec<(PathBuf, bool)>) {
+        for (path, allowed) in checks {
+            self.context_info.checking.remove(&path);
+            self.context_info.stats.validated(path, allowed);
+        }
+        self.resort_folder_statistics();
+        self.arm_automatic_statistics();
     }
     pub(crate) fn apply_folder_size(&mut self, tab: TabId, generation: u64, report: SizeReport) {
         let Some(job) = self.context_info.scan.as_mut().filter(|job| job.tab == tab && job.generation == generation) else { return; };
@@ -232,13 +267,11 @@ impl App {
             job.dismissed = true;
             self.context_info.stats.finish_missing(ticket, cancelled, now);
             if self.context_info.automatic.running {
-                self.context_info.automatic.defer_completed(&job.paths, now);
                 if cancelled { self.context_info.stats.retry_cancelled_scan(ticket); }
             }
             self.resort_folder_statistics();
         }
         if done { self.arm_stats_persistence(); }
-        self.arm_folder_stats_expiry();
         if done {
             self.context_info.automatic.running = false;
             if let Some((tab, paths, version, directories)) = self.context_info.automatic.manual.take() {
@@ -248,22 +281,6 @@ impl App {
             // subsequent repaint to restart eligible viewport work.
             if self.state.settings.automatic_folder_statistics { self.arm_automatic_statistics(); }
         }
-    }
-    pub(crate) fn arm_folder_stats_expiry(&mut self) {
-        let now = Instant::now();
-        let Some(delay) = self.context_info.stats.next_expiry(now) else { return; };
-        let deadline = now + delay + std::time::Duration::from_millis(250);
-        if self.context_info.stats_expiry_at.is_some_and(|at| at <= deadline) { return; }
-        if let Some(task) = self.context_info.stats_expiry_task.take() { task.abort(); }
-        self.context_info.stats_expiry_at = Some(deadline);
-        self.context_info.stats_expiry_generation += 1;
-        let generation = self.context_info.stats_expiry_generation;
-        let tx = self.tx.clone();
-        self.context_info.stats_expiry_task = Some(self.rt.spawn(async move {
-            // Coalesce nearby subtree completion deadlines into a single wake.
-            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
-            let _ = tx.send(BgResult::FolderStatsExpire(generation));
-        }));
     }
     pub(crate) fn sort_folder_statistics_entries(&self, entries: &mut [FileEntry], col: &atlas_model::file_entry::SortColumn,
         dir: &atlas_model::file_entry::SortDir, order: atlas_model::pane::FolderOrder) {
@@ -309,29 +326,47 @@ impl App {
             self.dirty_panes.insert(pane);
         }
     }
+    pub(crate) fn statistics_changes(&mut self, changes: Vec<(PathBuf,bool)>) {
+        if changes.is_empty() || self.context_info.stats.len() == 0 { return; }
+        if let Some(c) = &self.context_info.coordinator { c.changed(changes.clone()); }
+        let external = changes.iter().any(|(p,_)| !atlas_core::fs::stats_cache::writer_event(p));
+        for (path, subtree) in changes {
+            self.context_info.stats.mutation(&atlas_model::folder_stats::Mutation { path, subtree, suppress: subtree });
+        }
+        if external {
+            self.arm_stats_persistence();
+            self.coalesce_statistics();
+        }
+        self.resort_folder_statistics();
+        self.dirty_panes.extend(self.state.tab_states.keys().copied());
+    }
     pub(crate) fn invalidate_folder_stats_paths(&mut self, paths: &[PathBuf]) {
         self.arm_stats_persistence();
         let populated = self.context_info.stats.len() > 0;
-        for path in paths { self.context_info.stats.invalidate(Some(path)); }
+        for path in paths {
+            if let Some(c) = &self.context_info.coordinator { c.invalidate(Some(path)); }
+            self.context_info.stats.invalidate(Some(path));
+        }
         if !populated {
-            if self.state.settings.automatic_folder_statistics { self.arm_automatic_statistics(); }
+            if self.state.settings.automatic_folder_statistics { self.coalesce_statistics(); }
             return;
         }
         self.resort_folder_statistics();
         self.dirty_panes.extend(self.state.tab_states.keys().copied());
-        if self.state.settings.automatic_folder_statistics { self.arm_automatic_statistics(); }
+        if self.state.settings.automatic_folder_statistics { self.coalesce_statistics(); }
     }
     pub(crate) fn invalidate_folder_stats(&mut self, path: Option<&std::path::Path>) {
         self.arm_stats_persistence();
         let populated = self.context_info.stats.len() > 0;
+        if let Some(c) = &self.context_info.coordinator { c.invalidate(path); }
         self.context_info.stats.invalidate(path);
         if !populated {
-            if self.state.settings.automatic_folder_statistics { self.arm_automatic_statistics(); }
+            if self.state.settings.automatic_folder_statistics { self.coalesce_statistics(); }
             return;
         }
         self.resort_folder_statistics();
         self.dirty_panes.extend(self.state.tab_states.keys().copied());
-        if self.state.settings.automatic_folder_statistics { self.arm_automatic_statistics(); }
+        if self.state.settings.automatic_folder_statistics { self.coalesce_statistics(); }
     }
     /// The working bottom pill remains unchanged; only active manual progress is
     /// exposed here. Completed values live in directory cells across navigation.

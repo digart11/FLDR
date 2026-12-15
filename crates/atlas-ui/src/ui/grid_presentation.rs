@@ -4,7 +4,7 @@ pub(crate) fn parent_entry_visible(mode: &ViewMode) -> bool { *mode != ViewMode:
 pub(crate) fn folder_label(kind: &FileKind, shortcut: bool, side: f32, zoom: f32, cell: SizeCell) -> Option<String> {
     if *kind != FileKind::Dir || shortcut || !zoom.is_finite() || zoom <= 0.0 || !side.is_finite() || side < 64.0 * zoom { return None; }
     match cell {
-        SizeCell::Exact(_) | SizeCell::Cached(_) | SizeCell::Partial(_) => Some(super::folder_stats_presentation::text(cell)),
+        SizeCell::Exact(_) | SizeCell::Cached(_) | SizeCell::Partial(_) | SizeCell::Previous(_) => Some(super::folder_stats_presentation::text(cell)),
         _ => None,
     }
 }

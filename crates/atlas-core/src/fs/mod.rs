@@ -24,6 +24,7 @@ pub mod preview;
 pub mod properties;
 
 pub mod folder_size;
+pub mod statistics;
 pub mod folder_compare;
 
 pub mod stats_cache;

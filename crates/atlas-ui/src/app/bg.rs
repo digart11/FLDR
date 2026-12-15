@@ -699,9 +699,12 @@ impl App {
                 }
                 BgResult::PathsDeleted(paths) | BgResult::PathsRestored(paths) if !paths.is_empty() =>
                     self.invalidate_folder_stats_paths(paths),
-                BgResult::OpComplete { .. } | BgResult::TransferComplete { .. }
-                | BgResult::PathsDeleted(_) | BgResult::PathsRestored(_) | BgResult::ConversionWake
-                | BgResult::ExtCommandDone { .. } => self.invalidate_folder_stats(None),
+                BgResult::OpComplete { affected_tabs, .. } | BgResult::TransferComplete { affected_tabs, .. } => {
+                    let changed = affected_tabs.iter().filter_map(|tab|
+                        self.tab_data_for(*tab)?.location.fs_dir().map(Path::to_path_buf))
+                        .map(|p| (p, false)).collect();
+                    self.statistics_changes(changed);
+                }
                 BgResult::DeviceMounted(_) | BgResult::DevicesChanged => {
                     self.invalidate_folder_stats(None);
                     self.invalidate_automatic_statistics_storage();
@@ -709,24 +712,23 @@ impl App {
                 BgResult::FsEvent(path) | BgResult::WatcherDisabled { path, .. } => self.invalidate_folder_stats(Some(path)),
                 BgResult::FsChanges { directory, changes } => {
                     use atlas_model::app_state::FsChange;
-                    // The statistics cache retains 128 invalidation records;
-                    // broad bursts invalidate their affected directories once.
-                    if changes.len() > 128 {
-                        let mut parents = std::collections::HashSet::from([directory.clone()]);
+                    // A precise upsert cannot invalidate all children of
+                    // the directory whose last-write time also changed.
+                    if changes.is_empty() {
+                        self.invalidate_folder_stats(Some(directory));
+                    } else {
+                        let mut affected = Vec::new();
                         for change in changes {
-                            if let FsChange::Rename { from, entry } = change {
-                                parents.extend(from.parent().map(Path::to_path_buf));
-                                parents.extend(entry.path().parent().map(Path::to_path_buf));
+                            match change {
+                                FsChange::Upsert(entry) => affected.push((entry.path(), false)),
+                                FsChange::Remove(path) => affected.push((path.clone(), true)),
+                                FsChange::Rename { from, entry } => {
+                                    affected.push((from.clone(), true));
+                                    affected.push((entry.path(), true));
+                                }
                             }
                         }
-                        self.invalidate_folder_stats_paths(&parents.into_iter().collect::<Vec<_>>());
-                    } else {
-                    let paths: Vec<_> = changes.iter().flat_map(|change| match change {
-                        FsChange::Upsert(entry) => vec![entry.path()], FsChange::Remove(path) => vec![path.clone()],
-                        FsChange::Rename { from, entry } => vec![from.clone(), entry.path()],
-                    }).collect();
-                    if paths.is_empty() { self.invalidate_folder_stats(Some(directory)); }
-                    else { self.invalidate_folder_stats_paths(&paths); }
+                        self.statistics_changes(affected);
                     }
                 }
                 _ => {}
@@ -1241,7 +1243,8 @@ impl App {
                         self.context_info.stats.restore_disk(disk, Instant::now(), std::time::SystemTime::now());
                     }
                     self.context_info.stats_loaded = true;
-                    self.arm_folder_stats_expiry();
+                    self.context_info.stats.guard_restored();
+                    self.validate_statistics();
                     self.arm_automatic_statistics();
                     self.resort_folder_statistics();
                     self.arm_stats_persistence();
@@ -1255,16 +1258,24 @@ impl App {
                         }
                     }
                 }
-                BgResult::FolderStatsExpire(generation) => {
-                    if generation != self.context_info.stats_expiry_generation { continue; }
-                    self.context_info.stats_expiry_at = None;
-                    self.context_info.stats_expiry_task = None;
-                    if self.context_info.stats.expire(Instant::now()) {
-                        self.resort_folder_statistics();
-                        info.notify_all = true;
+                BgResult::FolderStatsChanged(changes) => {
+                    let external = changes.iter().any(|e| !atlas_core::fs::stats_cache::writer_event(&e.path));
+                    for event in changes { self.context_info.stats.mutation(&event); }
+                    if external {
+                        self.arm_stats_persistence();
+                        self.coalesce_statistics();
                     }
-                    self.arm_folder_stats_expiry();
-                    self.arm_automatic_statistics();
+                    self.resort_folder_statistics();
+                    info.notify_all = true;
+                }
+                BgResult::FolderStatsIndexed(hits) => {
+                    for hit in hits { self.context_info.stats.install_visible(hit, Instant::now()); }
+                    self.resort_folder_statistics();
+                    info.notify_all = true;
+                }
+                BgResult::FolderStatsAccess(checks) => {
+                    self.statistics_access(checks);
+                    info.notify_all = true;
                 }
                 BgResult::AutomaticFolderStats => {
                     self.automatic_statistics_tick();

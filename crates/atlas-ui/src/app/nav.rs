@@ -118,6 +118,7 @@ impl App {
                 return;
             }
         }
+        self.leave_statistics_viewport(tab_id);
         self.pc_panes.remove(&tab_id);
         use crate::ui::thumbnail_demand::Owner;
         self.thumb_demand.retain(&self.thumb_wanted,

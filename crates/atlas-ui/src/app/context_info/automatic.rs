@@ -36,19 +36,23 @@ pub(super) struct Automatic {
     armed: bool,
     observation: atlas_model::automatic_stats::ObservationWake,
     priority: Option<TabId>,
-    batch_wait: atlas_model::automatic_stats::BatchWindow,
-    retry_after: atlas_model::automatic_stats::RetryWindow,
     pub running: bool,
     pub manual: Option<(TabId, Vec<PathBuf>, u64, Vec<PathBuf>)>,
 }
 
-impl Automatic {
-    pub(super) fn defer_completed(&mut self, paths: &[PathBuf], now: Instant) {
-        self.retry_after.defer(paths, now);
-    }
-}
-
 impl App {
+    pub(crate) fn leave_statistics_viewport(&mut self, tab: TabId) {
+        let auto = &mut self.context_info.automatic;
+        auto.visible.remove(&tab);
+        auto.intents.remove(&tab);
+        if auto.running {
+            if let Some(job) = self.context_info.scan.as_mut().filter(|job| job.tab == tab) {
+                job.request_cancel();
+            }
+        }
+        self.protect_statistics_viewports(false);
+    }
+
     /// Called after a file view has a live, laid-out viewport. Never performs IO.
     pub(crate) fn observe_automatic_statistics(&mut self, tab: TabId, rows: &[usize]) {
         let Some(data) = self.tab_data_for(tab) else {
@@ -92,7 +96,19 @@ impl App {
             .automatic
             .visible
             .insert(tab, (directory, paths));
-        self.protect_statistics_viewports(intent_changed || priority_changed);
+        if changed {
+            self.protect_statistics_viewports(intent_changed || priority_changed);
+            if let Some(c) = &self.context_info.coordinator {
+                let tx = self.tx.clone();
+                let paths = &self.context_info.automatic.visible[&tab].1;
+                let missing: Vec<_> = paths.iter().filter(|p|
+                    self.context_info.stats.cell(p, Instant::now()) == folder_stats::SizeCell::Unknown)
+                    .cloned().collect();
+                if !missing.is_empty() {
+                    c.lookup(missing, move |hits| { let _ = tx.send(BgResult::FolderStatsIndexed(hits)); });
+                }
+            }
+        }
         let auto = &mut self.context_info.automatic;
         if auto
             .observation
@@ -125,21 +141,31 @@ impl App {
                 paths.extend(visible.iter().cloned());
             }
         }
+        if let Some(c) = &self.context_info.coordinator { c.visible(&paths); }
+        self.context_info.stats.guard_newly_visible(&paths);
         if reset_budget {
             self.context_info.stats.set_visible(paths);
         } else {
             self.context_info.stats.update_visible(paths);
         }
+        self.validate_statistics();
     }
 
     pub(crate) fn arm_automatic_statistics(&mut self) {
+        if self.context_info.automatic.armed { return; }
+        self.context_info.automatic.armed = true;
+        let _ = self.tx.send(BgResult::AutomaticFolderStats);
+    }
+
+    pub(crate) fn coalesce_statistics(&mut self) {
+        if !self.state.settings.automatic_folder_statistics { return; }
         if self.context_info.automatic.armed {
             return;
         }
         self.context_info.automatic.armed = true;
         let tx = self.tx.clone();
         self.rt.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(120)).await;
             let _ = tx.send(BgResult::AutomaticFolderStats);
         });
     }
@@ -205,7 +231,6 @@ impl App {
                     job.request_cancel();
                 }
                 if !job.report.done {
-                    self.arm_automatic_statistics();
                     return;
                 }
             }
@@ -228,7 +253,6 @@ impl App {
             .collect();
         panes.sort_by_key(|tab| (*tab != self.state.focused_tile, *tab));
         let now = Instant::now();
-        let mut waiting_for_retry = false;
         for tab in panes {
             let paths = self.context_info.automatic.visible[&tab].1.clone();
             let mut candidates = Vec::new();
@@ -236,10 +260,6 @@ impl App {
             for path in paths {
                 // Keep partial/failed results; completed snapshots refresh only after the longer refresh interval.
                 if !self.context_info.stats.automatic_candidate(&path, now) {
-                    continue;
-                }
-                if !self.context_info.automatic.retry_after.ready(&path, now) {
-                    waiting_for_retry = true;
                     continue;
                 }
                 #[cfg(windows)]
@@ -291,17 +311,6 @@ impl App {
             let paths = candidates;
             let concurrency = atlas_model::automatic_stats::concurrency(batch_kind.unwrap())
                 .min(self.context_info.stats.automatic_slots());
-            if !self.context_info.automatic.batch_wait.ready(
-                &paths[0],
-                paths.len(),
-                concurrency,
-                self.context_info.automatic.storage.is_pending(),
-                now,
-            ) {
-                self.arm_automatic_statistics();
-                return;
-            }
-            let reuse = atlas_core::fs::folder_size::Reuse::from_cache(&mut self.context_info.stats);
             let Some(ticket) = self.context_info.stats.begin_automatic(&paths, now) else {
                 return;
             };
@@ -325,33 +334,9 @@ impl App {
             job.stats_ticket = Some(ticket);
             job.stats_inbox = Some(inbox.clone());
             self.context_info.automatic.running = true;
-            let tx = self.tx.clone();
-            self.rt.spawn_blocking(move || {
-                atlas_core::fs::folder_size::calculate_automatic(
-                    paths,
-                    &cancel,
-                    concurrency,
-                    Some(&reuse),
-                    |report| {
-                        let _ = tx.send(BgResult::FolderSizeUpdate {
-                            tab,
-                            generation,
-                            report,
-                        });
-                    },
-                    |stats| {
-                        inbox
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push(stats)
-                    },
-                );
-            });
-            self.arm_automatic_statistics();
+            let directories = paths.clone();
+            self.submit_statistics(Work { tab, generation, paths, cancel }, directories, Some(concurrency), inbox);
             return;
-        }
-        if waiting_for_retry {
-            self.arm_automatic_statistics();
         }
     }
 }

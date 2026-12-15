@@ -394,7 +394,7 @@ impl App {
                         (entry.kind() == FileKind::Dir).then(|| {
                             let now = std::time::Instant::now();
                             use atlas_model::folder_stats::Metric;
-                            [Metric::Bytes, Metric::Folders, Metric::Files].map(|metric| self.context_info.stats.metric_cell(&entry.path(), metric, now))
+                            [Metric::Bytes, Metric::Folders, Metric::Files].map(|metric| self.context_info.stats.display_metric(&entry.path(), metric, now))
                         }),
                         cx,
                     );
@@ -474,8 +474,11 @@ impl App {
                     use atlas_model::folder_stats::SizeCell;
                     let mut name = entry.name.to_string();
                     if entry.kind() == FileKind::Dir {
-                        let status = match self.context_info.stats.cell(&entry.path(), std::time::Instant::now()) {
+                        let status = match self.context_info.stats.display_cell(&entry.path(), std::time::Instant::now()) {
                             SizeCell::Cached(_) => Some("info_stats_cached"),
+                            SizeCell::Previous(_) => Some("info_stats_invalidated"),
+                            SizeCell::Failed => Some("info_stats_unavailable"),
+                            SizeCell::Cancelled => Some("info_stats_cancelled"),
                             SizeCell::Partial(_) => Some("info_stats_incomplete"),
                             _ => None,
                         };
