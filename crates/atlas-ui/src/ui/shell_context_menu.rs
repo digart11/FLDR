@@ -43,14 +43,32 @@ pub(crate) struct UiNativeItem {
 }
 
 // Shell command ids are bounded; reserve one local id for the combined group.
-const OPEN_WITH_GROUP: u32 = u32::MAX;
-const VIEW_GROUP: u32 = u32::MAX - 1;
+const OPEN_WITH_GROUP: u32 = 0x10000;
+const VIEW_GROUP: u32 = 0x10001;
 
-const MORE_GROUP: u32 = u32::MAX - 2;
-const CHOOSE_APP: u32 = u32::MAX - 3;
+const MORE_GROUP: u32 = 0x10002;
+const CHOOSE_APP: u32 = 0x10003;
+
+fn duplicate_verb(verb: Option<&str>, chooser: bool, copy_path: bool) -> bool {
+    verb.is_some_and(|v| v.eq_ignore_ascii_case("FLDR.open")
+        || v.eq_ignore_ascii_case("pastelink") || v.eq_ignore_ascii_case("pasteshortcut")
+        || (chooser && v.eq_ignore_ascii_case("openwith"))
+        || (copy_path && ["copyaspath", "windows.copyaspath", "copypath"].iter().any(|name| v.eq_ignore_ascii_case(name))))
+}
 
 fn native_open_with(item: &UiNativeItem) -> bool {
     item.verb.as_deref().is_some_and(|verb| verb.eq_ignore_ascii_case("openwith"))
+}
+
+fn side_position(left: f32, width: f32, window: f32) -> (f32, f32) {
+    let gap = 4.0;
+    if left + width * 2.0 + gap <= window - 6.0 {
+        (left, left + width + gap)
+    } else if left - width - gap >= 6.0 {
+        (left, left - width - gap)
+    } else {
+        (window - 6.0 - gap - width * 2.0, window - 6.0 - width)
+    }
 }
 
 fn more_rows(title: String, native: &[UiNativeItem], expanded: &HashSet<u32>, loading: bool, rows: &mut Vec<CtxRow>) {
@@ -82,6 +100,8 @@ pub(crate) struct CtxMenuState {
     pub focus: FocusHandle,
     pub input: DgTextInputState,
     pub scroll_top: f32,
+    pub side_scroll: f32,
+    pub side_drag: Option<f32>,
     pub scroll_motion: RetainedSpring,
     pub input_bounds: Option<gpui::Bounds<Pixels>>,
     pub input_line: Option<gpui::ShapedLine>,
@@ -396,6 +416,7 @@ const ATLAS_ITEMS_BACKGROUND: &[(AtlasCmd, bool)] = &[
 enum CtxRow {
     Separator,
     Loading,
+    Disabled(AtlasCmd),
     Atlas {
         cmd: AtlasCmd,
     },
@@ -469,6 +490,7 @@ impl App {
             focus,
             input: DgTextInputState::new(""),
             scroll_top: 0.0,
+            side_scroll: 0.0, side_drag: None,
             scroll_motion: RetainedSpring::new(0.0, Instant::now()),
             input_bounds: None,
             input_line: None,
@@ -602,6 +624,7 @@ impl App {
             focus,
             input: DgTextInputState::new(""),
             scroll_top: 0.0,
+            side_scroll: 0.0, side_drag: None,
             scroll_motion: RetainedSpring::new(0.0, Instant::now()),
             input_bounds: None,
             input_line: None,
@@ -692,7 +715,14 @@ impl App {
                     if self.ctx_menu.as_ref().is_some_and(|menu| !menu.background) {
                         // Only the selection menu provides Atlas Properties.
                         // Keep the native action in background menus and submenus.
-                        items.retain(|item| !native_properties_item(item));
+                        if let Some(menu) = self.ctx_menu.as_ref() {
+                            let copy_path = atlas_model::file_presentation::copy_path(&menu.paths).is_some();
+                            items.retain(|item| !native_properties_item(item)
+                                && !duplicate_verb(item.verb.as_deref(), menu.chooser, copy_path));
+                        }
+                    }
+                    if self.ctx_menu.as_ref().is_some_and(|m| m.background) {
+                        items.retain(|item| !duplicate_verb(item.verb.as_deref(), false, true));
                     }
                     let ui = native_items_to_ui(items, cx);
                     if let Some(m) = self.ctx_menu.as_mut() {
@@ -821,6 +851,9 @@ impl App {
             } else if state.folder
                 && self.state.active_tab_data().is_some_and(|t| !t.location.is_archive()) {
                 atlas_items.insert(2, (AtlasCmd::ProtectFolder, false));
+                if !atlas_core::vault::live::is_private(&state.paths[0]) {
+                    atlas_items.insert(1, (AtlasCmd::OpenTerminal, false));
+                }
             }
         }
 
@@ -872,8 +905,14 @@ impl App {
                 }
                 rows.push(CtxRow::Separator);
             };
-            if state.background { view(&mut rows); }
+            view(&mut rows);
             for (cmd, sep_after) in &atlas_items {
+                #[cfg(windows)]
+                if *cmd == AtlasCmd::PasteShortcut && !self.can_paste_shortcuts() {
+                    rows.push(CtxRow::Disabled(*cmd));
+                    if *sep_after { rows.push(CtxRow::Separator); }
+                    continue;
+                }
                 rows.push(CtxRow::Atlas { cmd: *cmd });
                 if *cmd == AtlasCmd::Open && state.chooser && state.desktop_apps.is_empty() {
                     rows.push(CtxRow::Native { id: CHOOSE_APP, title: rust_i18n::t!("open_with").to_string(),
@@ -898,10 +937,6 @@ impl App {
                 if *sep_after {
                     rows.push(CtxRow::Separator);
                 }
-            }
-            if !state.background {
-                rows.push(CtxRow::Separator);
-                view(&mut rows);
             }
             if !state.ext_cmds.is_empty() {
                 rows.push(CtxRow::Separator);
@@ -970,13 +1005,22 @@ impl App {
         let (ww, wh) = (f32::from(win.width), f32::from(win.height));
         const MAX_H: f32 = 640.;
         const V_MARGIN: f32 = 72.;
-        let content_h = (rows.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
+        let split = rows.iter().position(|row| matches!(row,
+            CtxRow::Native { id: MORE_GROUP, expanded: true, depth: 0, .. }))
+            .map_or(rows.len(), |index| index + 1);
+        let has_side = split < rows.len();
+        let width = if has_side { width.min(((ww - 16.0) / 2.0).max(1.0)) } else { width };
+        let height = |items: &[CtxRow]| (items.iter().map(ctx_row_height).sum::<f32>() + 8.0) * zoom;
+        let content_h = height(&rows[..split]);
+        let side_content = height(&rows[split..]);
         let max_h = MAX_H.min((wh - V_MARGIN * 2.0).max(180.0));
         // Include the bottom border so a fitting list does not acquire a
         // one-pixel overflow and paint an unnecessary full-height scrollbar.
         let est_h = (content_h + zoom).min(max_h);
         let list_h = est_h;
+        let side_h = (side_content + zoom).min(max_h);
         let left = ax.min((ww - width - 6.0).max(6.0)).max(6.0);
+        let (left, side_left) = if has_side { side_position(left, width, ww) } else { (left, 0.0) };
         let top = ay.min((wh - est_h - 6.0).max(6.0)).max(6.0);
 
         let view = cx.entity();
@@ -989,7 +1033,7 @@ impl App {
             .nth(selected)
             .map(|(index, _)| index);
         let mut ink = Vec::with_capacity(rows.len());
-        for row in &rows {
+        for (index, row) in rows.iter().enumerate() {
             use crate::ui::dg::menu::{MenuIcon, MenuRow, MenuRowKind};
             let mut item = MenuRow {
                 kind: MenuRowKind::Item,
@@ -1010,6 +1054,11 @@ impl App {
                     item.kind = MenuRowKind::Loading;
                     item.label = rust_i18n::t!("palette_searching").to_string().into();
                 }
+                CtxRow::Disabled(cmd) => {
+                    item.disabled = true;
+                    item.label = cmd.label().into();
+                    item.icon = cmd.icon().map(MenuIcon::Theme);
+                }
                 CtxRow::Atlas { cmd } => {
                     item.label = cmd.label().to_string().into();
                     item.icon = cmd.icon().map(MenuIcon::Theme);
@@ -1017,13 +1066,13 @@ impl App {
                     item.shortcut_editable = crate::input::commands::command_remappable(command_id);
                     item.shortcut_recording =
                         self.command_shortcut_capture.as_deref() == Some(command_id);
-                    item.shortcut = Some(if item.shortcut_recording {
-                        rust_i18n::t!("palette_shortcut_recording").into()
+                    item.shortcut = if item.shortcut_recording {
+                        Some(rust_i18n::t!("palette_shortcut_recording").into())
                     } else if let Some(key) = self.command_shortcut_keystroke(command_id) {
-                        Kbd::format(&key).into()
+                        Some(Kbd::format(&key).into())
                     } else {
-                        rust_i18n::t!("palette_shortcut_none").into()
-                    });
+                        None
+                    };
                 }
                 CtxRow::Ext { title, .. } => {
                     item.label = title.clone().into();
@@ -1048,7 +1097,7 @@ impl App {
                     } else {
                         icon.clone().map(MenuIcon::Image)
                     };
-                    item.depth = *depth;
+                    item.depth = depth.saturating_sub(u8::from(index >= split));
                     item.submenu = *submenu;
                     item.expanded = *expanded;
                     item.disabled = *disabled;
@@ -1078,16 +1127,14 @@ impl App {
             .is_some_and(|state| state.scroll_to_selected)
         {
             if let Some(index) = selected_child_idx {
-                let row_top =
-                    4.0 * zoom + ink.iter().take(index).map(|r| r.height(zoom)).sum::<f32>();
+                let side = index >= split;
+                let start = if side { split } else { 0 };
+                let row_top = 4.0 * zoom + ink[start..index].iter().map(|r| r.height(zoom)).sum::<f32>();
                 let row_bottom = row_top + ink[index].height(zoom);
-                let scroll_top = self.ctx_menu.as_ref().map_or(0.0, |menu| menu.scroll_top);
-                let viewport = (list_h - zoom).max(1.0);
-                let next = crate::ui::dg::menu::visible_scroll_top(
-                    scroll_top, viewport, row_top, row_bottom,
-                );
+                let viewport = ((if side { side_h } else { list_h }) - zoom).max(1.0);
                 if let Some(menu) = self.ctx_menu.as_mut() {
-                    menu.scroll_top = next;
+                    let scroll = if side { &mut menu.side_scroll } else { &mut menu.scroll_top };
+                    *scroll = crate::ui::dg::menu::visible_scroll_top(*scroll, viewport, row_top, row_bottom);
                 }
             }
             if let Some(state) = self.ctx_menu.as_mut() {
@@ -1100,6 +1147,7 @@ impl App {
         let hover_view = view.clone();
         let on_hover = Rc::new(
             move |index: usize, _window: &mut Window, cx: &mut gpui::App| {
+                if !hover_rows.get(index).is_some_and(CtxRow::selectable) { return; }
                 let ordinal = hover_rows
                     .iter()
                     .take(index)
@@ -1155,20 +1203,16 @@ impl App {
                 });
             },
         );
+        let colors = crate::ui::dg::menu::MenuColors {
+            foreground: fg, muted, border, accent, accent_foreground: accent_fg,
+        };
+        let side_canvas = has_side.then(|| crate::ui::dg::menu::MenuCanvas::new(
+            ink.split_off(split), selected_child_idx.and_then(|index| index.checked_sub(split)),
+            colors, reveal_ms, on_hover.clone(), on_activate.clone(), on_edit_shortcut.clone(),
+        ).side(split));
         let canvas = crate::ui::dg::menu::MenuCanvas::new(
-            ink,
-            selected_child_idx,
-            crate::ui::dg::menu::MenuColors {
-                foreground: fg,
-                muted,
-                border,
-                accent,
-                accent_foreground: accent_fg,
-            },
-            reveal_ms,
-            on_hover,
-            on_activate,
-            on_edit_shortcut,
+            ink, selected_child_idx.filter(|index| *index < split), colors, reveal_ms,
+            on_hover, on_activate, on_edit_shortcut,
         );
 
         let Some(menu) = self.ctx_menu.as_mut() else {
@@ -1200,6 +1244,7 @@ impl App {
         let panel = crate::ui::dg::menu_panel::MenuPanel {
             app: view.downgrade(),
             menu_id,
+            side: false,
             focus: focus.clone(),
             input: menu.input.paint_snapshot(),
             show_search: false,
@@ -1217,6 +1262,17 @@ impl App {
             },
             rows: crate::ui::dg::menu_panel::MenuPanel::rows(canvas),
         };
+        let side_panel = side_canvas.map(|canvas| {
+            menu.side_scroll = menu.side_scroll.clamp_lenient(0.0, (side_content - side_h + zoom).max(0.0));
+            let y = (top + content_h - 34.0 * zoom - scroll).min(wh - side_h - 6.0).max(6.0);
+            div().absolute().left(px(side_left)).top(px(y)).w(px(width)).h(px(side_h))
+                .child(crate::ui::dg::menu_panel::MenuPanel {
+                    app: view.downgrade(), menu_id, side: true, focus: focus.clone(),
+                    input: menu.input.paint_snapshot(), show_search: false, recording: false,
+                    scroll: menu.side_scroll, content_h: side_content, height: side_h,
+                    colors: panel.colors, rows: crate::ui::dg::menu_panel::MenuPanel::rows(canvas),
+                })
+        });
         // Only generic GPUI boxes remain: anchoring/focus and the fullscreen scrim.
         // All visible components and scrolling belong to DG.
         let v = view.clone();
@@ -1251,7 +1307,8 @@ impl App {
                                 * (1.0 - crate::ui::motion::menu_row_progress(reveal_ms, 0))),
                         ))
                         .child(panel),
-                ),
+                )
+                .children(side_panel),
         )
         .priority(2)
         .into_any_element()
@@ -1283,6 +1340,20 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         let count = selectable.len();
+        if matches!(key, "left" | "escape") {
+            if let Some(group) = selectable.iter().position(|&index| matches!(rows[index],
+                CtxRow::Native { id: MORE_GROUP, expanded: true, .. })) {
+                if let Some(menu) = self.ctx_menu.as_mut() {
+                    if key == "escape" || (menu.selected >= group && !matches!(
+                        selectable.get(menu.selected).and_then(|&i| rows.get(i)),
+                        Some(CtxRow::Native { depth: 1.., expanded: true, .. }))) {
+                        menu.selected = group;
+                        self.set_more_expanded(false);
+                        return true;
+                    }
+                }
+            }
+        }
 
         match ev.keystroke.key.as_str() {
             "escape" => {
@@ -1687,7 +1758,14 @@ impl App {
                 self.process_actions(vec![Action::CreateFileFocused]);
             }
             AtlasCmd::OpenTerminal => {
-                if let Some(dir) = self
+                if !background {
+                    if let [dir] = menu_paths.as_slice() {
+                        if dir.is_dir() && !atlas_core::vault::is_private_path(dir)
+                            && !atlas_core::vault::live::is_private(dir) {
+                            self.process_actions(vec![Action::OpenTerminal { dir: dir.clone() }]);
+                        }
+                    }
+                } else if let Some(dir) = self
                     .state
                     .active_tab_data()
                     .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()))
@@ -1746,6 +1824,7 @@ impl App {
             focus,
             input: DgTextInputState::new(""),
             scroll_top: 0.0,
+            side_scroll: 0.0, side_drag: None,
             scroll_motion: RetainedSpring::new(0.0, Instant::now()),
             input_bounds: None,
             input_line: None,
@@ -1863,6 +1942,8 @@ impl App {
         menu.scroll_to_selected = true;
         if !expand {
             menu.expanded.remove(&MORE_GROUP);
+            menu.side_drag = None;
+            menu.side_scroll = 0.0;
             return;
         }
         menu.expanded.insert(MORE_GROUP);
@@ -1916,6 +1997,7 @@ fn ctx_row_height(row: &CtxRow) -> f32 {
     match row {
         CtxRow::Separator => 9.0,
         CtxRow::Loading
+        | CtxRow::Disabled(_)
         | CtxRow::Atlas { .. }
         | CtxRow::Ext { .. }
         | CtxRow::Native { .. }
@@ -2228,6 +2310,23 @@ fn raw_icon_to_texture(raw: crate::shell_menu::RawIcon) -> Option<Arc<RenderImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage3_native_equivalence_and_side_layout() {
+        for verb in ["FLDR.open", "Windows.CopyAsPath", "pastelink", "OpenWith"] {
+            assert!(duplicate_verb(Some(verb), true, true));
+        }
+        assert!(!duplicate_verb(Some("openwith"), false, true));
+        assert!(!duplicate_verb(Some("copyaspath"), true, false));
+        assert!(!duplicate_verb(Some("FLDR.explorer"), true, true));
+        assert!(!duplicate_verb(None, true, true));
+        assert!(!CtxRow::Disabled(AtlasCmd::Paste).selectable());
+        for left in [6.0, 250.0, 550.0] {
+            let (main, side) = side_position(left, 340.0, 900.0);
+            assert!((main - side).abs() >= 340.0);
+            assert!(main.min(side) >= 6.0 && main.max(side) <= 554.0);
+        }
+    }
 
     #[test]
     fn stage2_primary_and_lazy_native_rows() {

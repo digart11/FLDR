@@ -158,6 +158,7 @@ impl App {
         let can_copy = has_selection || (selected && self.tab_data_for(pane_id).is_some_and(|tab| tab.location.is_archive()));
         #[cfg(windows)]
         let has_clipboard = crate::dnd::windows::ole_clipboard::has_file_format()
+            || crate::dnd::windows::ole_clipboard::offers_content()
             || self.state.ops.clipboard.as_ref().is_some_and(|clip| clip.archive_source.is_some()
                 && clip.system_sequence == Some(crate::dnd::windows::ole_clipboard::sequence()));
         #[cfg(not(windows))]

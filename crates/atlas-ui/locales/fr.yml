@@ -460,6 +460,7 @@
 "view_list": "Liste"
 "view_columns": "Colonnes"
 "view_tree": "Arborescence"
+clipboard_unavailable: "Impossible de coller ce contenu ici."
 ctx_delete: "Supprimer"
 ctx_more_options: "Plus d’options"
 "ctx_view": "Affichage"

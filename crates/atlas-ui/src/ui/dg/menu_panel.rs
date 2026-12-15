@@ -48,6 +48,7 @@ pub(crate) fn scrollbar_slot(
 pub(crate) struct MenuPanel {
     pub app: WeakEntity<AtlasApp>,
     pub menu_id: u64,
+    pub side: bool,
     pub focus: FocusHandle,
     pub input: DgTextInputState,
     pub recording: bool,
@@ -87,7 +88,7 @@ impl Element for MenuPanel {
     type RequestLayoutState = Style;
     type PrepaintState = PanelPrepaint;
     fn id(&self) -> Option<ElementId> {
-        Some("ctx-menu-dg-panel".into())
+        Some(if self.side { "ctx-native-panel" } else { "ctx-menu-dg-panel" }.into())
     }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
         None
@@ -360,6 +361,7 @@ impl Element for MenuPanel {
             );
         }
         let menu_id = self.menu_id;
+        let side = self.side;
         let hitbox = ink.hitbox.clone();
         let view = app.clone();
         let viewport = ink.viewport;
@@ -370,7 +372,8 @@ impl Element for MenuPanel {
             }
             view.update(cx, |app, cx| {
                 if let Some(menu) = app.ctx_menu.as_mut().filter(|menu| menu.menu_id == menu_id) {
-                    menu.scroll_top = (menu.scroll_top
+                    let top = if side { &mut menu.side_scroll } else { &mut menu.scroll_top };
+                    *top = (*top
                         - f32::from(ev.delta.pixel_delta(px(30.0 * zoom)).y))
                     .clamp_lenient(0.0, max_scroll);
                     cx.notify();
@@ -433,9 +436,10 @@ impl Element for MenuPanel {
                                 } else {
                                     f32::from(thumb.size.height) * 0.5
                                 };
-                                menu.scroll_drag = Some(grab_y);
+                                if side { menu.side_drag = Some(grab_y); } else { menu.scroll_drag = Some(grab_y); }
+                                let top = if side { &mut menu.side_scroll } else { &mut menu.scroll_top };
                                 let travel = f32::from(viewport.size.height - thumb.size.height);
-                                menu.scroll_top = if travel > 0.0 {
+                                *top = if travel > 0.0 {
                                     ((f32::from(ev.position.y - viewport.top()) - grab_y) / travel
                                         * max_scroll)
                                         .clamp_lenient(0.0, max_scroll)
@@ -464,10 +468,11 @@ impl Element for MenuPanel {
                         menu.input.blink_epoch = std::time::Instant::now();
                         cx.notify();
                     }
-                    if let (Some(grab_y), Some(thumb)) = (menu.scroll_drag, thumb) {
+                    if let (Some(grab_y), Some(thumb)) = (if side { menu.side_drag } else { menu.scroll_drag }, thumb) {
                         let travel = f32::from(viewport.size.height - thumb.size.height);
                         if travel > 0.0 {
-                            menu.scroll_top =
+                            let top = if side { &mut menu.side_scroll } else { &mut menu.scroll_top };
+                            *top =
                                 ((f32::from(ev.position.y - viewport.top()) - grab_y) / travel
                                     * max_scroll)
                                     .clamp_lenient(0.0, max_scroll);
@@ -484,7 +489,7 @@ impl Element for MenuPanel {
             app.update(cx, |app, _| {
                 if let Some(menu) = app.ctx_menu.as_mut().filter(|menu| menu.menu_id == menu_id) {
                     menu.input_drag = false;
-                    menu.scroll_drag = None;
+                    if side { menu.side_drag = None; } else { menu.scroll_drag = None; }
                 }
             });
         });

@@ -24,6 +24,8 @@ pub mod ext;
 pub mod fs_sync;
 pub(crate) mod icon_loader;
 pub mod nav;
+#[cfg(windows)]
+mod clipboard_file;
 pub mod ops;
 pub mod pane_ops;
 pub mod profiles;

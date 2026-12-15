@@ -196,14 +196,26 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn paste_shortcuts_focused(&mut self) {
         let Some(dest) = self.tab_data_for(self.state.focused_tile).and_then(|tab| tab.location.fs_dir()).map(std::path::Path::to_path_buf) else { return; };
-        let Some(files) = crate::dnd::windows::ole_clipboard::get_clipboard_files() else { return; };
-        self.create_shortcuts_in(files.paths, dest);
+        use crate::dnd::windows::ole_clipboard as clip;
+        let seq = clip::sequence();
+        if !self.can_paste_shortcuts() { return; }
+        let paths = self.local_clipboard_paths(seq).map(|paths| paths.to_vec())
+            .or_else(|| clip::get_clipboard_files().map(|files| files.paths))
+            .or_else(|| arboard::Clipboard::new().ok()?.get().file_list().ok());
+        if let Some(paths) = paths.filter(|p| !p.is_empty() && seq == clip::sequence()
+            && p.iter().all(|path| super::clipboard_file::public_path(path))) {
+            self.create_shortcuts_in(paths, dest);
+        } else {
+            self.toast_error(rust_i18n::t!("clipboard_unavailable").into_owned());
+        }
     }
 
     #[cfg(windows)]
     pub(crate) fn create_shortcuts_in(&mut self, paths: Vec<PathBuf>, dest: PathBuf) {
         if paths.is_empty() || paths.iter().any(|path| is_network_root(path)) { return; }
         let affected_tabs = self.affected_tabs_for_path(&dest);
+        // Initialize translations once on the UI thread, outside the Shell STA.
+        let suffix = rust_i18n::t!("shortcut_filename_suffix").into_owned();
         let (id, cancel) = self.state.ops.start_op_labeled(paths.len(), rust_i18n::t!("op_creating_shortcuts").to_string());
         let tx = self.tx.clone();
         self.rt.spawn(async move {
@@ -218,7 +230,8 @@ impl App {
                     total, bytes_done: 0, bytes_total: 0, current_file: source.clone() });
                 let target = dest.clone();
                 let error_path = source.clone();
-                match tokio::task::spawn_blocking(move || crate::shell_file_operation::create_shortcut(source, target)).await {
+                let suffix = suffix.clone();
+                match tokio::task::spawn_blocking(move || crate::shell_file_operation::create_shortcut(source, target, suffix)).await {
                     Ok(Ok(_)) => {},
                     Ok(Err(error)) => errors.push(error),
                     Err(error) => errors.push(atlas_model::ops::OpError { path: error_path, kind: atlas_model::ops::OpErrorKind::Msg(error.to_string()) }),
@@ -756,6 +769,8 @@ impl App {
         };
 
         let Some((paths, target_names, is_cut, origin)) = source else {
+            #[cfg(windows)]
+            self.paste_content(dest, sequence);
             return;
         };
         #[cfg(windows)]

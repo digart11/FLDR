@@ -20,6 +20,8 @@ pub enum FsChange {
 }
 
 pub enum BgResult {
+    #[cfg(windows)]
+    ClipboardFile { tab: TabId, result: Result<PathBuf, String> },
     FolderSizeUpdate { tab: TabId, generation: u64, report: crate::folder_size::SizeReport },
     FolderStatsExpire(u64),
     FolderStatsLoaded(Option<crate::folder_stats::DiskCache>),

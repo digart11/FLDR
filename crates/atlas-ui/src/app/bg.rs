@@ -1457,6 +1457,22 @@ impl App {
                         op.auto_show_popup = true;
                     }
                 }
+                #[cfg(windows)]
+                BgResult::ClipboardFile { tab, result } => {
+                    match result {
+                        Ok(path) => {
+                            self.invalidate_folder_stats(Some(&path));
+                            if self.tab_data_for(tab).and_then(|t| t.location.fs_dir()) == path.parent() {
+                                self.pending_select = Some((tab, path.clone()));
+                            }
+                            if let Some(parent) = path.parent() {
+                                refresh_after_drain.extend(self.affected_tabs_for_path(&parent.to_path_buf()));
+                            }
+                        }
+                        Err(error) => self.toast_error(error),
+                    }
+                    info.notify_all = true;
+                }
                 BgResult::OpComplete {
                     id,
                     result,

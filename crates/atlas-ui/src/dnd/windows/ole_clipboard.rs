@@ -265,3 +265,23 @@ pub(crate) fn has_file_format() -> bool {
     unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(
         windows::Win32::System::Ole::CF_HDROP.0 as u32).is_ok() }
 }
+
+fn available(format: u16) -> bool {
+    format != 0 && unsafe {
+        windows::Win32::System::DataExchange::IsClipboardFormatAvailable(format.into()).is_ok()
+    }
+}
+
+pub(crate) fn offers_files() -> bool {
+    has_file_format() || available(super::clipboard_formats::cf_shell_id_list())
+        || available(super::clipboard_formats::cf_file_descriptor_w())
+}
+
+pub(crate) fn offers_image() -> bool {
+    use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5};
+    [cf_png(), CF_DIBV5.0, CF_DIB.0, CF_BITMAP.0].into_iter().any(available)
+}
+
+pub(crate) fn offers_content() -> bool {
+    offers_image() || available(windows::Win32::System::Ole::CF_UNICODETEXT.0)
+}

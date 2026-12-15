@@ -126,6 +126,18 @@ pub(crate) struct MenuPrepaint {
 }
 
 impl MenuCanvas {
+    // Both panels address the same immutable logical row snapshot.
+    pub fn side(mut self, offset: usize) -> Self {
+        let shifted = |callback: RowCallback| -> RowCallback {
+            Rc::new(move |index, window, cx| callback(offset + index, window, cx))
+        };
+        self.id = ElementId::Name("ctx-native-canvas".into());
+        self.on_hover = shifted(self.on_hover);
+        self.on_activate = shifted(self.on_activate);
+        self.on_edit_shortcut = shifted(self.on_edit_shortcut);
+        self
+    }
+
     pub fn new(
         rows: Vec<MenuRow>,
         selected: Option<usize>,

@@ -2530,7 +2530,7 @@ impl App {
             ));
         }
         #[cfg(windows)]
-        if self.tab_data_for(focused).is_some_and(|tab| tab.location.fs_dir().is_some()) {
+        if self.can_paste_shortcuts() {
             files.push(CommandDef::new("files.paste-shortcut", rust_i18n::t!("cmd_paste_shortcut_title"),
                 rust_i18n::t!("cmd_paste_shortcut_desc"), AtlasIcon::Copy, Action::PasteShortcutFocused));
         }

@@ -25,20 +25,26 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::*;
 
 /// Create a real Shell link without replacing a pre-existing destination.
-pub(crate) fn create_shortcut(source: PathBuf, destination: PathBuf) -> Result<PathBuf, OpError> {
+pub(crate) fn create_shortcut(source: PathBuf, destination: PathBuf, suffix: String) -> Result<PathBuf, OpError> {
     let error_path = source.clone();
     std::thread::spawn(move || {
         let run = || -> Result<PathBuf, OpError> {
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
                 .map_err(|error| OpError { path: source.clone(), kind: error_kind(&error) })?;
             let _apartment = Apartment;
+            if !source.is_absolute() || !destination.is_absolute() {
+                return Err(OpError { path: source.clone(), kind: OpErrorKind::Msg(
+                    std::io::Error::from(std::io::ErrorKind::InvalidInput).to_string()) });
+            }
+            std::fs::metadata(&source).map_err(|e| OpError {
+                path: source.clone(), kind: OpErrorKind::Msg(e.to_string()),
+            })?;
             let name = source.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_else(|| {
                 // A copied drive root has no file_name; a literal `C:\` is not
                 // a valid Windows filename for its link.
                 let label: String = source.to_string_lossy().chars().filter(|ch| ch.is_alphanumeric()).collect();
                 if label.is_empty() { "Drive".into() } else { label.into() }
             });
-            let suffix = rust_i18n::t!("shortcut_filename_suffix");
             let mut counter = 1u32;
             let target = loop {
                 let mut link_name = name.clone();
@@ -58,10 +64,10 @@ pub(crate) fn create_shortcut(source: PathBuf, destination: PathBuf) -> Result<P
             let save = || -> windows::core::Result<()> {
                 unsafe {
                     let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL)?;
-                    link.SetPath(PCWSTR(wide(source.as_os_str()).as_ptr()))?;
-                    if let Some(parent) = source.parent() { link.SetWorkingDirectory(PCWSTR(wide(parent.as_os_str()).as_ptr()))?; }
+                    link.SetPath(PCWSTR(wide_path(&source).as_ptr()))?;
+                    if let Some(parent) = source.parent() { link.SetWorkingDirectory(PCWSTR(wide_path(parent).as_ptr()))?; }
                     let persistence: windows::Win32::System::Com::IPersistFile = link.cast()?;
-                    persistence.Save(PCWSTR(wide(target.as_os_str()).as_ptr()), true)
+                    persistence.Save(PCWSTR(wide_path(&target).as_ptr()), true)
                 }
             };
             if let Err(error) = save() {
@@ -1570,16 +1576,20 @@ mod tests {
         let fixture = Fixture::new();
         let source = fixture.0.join("source with spaces.txt");
         std::fs::write(&source, b"shortcut target").unwrap();
-        let first = create_shortcut(source.clone(), fixture.0.clone()).unwrap();
+        let first = create_shortcut(source.clone(), fixture.0.clone(), "Shortcut".into()).unwrap();
+        let folder = fixture.0.join("Folder 雪");
+        std::fs::create_dir(&folder).unwrap();
+        let folder_link = create_shortcut(folder.clone(), fixture.0.clone(), "Shortcut".into()).unwrap();
+        assert!(create_shortcut(fixture.0.join("missing"), fixture.0.clone(), "Shortcut".into()).is_err());
         let bytes = std::fs::read(&first).unwrap();
-        let second = create_shortcut(source.clone(), fixture.0.clone()).unwrap();
+        let second = create_shortcut(source.clone(), fixture.0.clone(), "Shortcut".into()).unwrap();
         assert_ne!(first, second);
         assert!(second.file_name().unwrap().to_string_lossy().ends_with(" (2).lnk"));
         assert_eq!(std::fs::read(&first).unwrap(), bytes);
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
             let _apartment = Apartment;
-            for path in [first, second] {
+            for (path, expected) in [(first, &source), (second, &source), (folder_link, &folder)] {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL).unwrap();
                 let persistence: windows::Win32::System::Com::IPersistFile = link.cast().unwrap();
                 persistence.Load(PCWSTR(wide(path.as_os_str()).as_ptr()), windows::Win32::System::Com::STGM_READ).unwrap();
@@ -1587,7 +1597,7 @@ mod tests {
                 link.GetPath(&mut buffer, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).unwrap();
                 let length = buffer.iter().position(|&unit| unit == 0).unwrap();
                 let resolved = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
-                assert_eq!(resolved, source);
+                assert_eq!(&resolved, expected);
             }
         }
     }
