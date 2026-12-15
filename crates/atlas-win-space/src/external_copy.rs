@@ -673,15 +673,36 @@ fn forget_for_native(root: &Path, intent: Intent) -> Dispatch {
 }
 
 pub fn recover(intent: &Intent, stop: &AtomicBool) -> Outcome {
-    Connection::discover().map_or_else(
+    let mut result = Connection::discover().map_or_else(
         |_| unknown("External Copy status unavailable."),
         |pipe| watch(&pipe, intent, stop, false),
-    )
+    );
+    // Diagnostic only. Never accept ownership, a destination or completion
+    // from a log file. Require the same request and a validated unknown reply.
+    if result.state == State::Unknown {
+        if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+            let logs = PathBuf::from(root).join("digART Copy Manager").join("Logs").join("ExternalTransferV2");
+            if let Some(detail) = historical_detail(&logs, intent) { result.detail = detail; }
+        }
+    }
+    result
+}
+
+fn historical_detail(logs: &Path, intent: &Intent) -> Option<String> {
+    let saved = load_file(&logs.join(format!("{}.request", intent.id))).ok()?;
+    if saved.frame(SUBMIT).ok()? != intent.frame(SUBMIT).ok()? { return None; }
+    let mut bytes = Vec::new();
+    fs::File::open(logs.join(format!("{}.result", intent.id))).ok()?
+        .take((LIMIT + 1) as u64).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > LIMIT { return None; }
+    let reply = parse_reply(&bytes, Some(intent)).ok()?;
+    (reply.state == State::Unknown && !reply.detail.is_empty()).then_some(reply.detail)
 }
 
 fn watch(pipe: &Connection, intent: &Intent, stop: &AtomicBool, mut owned: bool) -> Outcome {
     let mut last_contact = Instant::now();
     let mut cancel_sent = false;
+    let mut latest = None;
     loop {
         let response = if !cancel_sent && stop.load(Ordering::Acquire) {
             pipe.cancel(intent).inspect(|_| cancel_sent = true)
@@ -697,7 +718,12 @@ fn watch(pipe: &Connection, intent: &Intent, stop: &AtomicBool, mut owned: bool)
                 return unknown("Copy Manager gave inconsistent status for an owned transfer.");
             }
             Ok(result) if result.state != State::Unknown => return result,
+            Ok(result) if !result.detail.is_empty() || !result.items.is_empty() => {
+                if last_contact.elapsed() >= Duration::from_secs(6) { return result; }
+                latest = Some(result);
+            }
             _ if last_contact.elapsed() >= Duration::from_secs(6) => {
+                if let Some(result) = latest { return result; }
                 return unknown(format!(
                     "Copy status is unresolved. Request {}. A native copy was not started.",
                     intent.id
@@ -725,6 +751,18 @@ mod tests {
         assert_eq!(intent.id.len(), 38);
         assert!(intent.id.starts_with('{') && intent.id.ends_with('}'));
         assert!(reserve(&root, &intent).unwrap());
+        let request = root.join(format!("{}.request", intent.id));
+        let result = root.join(format!("{}.result", intent.id));
+        fs::write(&request, intent.frame(SUBMIT).unwrap()).unwrap();
+        let mut response = header(10);
+        put_text(&mut response, "publication failed".encode_utf16()).unwrap();
+        response.extend(0u32.to_le_bytes());
+        fs::write(&result, response).unwrap();
+        assert_eq!(historical_detail(&root, &intent).as_deref(), Some("publication failed"));
+        fs::write(&request, b"invalid").unwrap();
+        assert!(historical_detail(&root, &intent).is_none());
+        fs::remove_file(request).unwrap();
+        fs::remove_file(result).unwrap();
         let loaded = pending(&root).unwrap().pop().unwrap();
         assert_eq!(
             (loaded.id, loaded.sources, loaded.directory, loaded.moving),

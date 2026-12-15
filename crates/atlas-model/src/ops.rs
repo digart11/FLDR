@@ -176,6 +176,8 @@ impl std::fmt::Display for OpError {
 /// application inverse; native merge/replacement callbacks provide no such proof.
 #[derive(Debug, Clone, Default)]
 pub struct TransferReport {
+    /// Historical status only. No new filesystem activity was reported.
+    pub recovery_notice: Option<String>,
     /// Lab recovery record to acknowledge after normal UI completion.
     #[cfg(feature = "external-transfer-lab")]
     pub external_copy_receipt: Option<PathBuf>,
@@ -257,6 +259,7 @@ pub struct OpState {
 }
 
 pub struct OperationManager {
+    pub recovery_notices: Vec<String>,
     pub undo_stack: UndoStack,
     pub clipboard: Option<ClipboardState>,
     pub active_ops: HashMap<u64, OpState>,
@@ -266,6 +269,7 @@ pub struct OperationManager {
 impl Default for OperationManager {
     fn default() -> Self {
         Self {
+            recovery_notices: Vec::new(),
             undo_stack: UndoStack::default(),
             clipboard: None,
             active_ops: HashMap::new(),

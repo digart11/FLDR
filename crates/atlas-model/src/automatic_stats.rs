@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn unchanged_idle_viewports_do_not_rearm_but_settings_and_active_cancellation_do() {
         let mut wake = ObservationWake::default();
-        let mut s = Settings::default();
+        let mut s = Settings { automatic_folder_statistics: true, ..Settings::default() };
         assert!(wake.update(true, false, &s));
         for _ in 0..100 {
             assert!(!wake.update(false, false, &s));

@@ -93,6 +93,17 @@ pub fn enumerate(path: &Path, mut emit: impl FnMut(DirectoryEntry)) -> io::Resul
     enumerate_while(path, |entry| { emit(entry); true })
 }
 
+/// Shared by logical folder statistics and Disk Analyzer. Never descend into
+/// reparse points or open entries which could recall cloud content.
+pub fn skip_statistics_entry(attributes: u32) -> bool {
+    attributes & 0x400 != 0 || attributes_require_hydration(attributes)
+}
+
+pub enum StatisticsItem {
+    Entry(DirectoryEntry),
+    Files { files: u64, bytes: u64 },
+}
+
 /// Resumable metadata enumeration for post-order statistics. The caller shares
 /// one 64 KiB scratch page between cursors; each cursor retains only its decoded
 /// current page. OPEN_REPARSE_POINT prevents entering a substituted final link.
@@ -120,30 +131,52 @@ impl StatisticsCursor {
             (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), std::mem::size_of_val(&tag) as u32) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if tag.FileAttributes & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0 {
+        if skip_statistics_entry(tag.FileAttributes) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Directory became a reparse/offline entry"));
         }
         Ok(Self { handle, first: true, done: false, entries: std::collections::VecDeque::new() })
     }
 
     pub fn next_entry(&mut self, scratch: &mut [u64]) -> Option<io::Result<DirectoryEntry>> {
-        loop {
-            if let Some(entry) = self.entries.pop_front() { return Some(Ok(entry)); }
-            if self.done { return None; }
-            let result = self.read_page(scratch);
-            if let Err(error) = result { self.done = true; return Some(Err(error)); }
-        }
+        self.next_item(scratch, |_, _| false).map(|item| item.map(|item| match item {
+            StatisticsItem::Entry(entry) => entry,
+            StatisticsItem::Files { .. } => unreachable!("folding disabled"),
+        }))
     }
 
-    fn read_page(&mut self, scratch: &mut [u64]) -> io::Result<()> {
-        let page = read_directory_page(self.handle.0, scratch, self.first)?;
-        self.first = false;
-        let Some(bytes) = page else { self.done = true; return Ok(()); };
-        // Reuse the bounded queue allocation between pages. Never expose a
-        // partially validated page after a parser error.
-        let result = parse_directory_records(bytes, &mut |entry| self.entries.push_back(entry));
-        if result.is_err() { self.entries.clear(); }
-        result
+    /// Fold regular files from one validated page, before allocating names.
+    /// Remaining entries retain their order. Every child directory still gets
+    /// its own verified handle, independent subtotal and cancellation checks.
+    pub fn next_item(&mut self, scratch: &mut [u64], mut eligible: impl FnMut(&[u8], u64) -> bool)
+        -> Option<io::Result<StatisticsItem>>
+    {
+        loop {
+            if let Some(entry) = self.entries.pop_front() { return Some(Ok(StatisticsItem::Entry(entry))); }
+            if self.done { return None; }
+            let page = read_directory_page(self.handle.0, scratch, self.first);
+            self.first = false;
+            let bytes = match page {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => { self.done = true; return None; }
+                Err(e) => { self.done = true; return Some(Err(e)); }
+            };
+            let (mut files, mut total) = (0u64, 0u64);
+            let result = parse_records_with_fold(bytes, &mut |entry| self.entries.push_back(entry),
+                |name, attributes, size| {
+                    if attributes & 0x10 != 0 || skip_statistics_entry(attributes) || !eligible(name, size) {
+                        return false;
+                    }
+                    files += 1;
+                    total = total.saturating_add(size);
+                    true
+                });
+            if let Err(error) = result {
+                self.entries.clear();
+                self.done = true;
+                return Some(Err(error));
+            }
+            if files != 0 { return Some(Ok(StatisticsItem::Files { files, bytes: total })); }
+        }
     }
 }
 
@@ -207,6 +240,11 @@ fn enumerate_handle(handle: HANDLE, scratch: &mut [u64], mut emit: impl FnMut(Di
 }
 
 fn parse_directory_records(bytes: &[u8], emit: &mut impl FnMut(DirectoryEntry)) -> io::Result<()> {
+    parse_records_with_fold(bytes, emit, |_, _, _| false)
+}
+
+fn parse_records_with_fold(bytes: &[u8], emit: &mut impl FnMut(DirectoryEntry),
+    mut fold: impl FnMut(&[u8], u32, u64) -> bool) -> io::Result<()> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -229,23 +267,31 @@ fn parse_directory_records(bytes: &[u8], emit: &mut impl FnMut(DirectoryEntry)) 
         {
             return Err(invalid());
         }
-        let utf16: Vec<u16> = data[88..end]
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        if utf16 != [46] && utf16 != [46, 46] {
-            if utf16.iter().any(|unit| matches!(*unit, 0 | 47 | 58 | 92)) {
+        let raw = &data[88..end];
+        let size = i64::from_le_bytes(data[40..48].try_into().unwrap()).max(0) as u64;
+        if fold(raw, u32_at(56), size) {
+            if raw.is_empty() || raw.chunks_exact(2).any(|c| c[1] == 0 && matches!(c[0], 0 | 47 | 58 | 92)) {
                 return Err(invalid());
             }
-            emit(DirectoryEntry {
-                name: std::ffi::OsString::from_wide(&utf16),
-                attributes: u32_at(56),
-                size: i64::from_le_bytes(data[40..48].try_into().unwrap()).max(0) as u64,
-                modified: i64::from_le_bytes(data[24..32].try_into().unwrap()),
-                changed: i64::from_le_bytes(data[32..40].try_into().unwrap()),
-                file_id: data[72..88].try_into().unwrap(),
-                reparse_tag: u32_at(68),
-            });
+        } else {
+            let utf16: Vec<u16> = data[88..end]
+                .chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                .collect();
+            if utf16 != [46] && utf16 != [46, 46] {
+                if utf16.iter().any(|unit| matches!(*unit, 0 | 47 | 58 | 92)) {
+                    return Err(invalid());
+                }
+                emit(DirectoryEntry {
+                    name: std::ffi::OsString::from_wide(&utf16),
+                    attributes: u32_at(56),
+                    size,
+                    modified: i64::from_le_bytes(data[24..32].try_into().unwrap()),
+                    changed: i64::from_le_bytes(data[32..40].try_into().unwrap()),
+                    file_id: data[72..88].try_into().unwrap(),
+                    reparse_tag: u32_at(68),
+                });
+            }
         }
         if next == 0 {
             return Ok(());
@@ -1061,5 +1107,59 @@ mod tests {
         drop(watcher);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         std::fs::remove_dir(&root).unwrap();
+    }
+}
+
+/// A one-shot subtree notification. Never reset it: any signal or wait error
+/// permanently disqualifies the snapshot. No thread or callback is needed.
+#[derive(Debug)]
+pub struct StatisticsWatch {
+    notification: HANDLE,
+    identity: (u64, [u8; 16]),
+}
+
+static WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl StatisticsWatch {
+    fn identity(cursor: &StatisticsCursor) -> Option<(u64, [u8; 16])> {
+        let mut id: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandleEx(cursor.handle.0, FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(), std::mem::size_of_val(&id) as u32) };
+        (ok != 0).then_some((id.VolumeSerialNumber, id.FileId.Identifier))
+    }
+
+    pub fn arm(path: &Path, cursor: &StatisticsCursor) -> Option<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let identity = Self::identity(cursor)?;
+        WATCHES.fetch_update(Relaxed, Relaxed, |n| (n < 64).then_some(n + 1)).ok()?;
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SECURITY;
+        let notification = unsafe { FindFirstChangeNotificationW(wide(path).as_ptr(), 1, filter) };
+        if notification == INVALID_HANDLE_VALUE {
+            WATCHES.fetch_sub(1, Relaxed);
+            return None;
+        }
+        let watch = Self { notification, identity };
+        watch.valid_for(path).then_some(watch)
+    }
+
+    pub fn unchanged(&self) -> bool {
+        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.notification, 0)
+            == windows_sys::Win32::Foundation::WAIT_TIMEOUT }
+    }
+
+    pub fn valid_for(&self, path: &Path) -> bool {
+        // Reopen with LIST_DIRECTORY and OPEN_REPARSE_POINT. A renamed or
+        // inaccessible root must never inherit another directory's totals.
+        StatisticsCursor::open(path).ok().and_then(|c| Self::identity(&c)) == Some(self.identity)
+            && self.unchanged()
+    }
+}
+
+impl Drop for StatisticsWatch {
+    fn drop(&mut self) {
+        unsafe { FindCloseChangeNotification(self.notification); }
+        WATCHES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }

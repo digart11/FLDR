@@ -158,3 +158,19 @@ impl Drop for BackgroundStatisticsPriority {
         if self.0 { unsafe { SetThreadPriority(GetCurrentThread(), 0x00020000); } }
     }
 }
+
+/// Worker-only eligibility check. No device opens or elevation.
+pub fn local_statistics_ntfs(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return false };
+    let drive = [u16::from(letter), 58, 92, 0];
+    if unsafe { GetDriveTypeW(drive.as_ptr()) } != 3 { return false; }
+    let mut volume = [0u16; 32768];
+    if unsafe { GetVolumePathNameW(super::wide(path.as_os_str()).as_ptr(), volume.as_mut_ptr(), volume.len() as u32) } == 0 {
+        return false;
+    }
+    use std::os::windows::ffi::OsStringExt;
+    let Some(end) = volume.iter().position(|u| *u == 0) else { return false };
+    super::mft_space::supported(Path::new(&std::ffi::OsString::from_wide(&volume[..end])))
+}

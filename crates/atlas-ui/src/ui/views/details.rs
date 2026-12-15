@@ -471,8 +471,18 @@ impl App {
                         .and_then(|ts| ts.entries.get(entry_idx))
                 })
                 .map(|entry| {
+                    use atlas_model::folder_stats::SizeCell;
+                    let mut name = entry.name.to_string();
+                    if entry.kind() == FileKind::Dir {
+                        let status = match self.context_info.stats.cell(&entry.path(), std::time::Instant::now()) {
+                            SizeCell::Cached(_) => Some("info_stats_cached"),
+                            SizeCell::Partial(_) => Some("info_stats_incomplete"),
+                            _ => None,
+                        };
+                        if let Some(key) = status { name.push_str(&format!(" — {}", rust_i18n::t!(key))); }
+                    }
                     (
-                        entry.name.to_string(),
+                        name,
                         entry.path(),
                         matches!(entry.kind(), FileKind::Dir),
                         entry.size(),

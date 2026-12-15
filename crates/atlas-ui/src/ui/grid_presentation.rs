@@ -16,7 +16,7 @@ pub(crate) fn folder_label(kind: &FileKind, shortcut: bool, side: f32, zoom: f32
     }
     #[test] fn labels_require_real_folder_readable_icon_and_existing_values() {
         assert_eq!(folder_label(&FileKind::Dir,false,64.,1.,SizeCell::Cached(42)).unwrap(),"42 B");
-        assert!(folder_label(&FileKind::Dir,false,64.,1.,SizeCell::Partial(42)).is_some());
+        assert_eq!(folder_label(&FileKind::Dir,false,64.,1.,SizeCell::Partial(42)).unwrap(),"42 B");
         assert!(folder_label(&FileKind::Dir,false,64.,1.,SizeCell::Exact(0)).is_some());
         for state in [SizeCell::Unknown,SizeCell::Calculating,SizeCell::Stale,SizeCell::Failed,SizeCell::Cancelled] { assert!(folder_label(&FileKind::Dir,false,64.,1.,state).is_none()); }
         for zoom in [1.,1.25,1.5,2.] { assert!(folder_label(&FileKind::Dir,false,55.*zoom,zoom,SizeCell::Exact(1)).is_none());assert!(folder_label(&FileKind::Dir,false,64.*zoom,zoom,SizeCell::Exact(1)).is_some()); }

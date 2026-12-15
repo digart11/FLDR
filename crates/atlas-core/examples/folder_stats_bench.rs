@@ -1,4 +1,5 @@
 //! Disposable, deterministic scanner benchmark. No release build is required.
+//! --tree <Cargo profile directory> measures .fingerprint, its parent, then repeat.
 //! --create <new-root> creates fixtures; <root> scans the same fixtures seven times.
 #![allow(unsafe_code)]
 use std::{alloc::{GlobalAlloc, Layout, System}, path::Path, sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, time::Instant};
@@ -54,13 +55,15 @@ fn create(root: &Path) -> std::io::Result<()> {
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(windows)]
+    if args.len() == 3 && args[1] == "--tree" { return tree(Path::new(&args[2])); }
     if args.len() == 3 && args[1] == "--create" { create(Path::new(&args[2])).unwrap(); return; }
     assert_eq!(args.len(), 2, "usage: folder_stats_bench [--create] <fixture-root>");
     let root = Path::new(&args[1]);
     assert_eq!(std::fs::read(root.join("fixture-version")).unwrap(), b"fileop-folder-stats-v1");
     println!("workload,mode,run,wall_us,cpu_us,allocations,peak_extra_heap_bytes,files,folders,bytes,descendants");
     for workload in ["small", "nested"] {
-        for automatic in [false, true] {
+        for mode in ["raw", "manual-reference", "manual", "automatic"] {
             for run in 0..8 { // Run zero warms caches; omit it from the output.
                 let path = root.join(workload);
                 let cancel = AtomicBool::new(false);
@@ -70,8 +73,14 @@ fn main() {
                 PEAK.store(live, Relaxed);
                 let cpu = cpu_ns();
                 let wall = Instant::now();
-                let report = if automatic {
+                let report = if mode == "automatic" {
                     atlas_core::fs::folder_size::scan_automatic(vec![path], &cancel, 1, |_| {}, |_| { descendants.fetch_add(1, Relaxed); })
+                } else if mode == "manual-reference" {
+                    atlas_core::fs::folder_size::scan_with_stats(vec![path], &cancel,
+                        |p| atlas_core::vault::is_private_path(p) || atlas_core::vault::live::is_private(p),
+                        |_| {}, |_| { descendants.fetch_add(1, Relaxed); })
+                } else if mode == "manual" {
+                    atlas_core::fs::folder_size::scan_manual(vec![path], &cancel, |_| {}, |_| { descendants.fetch_add(1, Relaxed); })
                 } else {
                     atlas_core::fs::folder_size::scan_with_stats(vec![path], &cancel, |_| false, |_| {}, |_| { descendants.fetch_add(1, Relaxed); })
                 };
@@ -82,8 +91,41 @@ fn main() {
                 assert!(report.done && !report.cancelled && report.errors == 0 && report.skipped == 0, "{report:?}");
                 let expected = if workload == "small" { (12_000, 0, 384_000, 1) } else { (4096, 264, 67_584, 265) };
                 assert_eq!((report.files, report.folders, report.bytes, descendants.load(Relaxed)), expected);
-                if run > 0 { println!("{workload},{},{run},{elapsed},{cpu},{allocs},{peak},{},{},{},{}", if automatic { "automatic" } else { "raw" }, report.files, report.folders, report.bytes, descendants.load(Relaxed)); }
+                if run > 0 { println!("{workload},{},{run},{elapsed},{cpu},{allocs},{peak},{},{},{},{}", mode, report.files, report.folders, report.bytes, descendants.load(Relaxed)); }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+fn tree(root: &Path) {
+    use atlas_model::folder_stats::{Cache, Inbox};
+    use std::cell::RefCell;
+    let mut cache = Cache::default();
+    for path in [root.join(".fingerprint"), root.to_owned(), root.to_owned()] {
+        let paths = vec![path.clone()];
+        let live = LIVE.load(Relaxed);
+        PEAK.store(live, Relaxed);
+        let cpu = cpu_ns();
+        let wall = Instant::now();
+        let before = cache.revision;
+        let reuse = atlas_core::fs::folder_size::Reuse::from_cache(&mut cache);
+        let invalidations = cache.revision - before;
+        let ticket = cache.calculate(&paths, Instant::now()).unwrap();
+        let inbox = RefCell::new(Inbox::new(&paths));
+        let mut drain = |_| {
+            for stats in inbox.borrow_mut().drain() {
+                cache.publish(ticket, stats, Instant::now());
+            }
+        };
+        let cancel = AtomicBool::new(false);
+        let report = atlas_core::fs::folder_size::calculate(paths, &cancel, &reuse,
+            &mut drain, |s| inbox.borrow_mut().push(s));
+        let (opens, hits) = (reuse.enumerated.load(Relaxed), reuse.hits.load(Relaxed));
+        cache.finish_missing(ticket, false, Instant::now());
+        assert!(report.done && !report.cancelled && report.errors == 0 && report.skipped == 0, "{report:?}");
+        println!("{} elapsed_us={} cpu_us={} extra_peak={} live={} enumerated={} hits={} invalidations={} files={} dirs={} bytes={}",
+            path.display(), wall.elapsed().as_micros(), (cpu_ns()-cpu)/1000,
+            PEAK.load(Relaxed).saturating_sub(live), LIVE.load(Relaxed), opens, hits, invalidations, report.files, report.folders, report.bytes);
     }
 }

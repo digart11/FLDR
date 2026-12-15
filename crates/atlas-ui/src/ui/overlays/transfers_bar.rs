@@ -40,6 +40,11 @@ impl App {
         let view = cx.entity();
 
         let mut rows = v_flex().gap_2();
+        if self.show_local_transfers {
+            for notice in &self.state.ops.recovery_notices {
+                rows = rows.child(div().text_xs().text_color(muted).child(notice.clone()));
+            }
+        }
         let mut local: Vec<_> = self.state.ops.active_ops.iter().collect();
         local.sort_unstable_by_key(|(id, _)| **id);
         for (id, op) in local {

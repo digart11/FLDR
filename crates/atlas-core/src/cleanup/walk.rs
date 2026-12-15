@@ -16,7 +16,10 @@ use std::{
 };
 
 const MAX_DEPTH: usize = 128;
-const UNSAFE_ATTRIBUTES: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
+#[cfg(windows)]
+use atlas_win_space::directory::skip_statistics_entry;
+#[cfg(not(windows))]
+fn skip_statistics_entry(attributes: u32) -> bool { attributes & 0x400 != 0 }
 
 pub(super) struct Control {
     pub cancel: Arc<AtomicBool>,
@@ -27,6 +30,8 @@ pub(super) struct Control {
 
 struct Shared<'a> {
     builder: Mutex<TreeBuilder>,
+    #[cfg(windows)]
+    local_ntfs: bool,
     control: &'a Control,
 }
 
@@ -42,7 +47,28 @@ impl Shared<'_> {
 }
 
 #[cfg(windows)]
-fn read_dir(path: &Path, mut emit: impl FnMut(&str, bool, u32, u64)) -> std::io::Result<()> {
+fn read_dir(path: &Path, shared: &Shared<'_>, folded: &mut (u64, u64), mut emit: impl FnMut(&str, bool, u32, u64)) -> std::io::Result<()> {
+    // The analyzer already folds small logical file lengths into a directory.
+    // Keep large files individually addressable and retain its own tree policy.
+    if shared.local_ntfs {
+        use atlas_win_space::directory::{StatisticsCursor, StatisticsItem};
+        let mut cursor = StatisticsCursor::open(path)?;
+        let mut scratch = vec![0; 64 * 1024 / 8];
+        while shared.proceed() {
+            match cursor.next_item(&mut scratch, |name, size| {
+                size < FILE_KEEP && crate::fs::folder_size::ordinary_file(name)
+            }).transpose()? {
+                Some(StatisticsItem::Files { bytes, files }) => {
+                    folded.0 = folded.0.saturating_add(bytes);
+                    folded.1 += files;
+                }
+                Some(StatisticsItem::Entry(e)) => emit(&e.name.to_string_lossy(),
+                    e.attributes & 0x10 != 0, e.attributes, e.size),
+                None => break,
+            }
+        }
+        return Ok(());
+    }
     atlas_win_space::directory::enumerate_while(path, |e| {
         emit(
             &e.name.to_string_lossy(),
@@ -54,7 +80,7 @@ fn read_dir(path: &Path, mut emit: impl FnMut(&str, bool, u32, u64)) -> std::io:
     })
 }
 #[cfg(not(windows))]
-fn read_dir(path: &Path, mut emit: impl FnMut(&str, bool, u32, u64)) -> std::io::Result<()> {
+fn read_dir(path: &Path, _shared: &Shared<'_>, _folded: &mut (u64, u64), mut emit: impl FnMut(&str, bool, u32, u64)) -> std::io::Result<()> {
     for entry in std::fs::read_dir(path)? {
         let Ok(entry) = entry else { continue };
         let Ok(meta) = entry.metadata() else { continue };
@@ -81,8 +107,9 @@ fn visit<'s>(shared: &'s Shared<'s>, scope: &rayon::Scope<'s>, path: PathBuf, id
     let mut kept: Vec<(String, u64)> = Vec::new();
     let (mut loose_bytes, mut loose_files, mut skipped) = (0u64, 0u64, 0u64);
     let (mut files, mut bytes) = (0u64, 0u64);
-    let result = read_dir(&path, |name, directory, attributes, size| {
-        if attributes & UNSAFE_ATTRIBUTES != 0 {
+    let mut folded = (0, 0);
+    let result = read_dir(&path, shared, &mut folded, |name, directory, attributes, size| {
+        if skip_statistics_entry(attributes) {
             skipped += 1;
         } else if directory {
             let child = path.join(name);
@@ -105,6 +132,10 @@ fn visit<'s>(shared: &'s Shared<'s>, scope: &rayon::Scope<'s>, path: PathBuf, id
             }
         }
     });
+    loose_bytes = loose_bytes.saturating_add(folded.0);
+    loose_files += folded.1;
+    bytes = bytes.saturating_add(folded.0);
+    files += folded.1;
     shared.control.files.fetch_add(files, Ordering::Relaxed);
     shared.control.bytes.fetch_add(bytes, Ordering::Relaxed);
     let children: Vec<u32> = {
@@ -144,6 +175,8 @@ pub(super) fn walk(
         .map_err(std::io::Error::other)?;
     let shared = Shared {
         builder: Mutex::new(TreeBuilder::new(FILE_KEEP)),
+        #[cfg(windows)]
+        local_ntfs: atlas_win_space::storage::local_statistics_ntfs(root),
         control,
     };
     std::thread::scope(|s| {

@@ -541,7 +541,7 @@ impl App {
             affected_tabs.extend(self.affected_tabs_for_path(&intent.directory));
             self.rt.spawn_blocking(move || {
                 let outcome = external_copy::recover(&intent, &cancel);
-                let report = external_copy_report(&intent.sources, Some(&intent), outcome);
+                let report = recovered_copy_report(&intent, outcome);
                 let _ = tx.send(atlas_model::app_state::BgResult::TransferComplete {
                     id, kind, origin: TransferOrigin::Menu, report,
                     affected_tabs: affected_tabs.into_iter().collect(),
@@ -1169,6 +1169,23 @@ fn external_copy_root() -> PathBuf {
 }
 
 #[cfg(all(windows, feature = "external-transfer-lab"))]
+fn recovered_copy_report(
+    intent: &atlas_win_space::external_copy::Intent,
+    outcome: atlas_win_space::external_copy::Outcome,
+) -> atlas_model::ops::TransferReport {
+    use atlas_win_space::external_copy::{ItemState, State};
+    if outcome.state == State::Unknown && outcome.items.iter().all(|item|
+        item.actual.is_none() && matches!(item.state, ItemState::NotProcessed | ItemState::Skipped | ItemState::Failed)) {
+        return atlas_model::ops::TransferReport {
+            recovery_notice: Some(format!("{} — {} — {}", intent.sources.first().map_or_else(
+                String::new, |p| p.display().to_string()), intent.id, outcome.detail)),
+            ..Default::default()
+        };
+    }
+    external_copy_report(&intent.sources, Some(intent), outcome)
+}
+
+#[cfg(all(windows, feature = "external-transfer-lab"))]
 fn external_copy_report(
     sources: &[PathBuf], intent: Option<&atlas_win_space::external_copy::Intent>,
     outcome: atlas_win_space::external_copy::Outcome,
@@ -1215,4 +1232,20 @@ fn external_copy_report(
         });
     }
     report
+}
+
+#[cfg(all(test, windows, feature = "external-transfer-lab"))]
+#[test]
+fn recovered_copy_preserves_unknown_and_delivers_mutations() {
+    use atlas_win_space::external_copy::{Intent, ItemResult, ItemState, Outcome, State};
+    let src = PathBuf::from(r"C:\source");
+    let intent = Intent::new(vec![src.clone()], PathBuf::from(r"C:\out"), false).unwrap();
+    let report = recovered_copy_report(&intent, Outcome { state: State::Unknown, items: vec![],
+        detail: "publication failed".into() });
+    assert!(report.recovery_notice.unwrap().contains("publication failed"));
+    assert!(report.errors.is_empty() && report.external_copy_receipt.is_none());
+    let report = recovered_copy_report(&intent, Outcome { state: State::Complete, detail: String::new(),
+        items: vec![ItemResult { source: src, actual: Some(intent.directory.join("source")), state: ItemState::Copied }] });
+    assert!(report.recovery_notice.is_none());
+    assert_eq!(report.completed.len(), 1);
 }

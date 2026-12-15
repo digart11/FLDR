@@ -6,14 +6,7 @@ pub fn is_scan_excluded(path: &Path) -> bool {
     if crate::vault::is_private_path(path) || crate::vault::live::is_private(path) { return true; }
     #[cfg(windows)]
     {
-        use std::sync::OnceLock;
-        static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
-        let roots = ROOTS.get_or_init(|| {
-            excluded_roots(
-                &std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()),
-                std::env::var("ProgramData").ok().as_deref(),
-            )
-        });
+        let roots = scan_roots();
         excluded_by(path, roots)
     }
     #[cfg(not(windows))]
@@ -96,11 +89,7 @@ mod tests {
 pub fn is_statistics_excluded(path: &Path) -> bool {
     if is_scan_excluded(path) || atlas_model::automatic_stats::protected_path(path) { return true; }
     #[cfg(windows)] {
-        use std::sync::OnceLock;
-        static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
-        let roots = ROOTS.get_or_init(|| ["WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
-            .into_iter().filter_map(std::env::var_os).filter(|p| !p.is_empty())
-            .map(|p| atlas_model::folder_stats::key(Path::new(&p)).as_os_str().to_string_lossy().to_lowercase()).collect());
+        let roots = statistics_roots();
         let key = atlas_model::folder_stats::key(path);
         // ASCII OS path components are case-insensitive; keep boundary checks.
         let text = key.as_os_str().to_string_lossy().to_lowercase();
@@ -109,4 +98,40 @@ pub fn is_statistics_excluded(path: &Path) -> bool {
         });
     }
     #[cfg(not(windows))] { false }
+}
+
+#[cfg(windows)]
+fn scan_roots() -> &'static [String] {
+    use std::sync::OnceLock;
+    static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
+    ROOTS.get_or_init(|| {
+        excluded_roots(
+            &std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()),
+            std::env::var("ProgramData").ok().as_deref(),
+        )
+    })
+}
+
+#[cfg(windows)]
+fn statistics_roots() -> &'static [String] {
+    use std::sync::OnceLock;
+    static ROOTS: OnceLock<Vec<String>> = OnceLock::new();
+    ROOTS.get_or_init(|| ["WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
+        .into_iter().filter_map(std::env::var_os).filter(|p| !p.is_empty())
+        .map(|p| atlas_model::folder_stats::key(Path::new(&p)).as_os_str().to_string_lossy().to_lowercase()).collect())
+}
+
+/// Called only for a canonical parent already accepted by is_statistics_excluded.
+/// A child may still be the start of a configured exclusion. Keep those parents
+/// and volume roots on the full per-path policy.
+#[cfg(windows)]
+pub(super) fn children_inherit_statistics_policy(parent: &Path) -> bool {
+    let key = atlas_model::folder_stats::key(parent);
+    if key.parent().is_none() { return false; }
+    let mut prefix = normalized(parent);
+    prefix.push('\\');
+    let mut keyed = key.as_os_str().to_string_lossy().to_lowercase();
+    keyed.push('\\');
+    !scan_roots().iter().any(|root| root.starts_with(&prefix))
+        && !statistics_roots().iter().any(|root| root.starts_with(&keyed))
 }

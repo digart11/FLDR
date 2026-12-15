@@ -686,6 +686,19 @@ impl App {
             // Generic operation messages lack complete source/destination paths, so
             // invalidate conservatively rather than retain a known-stale total.
             match &result {
+                BgResult::TransferComplete { report, .. } if report.recovery_notice.is_some() => {}
+                BgResult::TransferComplete { kind, report, .. } if !report.cancelled
+                    && report.errors.is_empty() && report.sources_retained.is_empty()
+                    && !report.completed.is_empty() => {
+                    let mut changed = Vec::new();
+                    for (src, dst) in &report.completed {
+                        if *kind == atlas_model::ops::TransferKind::Move { changed.push(src.clone()); }
+                        changed.push(dst.clone());
+                    }
+                    self.invalidate_folder_stats_paths(&changed);
+                }
+                BgResult::PathsDeleted(paths) | BgResult::PathsRestored(paths) if !paths.is_empty() =>
+                    self.invalidate_folder_stats_paths(paths),
                 BgResult::OpComplete { .. } | BgResult::TransferComplete { .. }
                 | BgResult::PathsDeleted(_) | BgResult::PathsRestored(_) | BgResult::ConversionWake
                 | BgResult::ExtCommandDone { .. } => self.invalidate_folder_stats(None),
@@ -1555,6 +1568,12 @@ impl App {
                 } => {
                     self.state.ops.active_ops.remove(&id);
                     self.operation_feedback.borrow_mut().finish(id);
+                    if let Some(notice) = report.recovery_notice {
+                        tracing::warn!("external transfer recovery: {}", notice);
+                        self.state.ops.recovery_notices.push(notice);
+                        info.notify_all = true;
+                        continue;
+                    }
                     self.operation_feedback.borrow_mut().complete(report.completed.iter().map(|(_, dst)| dst.clone()), Instant::now());
                     for err in &report.errors {
                         tracing::error!("transfer: {}", err);

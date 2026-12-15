@@ -571,7 +571,7 @@ fn unsafe_entry(metadata: &fs::Metadata) -> bool {
     {
         use std::os::windows::fs::MetadataExt;
         // Reparse points and offline/recall-on-open/data-access files are not traversed.
-        metadata.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0
+        atlas_win_space::directory::skip_statistics_entry(metadata.file_attributes())
     }
     #[cfg(not(windows))]
     {

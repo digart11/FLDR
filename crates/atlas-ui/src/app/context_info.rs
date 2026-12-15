@@ -200,10 +200,8 @@ impl App {
         self.start_manual_folder_size(tab, paths, version, directories);
     }
     fn start_manual_folder_size(&mut self, tab: TabId, paths: Vec<PathBuf>, version: u64, directories: Vec<PathBuf>) {
-        for path in &paths {
-            if !directories.contains(path) { self.context_info.stats.invalidate(Some(path)); }
-        }
-        let Some(ticket) = self.context_info.stats.begin(&directories, Instant::now()) else { return; };
+        let reuse = atlas_core::fs::folder_size::Reuse::from_cache(&mut self.context_info.stats);
+        let Some(ticket) = self.context_info.stats.calculate(&directories, Instant::now()) else { return; };
         let inbox = Arc::new(Mutex::new(atlas_model::folder_stats::Inbox::new(&directories)));
         let work = size_job::dispatch(&mut self.context_info.scan, &mut self.context_info.next, Some((tab, paths, version)));
         let Some(Work { tab, generation, paths, cancel }) = work else { return; };
@@ -213,8 +211,7 @@ impl App {
         self.dirty_panes.extend(self.state.tab_states.keys().copied());
         let tx = self.tx.clone();
         self.rt.spawn_blocking(move || {
-            atlas_core::fs::folder_size::scan_with_stats(paths, &cancel,
-                |path| atlas_core::vault::is_private_path(path) || atlas_core::vault::live::is_private(path),
+            atlas_core::fs::folder_size::calculate(paths, &cancel, &reuse,
                 |report| { let _ = tx.send(BgResult::FolderSizeUpdate { tab, generation, report }); },
                 |stats| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(stats));
         });

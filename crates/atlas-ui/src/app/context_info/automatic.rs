@@ -301,6 +301,7 @@ impl App {
                 self.arm_automatic_statistics();
                 return;
             }
+            let reuse = atlas_core::fs::folder_size::Reuse::from_cache(&mut self.context_info.stats);
             let Some(ticket) = self.context_info.stats.begin_automatic(&paths, now) else {
                 return;
             };
@@ -326,10 +327,11 @@ impl App {
             self.context_info.automatic.running = true;
             let tx = self.tx.clone();
             self.rt.spawn_blocking(move || {
-                atlas_core::fs::folder_size::scan_automatic(
+                atlas_core::fs::folder_size::calculate_automatic(
                     paths,
                     &cancel,
                     concurrency,
+                    Some(&reuse),
                     |report| {
                         let _ = tx.send(BgResult::FolderSizeUpdate {
                             tab,

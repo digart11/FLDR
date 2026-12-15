@@ -74,6 +74,12 @@ pub enum State {
     Failed,
     Cancelled,
 }
+/// Session-only proof. No persisted snapshot can authorize skipping traversal.
+pub trait SubtreeProof: Send + Sync + std::fmt::Debug {
+    fn unchanged(&self) -> bool;
+    fn matches(&self, canonical: &Path, automatic: bool) -> bool;
+}
+
 #[derive(Clone, Debug)]
 pub struct DirectoryStats {
     pub path: PathBuf,
@@ -81,6 +87,7 @@ pub struct DirectoryStats {
     pub state: State,
     pub calculated_at: SystemTime,
     pub observed_at: Instant,
+    pub proof: Option<std::sync::Arc<dyn SubtreeProof>>,
 }
 impl DirectoryStats {
     pub fn new(path: PathBuf, report: SizeReport) -> Self {
@@ -101,6 +108,7 @@ impl DirectoryStats {
             state,
             calculated_at: SystemTime::now(),
             observed_at: Instant::now(),
+            proof: None,
         }
     }
 }
@@ -142,6 +150,8 @@ pub struct Entry {
     depth: usize,
 }
 pub struct Cache {
+    // Snapshot the eviction order once per batch. Recheck LRU touches lazily.
+    victims: Option<std::collections::BTreeSet<(bool, bool, bool, std::cmp::Reverse<usize>, u64, PathBuf)>>,
     entries: HashMap<PathBuf, Entry>,
     /// At most MAX_REQUEST_PATHS prior snapshots during an automatic refresh.
     fallbacks: HashMap<PathBuf, Entry>,
@@ -166,6 +176,7 @@ impl Default for Cache {
 impl Cache {
     pub fn new(capacity: usize, ttl: Duration) -> Self {
         Self {
+            victims: None,
             entries: HashMap::new(),
             fallbacks: HashMap::new(),
             capacity: capacity.max(MAX_REQUEST_PATHS),
@@ -190,6 +201,11 @@ impl Cache {
         self.clock.set(next);
         next
     }
+    fn rank(&self, path: &Path, entry: &Entry) -> (bool, bool, bool, std::cmp::Reverse<usize>, u64, PathBuf) {
+        let current = entry.generation == self.generation && self.active.is_some();
+        (self.visible.contains(path), entry.requested, current,
+            std::cmp::Reverse(if current { entry.depth } else { 0 }), entry.used.get(), path.to_owned())
+    }
     fn make_room(
         &mut self,
         path: &Path,
@@ -200,36 +216,30 @@ impl Cache {
         if self.entries.contains_key(path) || self.entries.len() < self.capacity {
             return true;
         }
-        let victim = self
-            .entries
-            .iter()
-            .filter(|(cached, entry)| {
-                !entry.pinned
-                    && (force_visible || !self.visible.contains(*cached))
-                    && (requested || !entry.requested)
-            })
-            .min_by_key(|(cached, entry)| {
-                let current = entry.generation == self.generation && self.active.is_some();
-                (
-                    self.visible.contains(*cached),
-                    entry.requested,
-                    current,
-                    std::cmp::Reverse(if current { entry.depth } else { 0 }),
-                    entry.used.get(),
-                )
-            })
-            .map(|(path, _)| path.clone());
-        if let Some(victim) = victim {
+        if self.victims.is_none() {
+            self.victims = Some(self.entries.iter().filter(|(_, e)| !e.pinned)
+                .map(|(p,e)| self.rank(p,e)).collect());
+        }
+        loop {
+            let Some(rank) = self.victims.as_ref().unwrap().first() else { return false };
+            if (!force_visible && rank.0) || (!requested && rank.1) { return false; }
+            let victim = &rank.5;
+            let current = self.entries.get(victim).filter(|e| !e.pinned).map(|e| self.rank(victim,e));
+            if current.as_ref() != Some(rank) {
+                let queue = self.victims.as_mut().unwrap();
+                queue.pop_first();
+                queue.extend(current);
+                continue;
+            }
             if let Some(depth) = depth {
-                let entry = &self.entries[&victim];
+                let entry = &self.entries[victim];
                 if entry.generation == self.generation && depth > entry.depth {
                     return false;
                 }
             }
-            self.entries.remove(&victim);
-            true
-        } else {
-            false
+            self.entries.remove(victim);
+            self.victims.as_mut().unwrap().pop_first();
+            return true;
         }
     }
     /// Protect a bounded visible working set. Extra panes/rows outside this budget
@@ -241,13 +251,14 @@ impl Cache {
     /// Result-driven sorting may change visible identities without user movement.
     /// Update protection without replenishing that unchanged viewport's admission budget.
     pub fn update_visible(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
-        self.visible.clear();
+        let old = std::mem::take(&mut self.visible);
         for path in paths {
             self.visible.insert(key(&path));
             if self.visible.len() >= self.capacity {
                 break;
             }
         }
+        if old != self.visible { self.victims = None; }
     }
     pub fn automatic_candidate(&self, path: &Path, now: Instant) -> bool {
         self.automatic_slots > 0
@@ -260,9 +271,27 @@ impl Cache {
     pub fn automatic_slots(&self) -> usize {
         self.automatic_slots
     }
+    /// Only armed, complete snapshots may be offered to a worker. The worker
+    /// still checks policy, identity and access on the canonical directory.
+    pub fn reusable(&mut self) -> HashMap<PathBuf, DirectoryStats> {
+        self.retire_changed();
+        self.entries.iter().filter(|(_,e)| !e.invalidated && e.stats.state == State::Completed
+            && e.stats.proof.is_some()).map(|(p,e)| (p.clone(),e.stats.clone())).collect()
+    }
+    fn retire_changed(&mut self) -> bool {
+        let dirty: Vec<_> = self.entries.iter().filter(|(_, e)| !e.invalidated
+            && e.stats.proof.as_ref().is_some_and(|p| !p.unchanged()))
+            .map(|(path, _)| path.clone()).collect();
+        if dirty.is_empty() { return false; }
+        for path in dirty { self.invalidate(Some(&path)); }
+        true
+    }
+    pub fn calculate(&mut self, paths: &[PathBuf], now: Instant) -> Option<Ticket> {
+        self.begin_request(paths, now, false, false)
+    }
     /// Explicit manual recalculation invalidates related older snapshots.
     pub fn begin(&mut self, paths: &[PathBuf], now: Instant) -> Option<Ticket> {
-        self.begin_request(paths, now, false)
+        self.begin_request(paths, now, false, true)
     }
     /// Computing an unknown/stale visible child is not a filesystem mutation.
     pub fn begin_automatic(&mut self, paths: &[PathBuf], now: Instant) -> Option<Ticket> {
@@ -272,13 +301,13 @@ impl Cache {
         {
             return None;
         }
-        self.begin_request(paths, now, true)
+        self.begin_request(paths, now, true, false)
     }
     fn begin_request(
         &mut self,
         paths: &[PathBuf],
         now: Instant,
-        automatic: bool,
+        automatic: bool, force: bool,
     ) -> Option<Ticket> {
         if self.active.is_some() || paths.len() > MAX_REQUEST_PATHS {
             return None;
@@ -293,11 +322,12 @@ impl Cache {
         }
         // Explicit recalculation makes related older snapshots suspect. In
         // particular, a refreshed child must not leave an older parent exact.
-        if !automatic {
+        if force {
             for path in &paths {
                 self.invalidate(Some(path));
             }
         }
+        self.victims = None;
         self.automatic = automatic;
         self.roots = paths.iter().cloned().collect();
         self.generation += 1;
@@ -310,7 +340,7 @@ impl Cache {
             if !self.make_room(&path, None, true, !automatic) {
                 return None;
             }
-            if automatic && self.entries.get(&path).is_some_and(|e|
+            if !force && self.entries.get(&path).is_some_and(|e|
                 matches!(e.stats.state, State::Completed | State::Partial)) {
                 if let Some(previous) = self.entries.remove(&path) { self.fallbacks.insert(path.clone(), previous); }
             }
@@ -377,10 +407,24 @@ impl Cache {
                         .as_ref()
                         .is_none_or(|changed| related(&path, changed))
             });
+        // A newly measured change is evidence against older ancestors, even
+        // when the filesystem event came from outside the watched viewport.
+        if stats.state == State::Completed && self.fallbacks.get(&path).is_some_and(|old| {
+            let a = &old.stats.report;
+            let b = &stats.report;
+            old.stats.state == State::Completed && (a.files,a.folders,a.bytes) != (b.files,b.folders,b.bytes)
+        }) {
+            for parent in path.ancestors().skip(1) {
+                if let Some(entry) = self.entries.get_mut(parent).filter(|e| e.generation < ticket.generation) {
+                    entry.invalidated = true;
+                    entry.stats.proof = None;
+                }
+            }
+        }
         let used = self.touch();
         let completed = now.min(stats.observed_at);
         self.entries.insert(
-            path,
+            path.clone(),
             Entry {
                 stats,
                 generation: ticket.generation,
@@ -395,6 +439,10 @@ impl Cache {
                 depth,
             },
         );
+        if self.victims.is_some() && !pinned {
+            let rank = self.rank(&path, &self.entries[&path]);
+            self.victims.as_mut().unwrap().insert(rank);
+        }
         self.revision += 1;
         true
     }
@@ -450,6 +498,7 @@ impl Cache {
         for (cached, entry) in self.entries.iter_mut().chain(self.fallbacks.iter_mut()) {
             if path.as_ref().is_none_or(|path| related(cached, path)) {
                 entry.invalidated = true;
+                entry.stats.proof = None;
                 entry.retry_after = None;
             }
         }
@@ -461,7 +510,7 @@ impl Cache {
     }
     /// Request a repaint at the freshness boundary without invalidating snapshots.
     pub fn expire(&mut self, now: Instant) -> bool {
-        let mut changed = false;
+        let mut changed = self.retire_changed();
         for entry in self.entries.values_mut() {
             if entry.retry_after.is_some_and(|at| at <= now) {
                 entry.retry_after = None;
@@ -537,6 +586,7 @@ impl Cache {
         self.revision += 1;
         if self.active == Some(ticket.generation) {
             self.active = None;
+            self.victims = None;
             self.roots.clear();
         }
     }
@@ -644,6 +694,7 @@ fn relative_depth<'a>(path: &Path, roots: impl Iterator<Item = &'a PathBuf>) -> 
 
 /// Bounded coalescing mailbox. Requested roots have priority over incidental children.
 pub struct Inbox {
+    depths: std::collections::BTreeSet<(usize, PathBuf)>,
     entries: HashMap<PathBuf, DirectoryStats>,
     requested: HashSet<PathBuf>,
 }
@@ -651,34 +702,25 @@ impl Inbox {
     pub fn new(requested: &[PathBuf]) -> Self {
         Self {
             entries: HashMap::new(),
+            depths: Default::default(),
             requested: requested.iter().map(|p| key(p)).collect(),
         }
     }
     pub fn push(&mut self, stats: DirectoryStats) {
         let path = key(&stats.path);
+        let depth = relative_depth(&path, self.requested.iter());
         if self.entries.len() >= CACHE_CAPACITY && !self.entries.contains_key(&path) {
-            let victim = self
-                .entries
-                .keys()
-                .filter(|p| !self.requested.contains(*p))
-                .max_by_key(|p| relative_depth(p, self.requested.iter()))
-                .cloned();
-            if let Some(victim) = victim {
-                if relative_depth(&path, self.requested.iter())
-                    > relative_depth(&victim, self.requested.iter())
-                {
-                    return;
-                }
-                self.entries.remove(&victim);
-            } else {
-                return;
-            }
+            if self.depths.last().is_none_or(|(d, _)| depth > *d) { return; }
+            let (_, victim) = self.depths.pop_last().unwrap();
+            self.entries.remove(&victim);
         }
+        if !self.requested.contains(&path) { self.depths.insert((depth, path.clone())); }
         self.entries.insert(path, stats);
     }
     pub fn drain(&mut self) -> Vec<DirectoryStats> {
+        self.depths.clear();
         let mut values: Vec<_> = self.entries.drain().map(|(_, value)| value).collect();
-        values.sort_by_key(|s| {
+        values.sort_by_cached_key(|s| {
             std::cmp::Reverse(relative_depth(&key(&s.path), self.requested.iter()))
         });
         values
@@ -800,6 +842,25 @@ mod tests {
         cache.finish_missing(new, false, now);
         assert!(!cache.publish(old, completed(&path, 1, now), now));
         assert_eq!(cache.cell(&path, now), SizeCell::Exact(200));
+    }
+    #[test]
+    fn ordinary_child_calculation_preserves_parent_until_totals_change() {
+        let mut cache = Cache::default();
+        let now = Instant::now();
+        let root = PathBuf::from("root");
+        let child = root.join("child");
+        let first = cache.calculate(&[root.clone()], now).unwrap();
+        cache.publish(first, completed(&child, 10, now), now);
+        cache.publish(first, completed(&root, 10, now), now);
+        cache.finish_missing(first, false, now);
+        for bytes in [10, 20] {
+            let ticket = cache.calculate(&[child.clone()], now).unwrap();
+            assert_eq!(cache.cell(&root, now), SizeCell::Exact(10));
+            cache.publish(ticket, completed(&child, bytes, now), now);
+            cache.finish_missing(ticket, false, now);
+        }
+        assert_eq!(cache.cell(&root, now), SizeCell::Stale);
+        assert_eq!(cache.cell(&child, now), SizeCell::Exact(20));
     }
     #[test]
     fn manual_child_recalculation_invalidates_an_older_parent_snapshot() {

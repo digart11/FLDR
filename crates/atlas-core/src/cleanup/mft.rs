@@ -12,7 +12,6 @@ use std::{
 };
 
 const MASK: u64 = (1 << 48) - 1;
-const UNSAFE_ATTRIBUTES: u32 = 0x400 | 0x1000 | 0x40000 | 0x400000;
 
 fn interrupted() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "Cancelled")
@@ -89,7 +88,7 @@ fn build(
         let (mut loose, mut loose_files) = (0u64, 0u64);
         for child in &children[s as usize..e as usize] {
             let r: &Record = &records[*child as usize];
-            if r.attributes & UNSAFE_ATTRIBUTES != 0 {
+            if atlas_win_space::directory::skip_statistics_entry(r.attributes) {
                 builder.skipped += 1;
             } else if r.directory {
                 let child_path = path.join(&r.name);
