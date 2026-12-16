@@ -45,12 +45,12 @@ impl TitleBar {
     }
 
     /// Add custom for close window event, default is None, then click X button will call `window.remove_window()`.
-    /// Linux only, this will do nothing on other platforms.
+    /// Supported on Linux and Windows.
     pub fn on_close_window(
         mut self,
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
             self.on_close_window = Some(Rc::new(Box::new(f)));
         }
         self
@@ -171,10 +171,10 @@ impl RenderOnce for ControlIcon {
             .text_color(cx.theme().foreground)
             .hover(|style| style.bg(hover_bg).text_color(hover_fg))
             .active(|style| style.bg(active_bg).text_color(hover_fg))
-            .when(is_windows, |this| {
+            .when(is_windows && on_close_window.is_none(), |this| {
                 this.window_control_area(self.window_control_area())
             })
-            .when(is_linux, |this| {
+            .when(is_linux || (is_windows && on_close_window.is_some()), |this| {
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();

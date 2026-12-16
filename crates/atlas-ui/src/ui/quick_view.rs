@@ -675,7 +675,7 @@ impl Render for Viewer {
                 }
                 cx.stop_propagation();
             }))
-            .when(!w.is_fullscreen(),|root|root.child(TitleBar::new().child(div().flex_1().truncate().text_sm().child(name))))
+            .when(!w.is_fullscreen(),|root|root.child(TitleBar::new().on_close_window(|_, w, _| w.remove_window()).child(div().flex_1().truncate().text_sm().child(name))))
             .child(div().flex_1().min_h(px(0.)).overflow_hidden()
                 .capture_any_mouse_down(|event,w,cx|{
                     if event.button==MouseButton::Right {cx.stop_propagation();w.remove_window();}
