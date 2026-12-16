@@ -69,7 +69,13 @@ mod quick_view_tests {
     }
 }
 
+enum Reader {
+    Text(Entity<gpui_component::input::InputState>),
+    Formatted(Entity<gpui_component::text::TextViewState>),
+}
+
 struct Viewer {
+    reader: Option<Reader>,
     owner: WeakEntity<App>,
     page: u32,
     turn: u8,
@@ -175,6 +181,13 @@ impl App {
         let (bounds, display_id) = window_geometry::restore(saved.as_ref(), cx);
         let options = WindowOptions {
             window_bounds: Some(bounds),
+            show: !cfg!(windows),
+            focus: !cfg!(windows),
+            #[cfg(windows)]
+            windows_precompose: true,
+            #[cfg(windows)]
+            windows_window_background: if glass { WindowsWindowBackground::Blurred }
+                else { WindowsWindowBackground::Opaque },
             display_id,
             titlebar: Some(TitleBar::title_bar_options()),
             window_min_size: Some(size(px(640.), px(400.))),
@@ -187,6 +200,7 @@ impl App {
         let result = cx.open_window(options, |w, cx| {
             // Root already paints FLDR's opacity-adjusted material. A second
             // translucent fill on DX11 would make the backdrop almost opaque.
+            #[cfg(not(windows))]
             w.set_background_appearance(if glass { WindowBackgroundAppearance::Blurred }
                 else { WindowBackgroundAppearance::Opaque });
             let view = cx.new(|cx: &mut Context<Viewer>| {
@@ -204,6 +218,7 @@ impl App {
                 cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
                     .detach();
                 let mut this = Viewer {
+                    reader: None,
                     owner: owner.downgrade(),
                     page: 0,
                     turn: 0,
@@ -287,6 +302,7 @@ impl Viewer {
         #[cfg(windows)]
         { self.audio = None; }
         self.audio_error = false;
+        if self.reader.take().is_some() { w.focus(&self.focus, cx); }
         self.view = Default::default();
         self.drag = None;
         if let Some(old) = self.active.take().and_then(|f| f.image.clone()) {
@@ -365,6 +381,8 @@ impl Viewer {
                         }
                         #[cfg(windows)]
                         if frame.audio { this.open_audio(frame.version.clone(), serial, cx); }
+                        this.reader = frame.reading.as_ref().map(|reading|
+                            Reader::new(reading, &frame.version.path, w, cx));
                         this.active = Some(frame);
                     }
                     Err(message) => this.status = message,
@@ -459,6 +477,11 @@ fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl F
         } else {
             crate::shell_thumb::shell_icon_only(path, 128)
         };
+        if matches!(kind.as_str(), "PSD" | "PSB" | "HEIC" | "HEIF") {
+            if let Some((_, w, h)) = &fallback {
+                info.push(format!("Shell preview {w} × {h}"));
+            }
+        }
         content.picture = fallback.map(|(rgba, w, h)| quick::Picture {
             rgba, size: (w,h), original: (w,h), exif: Vec::new()
         });
@@ -466,7 +489,7 @@ fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl F
     if cancelled() || quick::version(path)? != version { return Err("File changed".into()); }
     let mut bytes = match &content.reading {
         Some(quick::Reading::Plain(s) | quick::Reading::Markdown(s)) => s.len(),
-        Some(quick::Reading::Code(spans)) => spans.iter().map(|(_,s)|s.len()+40).sum(),
+        Some(quick::Reading::Code(source)) => source.len(),
         None => 0,
     };
     let mut original = (1,1);
@@ -561,30 +584,43 @@ impl Viewer {
     }
 }
 
-fn reading_body(reading:&quick::Reading, id:SharedString, w:&Window, cx:&mut Context<Viewer>)->AnyElement {
-    let body = match reading {
-        quick::Reading::Markdown(source) => return gpui_component::text::TextView::markdown(id,source.clone())
-            .selectable(true).scrollable(true).h_full().into_any_element(),
-        quick::Reading::Plain(s) => div().child(s.clone()).into_any_element(),
-        quick::Reading::Code(spans) => {
-            let mut base = w.text_style();
-            base.color=cx.theme().foreground;
-            base.font_family="Consolas".into();
-            let mut text=String::new();
-            let mut ranges=Vec::new();
-            for (rgba,token) in spans {
-                let start=text.len();
-                text.push_str(token);
-                if rgba[3]!=0 && rgba[..3]!=[212,212,212] {
-                    let mut color = gpui::rgb_to_hsla(gpui::rgba(u32::from_be_bytes(*rgba)));
-                    if cx.theme().background.lightness > 0.5 { color.lightness = color.lightness.min(0.36); }
-                    ranges.push((start..text.len(), HighlightStyle {color:Some(color),..Default::default()}));
-                }
+impl Reader {
+    fn new(reading: &quick::Reading, path: &std::path::Path, w: &mut Window, cx: &mut Context<Viewer>) -> Self {
+        use gpui_component::{input::InputState, text::TextViewState};
+        match reading {
+            quick::Reading::Markdown(s) => Self::Formatted(cx.new(|cx| {
+                TextViewState::markdown(s, cx).selectable(true).scrollable(true)
+            })),
+            quick::Reading::Plain(source) | quick::Reading::Code(source) => {
+                let state = cx.new(|cx| {
+                    let mut input = InputState::new(w, cx);
+                    if matches!(reading, quick::Reading::Code(_)) {
+                        let language = super::inspector::preview_language_for_path(path);
+                        let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+                        input = input.code_editor(language).folding(false).indent_guides(false).line_number(false);
+                        input.lsp.semantic_tokens_provider = Some(std::rc::Rc::new(
+                            super::syntax_provider::AtlasSyntaxTokensProvider::new(ext)
+                        ));
+                    } else {
+                        input = input.multi_line(true);
+                    }
+                    input.set_value(source.clone(), w, cx);
+                    input
+                });
+                w.focus(&state.read(cx).focus_handle(cx), cx);
+                Self::Text(state)
             }
-            StyledText::new(text).with_default_highlights(&base,ranges).into_any_element()
         }
-    };
-    div().id(id).size_full().overflow_y_scroll().px_4().py_2().text_sm().child(body).into_any_element()
+    }
+
+    fn element(&self) -> AnyElement {
+        match self {
+            Self::Text(state) => gpui_component::input::Input::new(state)
+                .disabled(true).appearance(false).h_full().cursor_text().into_any_element(),
+            Self::Formatted(state) => gpui_component::text::TextView::new(state)
+                .selectable(true).scrollable(true).h_full().into_any_element(),
+        }
+    }
 }
 
 impl Render for Viewer {
@@ -628,8 +664,8 @@ impl Render for Viewer {
                 }
                 if self.audio_error {metadata=metadata.child("Playback unavailable");}
             }
-            if let Some(reading)=&frame.reading {
-                reading_body(reading,format!("qv-text-{}",self.generation.load(Ordering::Relaxed)).into(),w,cx)
+            if let Some(reader) = &self.reader {
+                reader.element()
             } else if let Some(image)=&frame.image {
                 if !frame.audio {
                     actions=actions.child(button("fit").label(rust_i18n::t!("inspector_fit").to_string()).on_click(cx.listener(|this,_,w,cx|this.zoom(false,w,cx))))
@@ -653,6 +689,24 @@ impl Render for Viewer {
             .text_color(cx.theme().foreground)
             .capture_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
                 let key=event.keystroke.key.as_str();
+                let mods = &event.keystroke.modifiers;
+                // Input owns its normal selection/copy actions. TextView only
+                // takes focus after a click, so support Ctrl+A immediately too.
+                if mods.control && !mods.shift && !mods.alt && !mods.platform {
+                    if let Some(Reader::Formatted(state)) = &this.reader {
+                        match key {
+                            "a" => state.update(cx, |s, cx| s.select_all(cx)),
+                            "c" => {
+                                let text = state.read(cx).selected_text();
+                                if !text.is_empty() { cx.write_to_clipboard(ClipboardItem::new_string(text)); }
+                            }
+                            _ => return,
+                        }
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if mods.control || mods.shift || mods.alt || mods.platform { return; }
                 match key {
                     "escape"|"space"=>if !event.is_held{w.remove_window()},
                     "left"|"up"=>this.step(-1,w,cx),

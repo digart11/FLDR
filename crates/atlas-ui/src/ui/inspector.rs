@@ -350,7 +350,7 @@ fn preview_source_name(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn preview_language_for_path(path: &Path) -> &'static str {
+pub(super) fn preview_language_for_path(path: &Path) -> &'static str {
     let display_path = preview_source_name(path);
     let path = display_path.as_path();
     let ext = path

@@ -1514,6 +1514,22 @@ impl Window {
             },
         )?;
 
+        #[cfg(target_os = "windows")]
+        if !show && options.windows_precompose {
+            platform_window.prepare_hidden_frame(matches!(window_bounds, WindowBounds::Maximized(_)));
+            // App::open_window installs the root, draws once and registers the
+            // handle before deferred effects run. Hidden HWNDs need not receive
+            // a frame request, so submit that scene explicitly, without a timer.
+            cx.defer(move |cx| {
+                handle.update(cx, |_, window, _| {
+                    if window.needs_present.get() {
+                        window.present();
+                    }
+                    window.platform_window.reveal_hidden_frame();
+                }).ok();
+            });
+        }
+
         let tab_bar_visible = platform_window.tab_bar_visible();
         SystemWindowTabController::init_visible(cx, tab_bar_visible);
         if let Some(tabs) = platform_window.tabbed_windows() {

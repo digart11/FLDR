@@ -5,7 +5,7 @@ use std::fs;
 fn syntax_markdown_encoding_and_binary_fallback() {
     let dir = tempfile::tempdir().unwrap();
     for (name, data) in [
-        ("sample.rs", b"fn main() {}\n".as_slice()),
+        ("sample.rs", "// café\r\n\tfn main() {}".as_bytes()),
         ("sample.md", b"# Heading\n"),
         ("sample.txt", b"\xff\xfeA\0B\0"),
         ("binary.txt", b"\0\xff\0"),
@@ -16,7 +16,7 @@ fn syntax_markdown_encoding_and_binary_fallback() {
         assert!(load(&file, 800, 0, || true).is_err());
         let content = load(&file, 800, 0, || false).unwrap();
         match name {
-            "sample.rs" => assert!(matches!(content.reading, Some(Reading::Code(ref tokens)) if !tokens.is_empty())),
+            "sample.rs" => assert!(matches!(content.reading, Some(Reading::Code(ref source)) if source == "// café\r\n\tfn main() {}")),
             "sample.md" => assert!(matches!(content.reading, Some(Reading::Markdown(_)))),
             "sample.txt" => assert!(matches!(content.reading, Some(Reading::Plain(ref s)) if s == "AB")),
             _ => assert!(content.reading.is_none()),
@@ -55,9 +55,51 @@ fn psd_embedded_preview_and_layer_count_without_loading_layers() {
     fs::write(&path, &bytes).unwrap();
     let content = load(&version(&path).unwrap(), 512, 0, || false).unwrap();
     assert_eq!(content.picture.unwrap().size, (32, 16));
+    assert!(content.details.iter().any(|s| s == "Embedded preview 32 × 16"));
     assert!(content.details.iter().any(|s| s.contains("640 × 480")));
     assert!(content.details.iter().any(|s| s == "4 layers"));
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn photoshop_merged_planes_and_reduction() {
+    let dir = tempfile::tempdir().unwrap();
+    for psb in [false, true] {
+        let path = dir.path().join(if psb { "sample.psb" } else { "sample.psd" });
+        let mut data = b"8BPS\0".to_vec();
+        data.push(if psb { 2 } else { 1 });
+        data.extend([0; 6]);
+        data.extend(4u16.to_be_bytes());
+        data.extend(1u32.to_be_bytes());
+        data.extend(2u32.to_be_bytes());
+        data.extend(8u16.to_be_bytes());
+        data.extend(3u16.to_be_bytes());
+        data.extend([0; 8]);
+        if psb {
+            data.extend(10u64.to_be_bytes());
+            data.extend(2u64.to_be_bytes());
+        } else {
+            data.extend(6u32.to_be_bytes());
+            data.extend(2u32.to_be_bytes());
+        }
+        data.extend((-1i16).to_be_bytes());
+        data.extend(u16::from(psb).to_be_bytes());
+        if psb {
+            for _ in 0..4 { data.extend(3u32.to_be_bytes()); }
+        }
+        for plane in [[255,255], [0,255], [0,255], [255,0]] {
+            if psb { data.push(1); }
+            data.extend(plane);
+        }
+        fs::write(&path, data).unwrap();
+        let v = version(&path).unwrap();
+        let full = load(&v, 2048, 0, || false).unwrap();
+        assert!(full.photo);
+        assert_eq!(full.picture.unwrap().rgba, [255,0,0,255, 0,0,0,0]);
+        let small = load(&v, 1, 0, || false).unwrap().picture.unwrap();
+        assert_eq!(small.original, (2,1));
+        assert_eq!(small.size, (1,1));
+    }
 }
 
 #[test]

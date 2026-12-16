@@ -7,6 +7,7 @@ use std::{
 };
 
 mod content;
+mod photoshop;
 pub use content::{load, Content, Reading};
 
 const MIB: u64 = 1024 * 1024;
@@ -190,12 +191,33 @@ fn raster(data: &[u8], edge: u32, cancelled: impl Fn() -> bool) -> Result<Option
     if cancelled() {
         return Err("Cancelled".into());
     }
-    let mut exif = if jpeg {
-        super::image::extract_exif(Cursor::new(&data))
-    } else {
-        vec![]
+    let mut exif = Vec::new();
+    // Filter by tag before formatting. Maker notes and thumbnail IFDs can
+    // otherwise crowd out camera settings in a generic field-count limit.
+    if let Ok(tags) = exif::Reader::new().read_from_container(&mut Cursor::new(data)) {
+        use exif::Tag;
+        for tag in [Tag::Model, Tag::LensModel, Tag::PhotographicSensitivity,
+                    Tag::FNumber, Tag::ExposureTime, Tag::FocalLength, Tag::DateTimeOriginal] {
+            if let Some(field) = tags.get_field(tag, exif::In::PRIMARY) {
+                let value = field.display_value().with_unit(&tags).to_string();
+                let value = value.trim_matches(['"', ' ', '\0']);
+                if !value.is_empty() && !matches!(value, "0" | "unknown" | "0 mm" | "f/0" | "0 s") {
+                    exif.push((tag.to_string(), value.to_owned()));
+                }
+            }
+        }
+    }
+    let color = decoder.color_type();
+    use image::ColorType::*;
+    let model = match color {
+        L8 | L16 => "Gray",
+        La8 | La16 => "Gray + alpha",
+        Rgb8 | Rgb16 | Rgb32F => "RGB",
+        Rgba8 | Rgba16 | Rgba32F => "RGBA",
+        _ => "Decoded",
     };
-    exif.push(("Depth".into(), format!("{} bpp", decoder.color_type().bits_per_pixel())));
+    exif.push(("Depth".into(), format!("{model} · {} bits/channel",
+        color.bits_per_pixel() / u16::from(color.channel_count()))));
     if let Ok(Some(icc)) = decoder.icc_profile() {
         let name = icc.get(128..).and_then(profile_name).unwrap_or_else(|| "Embedded ICC".into());
         exif.push(("ICC".into(), name));

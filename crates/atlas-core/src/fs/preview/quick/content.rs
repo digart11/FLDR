@@ -1,12 +1,12 @@
 //! Bounded adapters for the existing read-only preview providers.
 use super::{raster, Picture, Version, MAX_EDGE, MIB};
-use crate::fs::preview::{self, syntax, text};
+use crate::fs::preview::{self, syntax};
 use atlas_model::preview_cache::{self, PreviewResult};
 use std::{io::Read, path::Path};
 
 pub enum Reading {
     Plain(String),
-    Code(Vec<([u8; 4], String)>),
+    Code(String),
     Markdown(String),
 }
 
@@ -53,7 +53,11 @@ fn read_text(v: &Version, ext: &str, out: &mut Content) -> Result<(), String> {
     out.details.push(format!("{label} · {encoding}"));
     if !clipped { out.details.push(format!("{count} lines")); }
     if clipped || count > 2000 { out.details.push("Partial preview".into()); }
-    if count > 2000 { source = source.lines().take(2000).collect::<Vec<_>>().join("\n"); }
+    if count > 2000 {
+        if let Some((end, _)) = source.match_indices('\n').nth(1999) {
+            source.truncate(end + 1);
+        }
+    }
     out.reading = Some(if markdown {
         // A preview must not fetch linked images or open sibling resources.
         // Neutralize Markdown images and raw HTML before handing text to GPUI.
@@ -61,8 +65,9 @@ fn read_text(v: &Version, ext: &str, out: &mut Content) -> Result<(), String> {
     } else if matches!(lang, syntax::LangKind::Plain) || source.lines().any(|s|s.len()>8192) {
         Reading::Plain(source)
     } else {
-        let spans = text::highlight_text(&source,ext);
-        if spans.len()>16000 { Reading::Plain(source) } else { Reading::Code(spans) }
+        // Keep the source intact. Reassembling lexer spans changes line
+        // endings and used to add a newline to the clipboard at EOF.
+        Reading::Code(source)
     });
     Ok(())
 }
@@ -78,6 +83,13 @@ fn office(v: &Version, ext: &str, out: &mut Content) -> Result<(),String> {
             bytes=bytes.saturating_add(zip.by_index_raw(i).map_err(|e|e.to_string())?.size());
             if bytes>48*MIB {return Err("Expanded document exceeds preview limit".into());}
         }
+    }
+    if ext == "docx" {
+        let (source, partial) = preview::document::quick_document(&v.path)
+            .map_err(|error| format!("DOCX: {error}"))?;
+        if partial { out.details.push("Partial preview".into()); }
+        out.reading = Some(Reading::Markdown(source));
+        return Ok(());
     }
     let (lines,partial) = match crate::ext::runner::native_document_preview(&v.path) {
         PreviewResult::Table{headers,rows,truncated} => {
@@ -99,37 +111,6 @@ fn office(v: &Version, ext: &str, out: &mut Content) -> Result<(),String> {
     if partial || source.len()>=128*1024 {out.details.push("Partial preview".into());}
     out.reading=Some(Reading::Plain(source));
     Ok(())
-}
-
-// Parse only the Photoshop header, image resources and optional layer count.
-// No composite expansion, external process or layer pixel allocation.
-fn photoshop(data:&[u8], details:&mut Vec<String>)->Option<std::ops::Range<usize>>{
-    let word=|at:usize| Some(u16::from_be_bytes(data.get(at..at+2)?.try_into().ok()?));
-    let long=|at:usize| Some(u32::from_be_bytes(data.get(at..at+4)?.try_into().ok()?) as usize);
-    if data.get(..4)?!=b"8BPS" || !matches!(word(4)?,1|2){return None;}
-    let mode=match word(24)? {0=>"Bitmap",1=>"Grayscale",2=>"Indexed",3=>"RGB",4=>"CMYK",7=>"Multichannel",8=>"Duotone",9=>"Lab",_=>"Unknown mode"};
-    details.push(format!("{} × {} · {mode} · {} bits/channel",long(18)?,long(14)?,word(22)?));
-    let resources=30+long(26)?;
-    let mut at=resources+4;
-    let end=at+long(resources)?;
-    let mut thumbnail=None;
-    for _ in 0..4096 {
-        if at+12>end || data.get(at..at+4)!=Some(b"8BIM".as_slice()){break;}
-        let id=word(at+4)?;
-        at+=6;
-        at+=(1+*data.get(at)? as usize).next_multiple_of(2);
-        let length=long(at)?;
-        at+=4;
-        if at+length>end || at+length>data.len(){break;}
-        if id==1036 && length>28 && long(at)?==1 {thumbnail=Some(at+28..at+length);}
-        at+=length.next_multiple_of(2);
-    }
-    let width=if word(4)?==2 {8} else {4};
-    let size=|at:usize| data.get(at..at+width).map(|s|s.iter().fold(0u64,|n,b|(n<<8)|u64::from(*b)));
-    if size(end).is_some_and(|n|n>=width as u64+2) && size(end+width).is_some_and(|n|n>=2) {
-        if let Some(n)=word(end+2*width){details.push(format!("{} layers",(n as i16).unsigned_abs()));}
-    }
-    thumbnail
 }
 
 fn embedded(data:&[u8])->Option<&[u8]> {
@@ -174,11 +155,21 @@ pub fn load(v:&Version, edge:u32, page:u32, cancelled:impl Fn()->bool)->Result<C
         }
     } else if matches!(ext,"psd"|"psb") || raw || matches!(ext,"heic"|"heif"){
         if raw || matches!(ext,"psd"|"psb"){
-            let data=prefix(path,16*MIB)?;
-            let jpeg=if raw {embedded(&data)} else {photoshop(&data,&mut out.details).map(|r|&data[r])};
-            if let Some(jpeg)=jpeg {
-                out.picture=raster(jpeg,edge,&cancelled).ok().flatten();
-                if out.picture.is_some(){out.details.push("Embedded preview".into());}
+            let data = if raw { prefix(path,16*MIB)? } else {
+                super::photoshop::header(path).map_err(|e| e.to_string())?
+            };
+            let jpeg = if raw {
+                embedded(&data)
+            } else if let Some(layout) = super::photoshop::layout(&data, &mut out.details) {
+                out.picture = super::photoshop::composite(path, &layout, edge, &cancelled);
+                out.photo = out.picture.is_some();
+                layout.thumbnail.map(|r| &data[r])
+            } else { None };
+            if let Some(jpeg) = jpeg.filter(|_| out.picture.is_none() && !cancelled()) {
+                out.picture = raster(jpeg, edge, &cancelled).ok().flatten();
+                if let Some(pic) = &out.picture {
+                    out.details.push(format!("Embedded preview {} × {}", pic.size.0, pic.size.1));
+                }
             }
         }
         #[cfg(windows)]
@@ -232,6 +223,13 @@ pub fn load(v:&Version, edge:u32, page:u32, cancelled:impl Fn()->bool)->Result<C
     }
     if cancelled(){return Err("Cancelled".into());}
     if out.photo {
+        if let Some(pic) = &out.picture {
+            if pic.original != pic.size || matches!(ext, "psd" | "psb") {
+                out.details.push(format!("Preview {} × {}", pic.size.0, pic.size.1));
+            }
+        }
+    }
+    if out.photo && !matches!(ext, "psd" | "psb") {
         if let Some(pic)=&out.picture {
             let (w,h)=pic.original;
             out.details.insert(0,format!("{w} × {h} · {:.1} MP",w as f64*h as f64/1_000_000.));

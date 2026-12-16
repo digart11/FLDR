@@ -909,6 +909,62 @@ impl PlatformWindow for WindowsWindow {
         }
     }
 
+    fn prepare_hidden_frame(&self, maximized: bool) {
+        let Some(status) = self.state.initial_placement.take() else { return };
+        let placement = status.placement;
+        self.state.initial_placement.set(Some(status));
+        let hwnd = self.0.hwnd;
+        // retrieve_window_placement computes a physical screen rectangle.
+        // SetWindowPos keeps the HWND hidden and avoids workspace offsets.
+        // WM_SIZE and WM_DPICHANGED configure the swap chain before layout.
+        unsafe {
+            let disable = 1i32;
+            let _ = DwmSetWindowAttribute(
+                hwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&disable as *const i32).cast(), std::mem::size_of::<i32>() as u32,
+            );
+            let r = placement.rcNormalPosition;
+            SetWindowPos(hwnd, None, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER).log_err();
+            if maximized {
+                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let r = info.rcWork;
+                    SetWindowPos(hwnd, None, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER).log_err();
+                }
+            }
+        }
+    }
+
+    fn reveal_hidden_frame(&self) {
+        let this = Rc::downgrade(&self.0);
+        // A single foreground job avoids racing set_visible against activate
+        // and keeps synchronous Win32 focus callbacks outside GPUI layout.
+        self.0.executor.spawn(async move {
+            let Some(this) = this.upgrade() else { return };
+            let Some(mut status) = this.state.initial_placement.take() else { return };
+            let hwnd = this.hwnd;
+            unsafe {
+                if !IsWindow(Some(hwnd)).as_bool() { return; }
+                if matches!(status.state, WindowOpenState::Maximized) {
+                    status.placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+                    if SetWindowPlacement(hwnd, &status.placement).is_err() {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
+                } else {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
+                SetActiveWindow(hwnd).ok();
+                SetFocus(Some(hwnd)).ok();
+            }
+        }).detach();
+    }
+
     fn set_visible(&self, visible: bool) {
         let hwnd = self.0.hwnd;
         let this = self.0.clone();
