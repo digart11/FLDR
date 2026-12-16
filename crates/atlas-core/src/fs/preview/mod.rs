@@ -9,6 +9,7 @@ mod audio;
 mod dir;
 pub(crate) mod document;
 mod image;
+pub mod quick;
 mod thumbnail;
 mod linux_thumb;
 mod markdown;

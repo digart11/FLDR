@@ -149,6 +149,7 @@ impl App {
 
     /// Hydrate one remote selection through the bounded provider preview queue.
     pub(crate) fn load_cloud_preview_for_selection(&mut self) -> bool {
+        if !crate::ui::inspector::LEGACY_CONTENT { return false; }
         let tile = self.state.focused_tile;
         let Some(Location::Remote { id, .. }) = self.tab_data_for(tile).map(|tab| tab.location.clone()) else {
             return false;

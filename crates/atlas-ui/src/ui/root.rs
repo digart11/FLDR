@@ -974,6 +974,9 @@ impl Render for App {
                     }
                 }),
             )
+            .on_action(cx.listener(|this, _: &crate::ToggleQuickView, window, cx| {
+                this.toggle_quick_view(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::ToggleInspector, _w, cx| {
                 this.process_actions(vec![Action::ToggleInspector]);
                 cx.notify();

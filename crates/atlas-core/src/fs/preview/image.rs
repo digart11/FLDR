@@ -127,11 +127,14 @@ pub(super) fn decode_cover(data: &[u8]) -> Option<ImageData> {
 }
 
 fn read_exif(path: &Path) -> Vec<(String, String)> {
-    let mut result = Vec::new();
     let Ok(file) = std::fs::File::open(path) else {
-        return result;
+        return Vec::new();
     };
-    let mut reader = std::io::BufReader::new(file);
+    extract_exif(std::io::BufReader::new(file))
+}
+
+pub(super) fn extract_exif(mut reader: impl std::io::BufRead + std::io::Seek) -> Vec<(String, String)> {
+    let mut result = Vec::new();
     let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else {
         return result;
     };

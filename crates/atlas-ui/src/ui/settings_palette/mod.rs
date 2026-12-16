@@ -1813,6 +1813,14 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             default: None,
         },
     });
+    if !crate::ui::inspector::LEGACY_CONTENT {
+        list.retain(|setting| setting.id != "inspector-placement");
+        if let Some(toggle) = list.iter_mut().find(|setting| setting.id == "show-inspector") {
+            toggle.title = "settings_inspector";
+            toggle.desc = None;
+            toggle.keywords = "inspector details metadata tags";
+        }
+    }
     list
 });
 

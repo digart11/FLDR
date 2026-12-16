@@ -174,6 +174,8 @@ pub struct Settings {
     pub alternating_row_strength: f32,
     #[serde(default, deserialize_with = "deserialize_window_geometry")]
     pub window_geometry: Option<WindowGeometry>,
+    #[serde(default, deserialize_with = "deserialize_window_geometry")]
+    pub quick_view_geometry: Option<WindowGeometry>,
     pub drop_zone_expanded: bool,
     pub sidebar_places_height: Option<f32>,
     pub sidebar_drives_height: Option<f32>,
@@ -461,6 +463,7 @@ impl Settings {
             alternating_row_colors: false,
             alternating_row_strength: 0.3,
             window_geometry: None,
+            quick_view_geometry: None,
             drop_zone_expanded: false,
             sidebar_places_height: None,
             sidebar_drives_height: None,

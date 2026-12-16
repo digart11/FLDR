@@ -146,7 +146,7 @@ static TOPICS: [Topic; 11] = [
             step(None, |a| matches!(a, Action::SetGroupBy(_))).watch(watch_group),
             step(Some("view.inspector"), |a| matches!(a, Action::ToggleInspector))
                 .watch(watch_inspector)
-                .via("cmd_view_inspector_title"),
+                .via(if crate::ui::inspector::LEGACY_CONTENT { "cmd_view_inspector_title" } else { "settings_inspector" }),
         ],
     },
     Topic {

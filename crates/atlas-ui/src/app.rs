@@ -53,6 +53,7 @@ pub struct App {
     pub(crate) places_refresh_requested: bool,
     #[cfg(windows)]
     pub(crate) places_refresh_pending: bool,
+    pub(crate) quick_view: Option<gpui::AnyWindowHandle>,
     pub(crate) preview_delay: crate::ui::preview_delay::PreviewDelay,
     pub(crate) state: AppState,
     pub(crate) startup_started: Instant,

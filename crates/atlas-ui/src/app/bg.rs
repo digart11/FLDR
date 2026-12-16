@@ -1302,6 +1302,7 @@ impl App {
                     info.notify_panes.push(tab);
                 }
                 BgResult::PreviewMetadataReady { tab, path, properties } => {
+                    if !crate::ui::inspector::LEGACY_CONTENT { continue; }
                     if self.state.preview.paths.get(&tab) != Some(&path) {
                         continue;
                     }
@@ -1309,6 +1310,7 @@ impl App {
                     info.notify_panes.push(tab);
                 }
                 BgResult::PreviewReady { tab, path, result } => {
+                    if !crate::ui::inspector::LEGACY_CONTENT { continue; }
                     if atlas_core::vault::live::is_private(&path) && atlas_core::vault::live::mount_root(&path).is_none() { continue; }
                     if self.state.preview.paths.get(&tab) != Some(&path) {
                         continue;
@@ -1328,6 +1330,7 @@ impl App {
                     width,
                     height,
                 } => {
+                    if !crate::ui::inspector::LEGACY_CONTENT { continue; }
                     let Some(multi) = self.state.preview.multi.get_mut(&tab) else {
                         continue;
                     };
@@ -1855,6 +1858,7 @@ impl App {
                 } => match result {
                     Ok(()) => {
                         self.reload_ext_registry();
+                        if !crate::ui::inspector::LEGACY_CONTENT { continue; }
                         self.state.preview.clear(tab);
                         self.load_preview_gpui(tab, path);
                         info.notify_panes.push(tab);

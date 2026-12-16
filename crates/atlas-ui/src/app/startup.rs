@@ -710,6 +710,7 @@ impl App {
             manager_enabled: atlas_win_space::integration::manager_enabled().unwrap_or(false),
             watching_pc_drives: false,
             pc_panes: Default::default(),
+            quick_view: None,
             preview_delay: Default::default(),
             details_column_order: details_prefs.order,
             col_resize: None,

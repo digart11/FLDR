@@ -94,6 +94,10 @@ impl Render for InspectorHost {
     }
 }
 
+/// Internal rollback switch. Keep the information panel and its settings
+/// independent of content decoding and preview-only controls.
+pub(crate) const LEGACY_CONTENT: bool = false;
+
 /// The inspector only depends on the focused tab's selection/preview result,
 /// display knobs, and its image/text interaction state. Hashing metadata and
 /// lengths instead of RGBA/text contents keeps the observer cheap while still
@@ -131,7 +135,7 @@ fn preview_fingerprint(app: &App) -> u64 {
         .to_bits()
         .hash(&mut hasher);
     app.preview_visible_for_focused().hash(&mut hasher);
-    if app.preview_visible_for_focused() {
+    if LEGACY_CONTENT && app.preview_visible_for_focused() {
         app.state.active_preview_request().hash(&mut hasher);
     }
 
@@ -493,6 +497,20 @@ impl App {
     /// should be previewed for the focused tab and kicks off a debounced load. The
     /// drain loop handles repaints, so no `ctx.request_repaint` is needed.
     pub(crate) fn sync_active_preview_gpui(&mut self) {
+        if !LEGACY_CONTENT {
+            self.cancel_pending_preview();
+            #[cfg(feature = "provider-host")]
+            for &tab in self.state.preview.paths.keys() {
+                let _ = self.cloud_tx.send(atlas_core::cloud::CloudCmd::CancelPreview { tab });
+            }
+            self.state.preview.clear_all();
+            self.state.preview.result_paths.clear();
+            self.preview_textures.clear();
+            self.multi_textures.clear();
+            self.preview_editor = None;
+            self.preview_drag = None;
+            return;
+        }
         let tab = self.state.focused_tile;
         if !self.preview_visible_for_focused() {
             self.cancel_pending_preview();
@@ -535,7 +553,7 @@ impl App {
         request: PreviewRequest,
         generation: u64,
     ) {
-        if !self.preview_delay.accepts(tab, &request, generation) {
+        if !LEGACY_CONTENT || !self.preview_delay.accepts(tab, &request, generation) {
             return;
         }
         if self.state.focused_tile != tab
@@ -564,6 +582,7 @@ impl App {
     }
 
     pub(crate) fn load_preview_gpui(&mut self, tab: TileId, path: PathBuf) {
+        if !LEGACY_CONTENT { return; }
         #[cfg(feature = "provider-host")]
         if self.load_cloud_preview_for_selection() { return; }
         if self.state.preview.paths.get(&tab).map(PathBuf::as_path) == Some(path.as_path()) {
@@ -794,6 +813,7 @@ impl App {
     /// Toggle the expanded (near-full-window) preview for the focused tab. Bound to
     /// Space. Resets zoom/pan so the new size starts fitted.
     pub(crate) fn toggle_preview_expanded(&mut self) {
+        if !LEGACY_CONTENT { return; }
         let tab = self.state.focused_tile;
         let v = self.preview_view.entry(tab).or_default();
         v.expanded = !v.expanded;
@@ -874,7 +894,7 @@ impl App {
                 if summary.count > 1 {
                     rust_i18n::t!("inspector_elements_selected", count = summary.count).to_string()
                 } else {
-                    rust_i18n::t!("inspector_title").to_string()
+                    rust_i18n::t!(if LEGACY_CONTENT { "inspector_title" } else { "settings_inspector" }).to_string()
                 }
             },
             |entry| entry.name.clone(),
@@ -908,6 +928,7 @@ impl App {
                 })),
             );
         }
+        if LEGACY_CONTENT {
         actions = actions
             .child(
                 preview_icon_button(
@@ -929,12 +950,13 @@ impl App {
                     this.toggle_preview_expanded();
                     cx.notify();
                 })),
-            )
-            .child(
+            );
+        }
+        actions = actions.child(
                 preview_icon_button(
                     "preview-close",
                     gpui_component::IconName::PanelRightClose,
-                    rust_i18n::t!("inspector_close").to_string(),
+                    rust_i18n::t!(if LEGACY_CONTENT { "inspector_close" } else { "properties_close" }).to_string(),
                     muted,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1015,12 +1037,14 @@ impl App {
                         .child(
                             div()
                                 .text_xs()
-                                .child(rust_i18n::t!("inspector_empty_hint").to_string()),
+                                .child(if LEGACY_CONTENT { rust_i18n::t!("inspector_empty_hint").to_string() } else { String::new() }),
                         ),
                 )
                 .into_any_element();
         }
-        let body = if summary.count > 1 {
+        let body = if !LEGACY_CONTENT {
+            self.render_preview_details(&summary, muted, window, cx)
+        } else if summary.count > 1 {
             self.render_multi(&summary, muted, window, cx)
         } else {
             self.render_preview_body(muted, cx.theme().danger, window, cx)
@@ -1063,7 +1087,7 @@ impl App {
                         .gap_2()
                         .min_w(px(0.))
                         .child(self.render_tag_section(paths, muted, cx))
-                        .child(
+                        .when(LEGACY_CONTENT, |row| row.child(
                             gpui_component::button::Button::new("preview-details")
                                 .small()
                                 .compact()
@@ -1090,10 +1114,10 @@ impl App {
                                         button,
                                     )
                                 }),
-                        ),
+                        )),
                 ),
         );
-        if self.preview_view_for_focused().details_open {
+        if LEGACY_CONTENT && self.preview_view_for_focused().details_open {
             let details = self.render_preview_details(&summary, muted, window, cx);
             panel = panel.child(
                 div()
@@ -1242,7 +1266,7 @@ impl App {
         let mut seen = std::collections::HashSet::new();
         properties.retain(|(key, _)| seen.insert(key.to_lowercase()));
         let foreground = cx.theme().foreground;
-        let max_h = (f32::from(window.viewport_size().height) * 0.24).clamp(70., 190.);
+        let max_h = if LEGACY_CONTENT { (f32::from(window.viewport_size().height) * 0.24).clamp(70., 190.) } else { f32::from(window.viewport_size().height) };
         div()
             .id("preview-metadata")
             .max_h(px(max_h))

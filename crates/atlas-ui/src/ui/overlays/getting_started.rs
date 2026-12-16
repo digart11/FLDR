@@ -574,8 +574,8 @@ impl App {
             },
         );
         let inspector = option_tile(
-            "getting_started_show_inspector",
-            AtlasIcon::Eye,
+            if crate::ui::inspector::LEGACY_CONTENT { "getting_started_show_inspector" } else { "settings_inspector" },
+            if crate::ui::inspector::LEGACY_CONTENT { AtlasIcon::Eye } else { AtlasIcon::Info },
             inspector_on,
             fg,
             muted,

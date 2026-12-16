@@ -33,7 +33,7 @@ pub fn raster_thumbnail(path: &Path, edge: u32, orient: bool) -> image::ImageRes
 }
 
 #[cfg(windows)]
-fn reduced_thumbnail(bytes: &[u8], edge: u32, orient: bool) -> image::ImageResult<Option<(Vec<u8>, usize, usize)>> {
+pub(super) fn reduced_thumbnail(bytes: &[u8], edge: u32, orient: bool) -> image::ImageResult<Option<(Vec<u8>, usize, usize)>> {
     let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg).into_decoder()?;
     let (width, height) = decoder.dimensions();
     if edge == 0 || width.max(height) <= edge.saturating_mul(2)

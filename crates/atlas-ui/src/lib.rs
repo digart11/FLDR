@@ -89,6 +89,7 @@ gpui::actions!(
         OpenPalette,
         OpenGotoBar,
         OpenSearchInPlace,
+        ToggleQuickView,
         TogglePreviewExpanded,
         ToggleInspector,
         ToggleSidebar,
@@ -348,7 +349,7 @@ pub fn run(
             KeyBinding::new("ctrl-shift-tab", PrevTab, Some("Atlas")),
             // Phase D: overlays / panels / toggles.
             KeyBinding::new("ctrl-f", OpenSearchInPlace, Some("Atlas")),
-            KeyBinding::new("space", ToggleInspector, Some("Atlas")),
+            KeyBinding::new("space", ToggleQuickView, Some("Atlas")),
             KeyBinding::new("escape", CloseOverlays, Some("Atlas")),
             // Phase D: pane structure.
             KeyBinding::new("alt-tab", FocusNextPane, Some("Atlas")),

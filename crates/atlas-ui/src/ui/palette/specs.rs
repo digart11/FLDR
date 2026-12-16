@@ -2062,8 +2062,8 @@ impl App {
             ),
             CommandDef::new(
                 "view.inspector",
-                rust_i18n::t!("cmd_view_inspector_title"),
-                rust_i18n::t!("cmd_view_inspector_desc"),
+                rust_i18n::t!(if crate::ui::inspector::LEGACY_CONTENT { "cmd_view_inspector_title" } else { "settings_inspector" }),
+                rust_i18n::t!(if crate::ui::inspector::LEGACY_CONTENT { "cmd_view_inspector_desc" } else { "inspector_details" }),
                 AtlasIcon::Columns,
                 Action::ToggleInspector,
             ),

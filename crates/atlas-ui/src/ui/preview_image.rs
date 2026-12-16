@@ -127,13 +127,24 @@ impl ImageGeometry {
     }
 }
 
-pub(crate) fn image_canvas(
-    app: Entity<App>,
+pub(crate) trait CanvasOwner: Sized + 'static {
+    fn canvas_state(&mut self, tab: TileId) -> Option<(&mut PreviewView, &mut Option<gpui::Point<Pixels>>)>;
+}
+
+impl CanvasOwner for App {
+    fn canvas_state(&mut self, tab: TileId) -> Option<(&mut PreviewView, &mut Option<gpui::Point<Pixels>>)> {
+        if self.state.focused_tile != tab { return None; }
+        Some((self.preview_view.entry(tab).or_default(), &mut self.preview_drag))
+    }
+}
+
+pub(crate) fn image_canvas<T: CanvasOwner>(
+    app: Entity<T>,
     tab: TileId,
     texture: Arc<RenderImage>,
     source: (usize, usize),
     view: PreviewView,
-    cx: &Context<App>,
+    cx: &Context<T>,
 ) -> impl IntoElement {
     use gpui_component::ActiveTheme as _;
     let colors = (cx.theme().background, cx.theme().border, cx.theme().accent);
@@ -142,7 +153,7 @@ pub(crate) fn image_canvas(
         move |bounds, window, cx| {
             let geometry = ImageGeometry::new(bounds, source, view);
             prepaint_app.update(cx, |this, cx| {
-                let state = this.preview_view.entry(tab).or_default();
+                let Some((state, _)) = this.canvas_state(tab) else { return };
                 let size_changed = state.viewport.map(|b| b.size) != Some(bounds.size);
                 state.viewport = Some(bounds);
                 state.pan_x = geometry.pan_x;
@@ -196,10 +207,7 @@ pub(crate) fn image_canvas(
                 };
                 if delta != 0.0 {
                     scroll_app.update(cx, |this, cx| {
-                        if this.state.focused_tile != tab {
-                            return;
-                        }
-                        let state = this.preview_view.entry(tab).or_default();
+                        let Some((state, _)) = this.canvas_state(tab) else { return };
                         let zoom = (state.zoom * delta.clamp(-0.4, 0.4).exp()).clamp(0.1, 48.0);
                         ImageGeometry::new(geometry.viewport, source, *state)
                             .zoom_at(state, zoom, event.position);
@@ -218,10 +226,7 @@ pub(crate) fn image_canvas(
                     return;
                 }
                 down_app.update(cx, |this, cx| {
-                    if this.state.focused_tile != tab {
-                        return;
-                    }
-                    let state = this.preview_view.entry(tab).or_default();
+                    let Some((state, drag)) = this.canvas_state(tab) else { return };
                     if geometry
                         .minimap
                         .is_some_and(|m| m.frame.contains(&event.position))
@@ -240,7 +245,7 @@ pub(crate) fn image_canvas(
                     } else {
                         state.minimap_drag = false;
                     }
-                    this.preview_drag = Some(event.position);
+                    *drag = Some(event.position);
                     cx.notify();
                 });
                 cx.stop_propagation();
@@ -251,22 +256,19 @@ pub(crate) fn image_canvas(
                     return;
                 }
                 move_app.update(cx, |this, cx| {
-                    if this.state.focused_tile != tab {
-                        return;
-                    }
+                    let Some((state, drag)) = this.canvas_state(tab) else { return };
                     if event.pressed_button != Some(MouseButton::Left) {
-                        this.preview_drag = None;
+                        *drag = None;
                         return;
                     }
-                    if let Some(previous) = this.preview_drag {
-                        let state = this.preview_view.entry(tab).or_default();
+                    if let Some(previous) = *drag {
                         if state.minimap_drag {
                             geometry.navigate(state, event.position);
                         } else {
                             state.pan_x += f32::from(event.position.x - previous.x);
                             state.pan_y += f32::from(event.position.y - previous.y);
                         }
-                        this.preview_drag = Some(event.position);
+                        *drag = Some(event.position);
                         cx.notify();
                     }
                 });
@@ -275,8 +277,8 @@ pub(crate) fn image_canvas(
             window.on_mouse_event::<MouseUpEvent>(move |event, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
                     up_app.update(cx, |this, _| {
-                        this.preview_drag = None;
-                        if let Some(state) = this.preview_view.get_mut(&tab) {
+                        if let Some((state, drag)) = this.canvas_state(tab) {
+                            *drag = None;
                             state.minimap_drag = false;
                         }
                     });

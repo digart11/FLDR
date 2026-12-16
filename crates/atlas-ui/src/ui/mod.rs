@@ -58,6 +58,7 @@ pub mod inspector;
 #[cfg(feature = "ui-lab")]
 pub(crate) mod preview_lab;
 pub(crate) mod preview_image;
+pub(crate) mod quick_view;
 pub(crate) mod preview_delay;
 // Historical layout fixtures; the application uses the retained preview.
 #[cfg(test)]
