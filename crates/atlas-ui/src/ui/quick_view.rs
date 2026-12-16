@@ -32,16 +32,57 @@ struct Frame {
     edge: u32,
     original: (usize, usize),
     bytes: usize,
-    image: Arc<RenderImage>,
-    info: String,
+    image: Option<Arc<RenderImage>>,
+    reading: Option<quick::Reading>,
+    info: Vec<String>,
+    page: u32,
+    pages: u32,
+    turn: u8,
+    audio: bool,
+    scalable: bool,
+}
+
+fn files_in_order(entries: &[FileEntry], cells: &[usize]) -> Vec<usize> {
+    cells.iter().copied().filter(|&i| {
+        entries.get(i).is_some_and(|e| e.kind() == atlas_model::file_entry::FileKind::File)
+    }).collect()
+}
+
+#[cfg(test)]
+mod quick_view_tests {
+    use super::*;
+    use atlas_model::file_entry::{FileEntryData, FileKind};
+
+    #[test]
+    fn grouped_order_omits_directories_hidden_entries_and_layout_cells() {
+        let entries: Vec<FileEntry> = [("a",FileKind::File),("folder",FileKind::Dir),
+            ("hidden",FileKind::File),("b",FileKind::File)].into_iter().map(|(name,kind)|
+                FileEntryData { name:name.into(), path:name.into(), kind, size:None, modified:None,
+                    _is_hidden:false, _is_symlink:false, archive_root:None, recycle_info:None }.into()).collect();
+        assert_eq!(files_in_order(&entries, &[usize::MAX,3,1,0]), vec![3,0]);
+        assert!(files_in_order(&entries, &[1]).is_empty());
+    }
+
+    #[test]
+    fn actual_size_accounts_for_display_scale() {
+        assert!((Viewer::double_click_zoom(0.25, 2.)-2.).abs() < 0.001);
+    }
 }
 
 struct Viewer {
+    owner: WeakEntity<App>,
+    page: u32,
+    turn: u8,
+    glass: bool,
+    #[cfg(windows)]
+    audio: Option<atlas_win_space::quick_view::Audio>,
+    audio_error: bool,
     focus: FocusHandle,
     font: String,
     tile: TileId,
     entries: Arc<[FileEntry]>,
-    order: Arc<Vec<usize>>,
+    cells: Arc<Vec<usize>>,
+    order: Vec<usize>,
     pos: usize,
     rt: tokio::runtime::Handle,
     generation: Arc<AtomicU64>,
@@ -56,6 +97,9 @@ struct Viewer {
 }
 
 impl CanvasOwner for Viewer {
+    fn double_click_zoom(fit: f32, dpi: f32) -> f32 {
+        1. / (fit * dpi)
+    }
     fn canvas_state(
         &mut self,
         _: TileId,
@@ -95,7 +139,7 @@ impl App {
         {
             return;
         }
-        let order = self.flat_visible_indices(tile);
+        let cells = self.view_cells(tile);
         let Some(ts) = self.state.tab_states.get(&tile) else {
             return;
         };
@@ -107,6 +151,7 @@ impl App {
         else {
             return;
         };
+        let order = files_in_order(&ts.entries, &cells);
         let Some(pos) = order.iter().position(|i| *i == index) else {
             return;
         };
@@ -114,6 +159,7 @@ impl App {
         let rt = self.rt.clone();
         let font = self.state.settings.font_family.clone();
         let owner = cx.entity();
+        let glass = self.state.profiles.active().theme.ends_with(" Glass") || cx.theme().background.alpha < 0.999;
         let saved = self.state.settings.quick_view_geometry.clone().or_else(|| {
             window_geometry::capture(window, cx).map(|mut g| {
                 let w = g.width.min(960.);
@@ -139,12 +185,18 @@ impl App {
         // never serialize a viewer as a restorable file window.
         let mut child = None;
         let result = cx.open_window(options, |w, cx| {
+            // Root already paints FLDR's opacity-adjusted material. A second
+            // translucent fill on DX11 would make the backdrop almost opaque.
+            w.set_background_appearance(if glass { WindowBackgroundAppearance::Blurred }
+                else { WindowBackgroundAppearance::Opaque });
             let view = cx.new(|cx: &mut Context<Viewer>| {
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
                 cx.observe_window_bounds(w, |this, w, cx| {
-                    if let Some(g) = window_geometry::capture(w, cx) {
-                        this.geometry = Some(g);
+                    if !w.is_fullscreen() {
+                        if let Some(g) = window_geometry::capture(w, cx) {
+                            this.geometry = Some(g);
+                        }
                     }
                     cx.notify();
                 })
@@ -152,10 +204,18 @@ impl App {
                 cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
                     .detach();
                 let mut this = Viewer {
+                    owner: owner.downgrade(),
+                    page: 0,
+                    turn: 0,
+                    glass,
+                    #[cfg(windows)]
+                    audio: None,
+                    audio_error: false,
                     focus,
                     font,
                     tile,
                     entries,
+                    cells,
                     order,
                     pos,
                     rt,
@@ -180,8 +240,8 @@ impl App {
             self.quick_view = Some(id);
             cx.observe_release_in(&child, window, move |this, viewer, w, cx| {
                 viewer.cancel();
-                if let Some(active) = viewer.active.take() {
-                    cx.drop_image(active.image.clone(), Some(w));
+                if let Some(image) = viewer.active.take().and_then(|f| f.image.clone()) {
+                    cx.drop_image(image, Some(w));
                 }
                 viewer.cache.clear();
                 if this
@@ -224,10 +284,13 @@ impl Viewer {
         }
     }
     fn start(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        { self.audio = None; }
+        self.audio_error = false;
         self.view = Default::default();
         self.drag = None;
-        if let Some(old) = self.active.take() {
-            let _ = w.drop_image(old.image.clone());
+        if let Some(old) = self.active.take().and_then(|f| f.image.clone()) {
+            let _ = w.drop_image(old);
         }
         self.status = "Loading…".into();
         w.set_window_title(&format!(
@@ -252,10 +315,12 @@ impl Viewer {
         let path = self.path();
         let generation = self.generation.clone();
         let serial = generation.load(Ordering::Acquire);
+        let page = self.page;
+        let turn = self.turn;
         let cached = self
             .cache
             .iter()
-            .find(|f| f.version.path == path && f.edge >= edge)
+            .find(|f| f.version.path == path && f.edge >= edge && f.page == page && f.turn == turn)
             .cloned();
         let started = Instant::now();
         let task = self.rt.spawn(async move {
@@ -272,47 +337,7 @@ impl Viewer {
                 {
                     return Ok(frame);
                 }
-                let size = format_size(version.bytes);
-                let Some(mut pic) = quick::decode(&version, edge, cancelled)? else {
-                    return Err(if version.file {
-                        format!(
-                            "{} file  ·  {}",
-                            path.extension()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_uppercase(),
-                            size
-                        )
-                    } else {
-                        "Folder".into()
-                    });
-                };
-                if cancelled() || quick::version(&path)? != version {
-                    return Err("File changed".into());
-                }
-                let bytes = pic.rgba.len();
-                if bytes > GPU_FRAME {
-                    return Err("Image exceeds preview budget".into());
-                }
-                for pixel in pic.rgba.chunks_exact_mut(4) {
-                    pixel.swap(0, 2)
-                }
-                let buf =
-                    image::RgbaImage::from_raw(pic.size.0 as u32, pic.size.1 as u32, pic.rgba)
-                        .ok_or("Invalid image")?;
-                let image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
-                let mut info = format!("{} × {}  ·  {}", pic.original.0, pic.original.1, size);
-                if let Some((_, model)) = pic.exif.iter().find(|(k, _)| k == "Model") {
-                    info.push_str(&format!("  ·  {model}"));
-                }
-                Ok(Arc::new(Frame {
-                    image,
-                    bytes,
-                    version,
-                    edge,
-                    original: pic.original,
-                    info,
-                }))
+                frame_for(version, edge, page, turn, cancelled)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -325,18 +350,21 @@ impl Viewer {
                     return;
                 }
                 this.job = None;
-                if let Some(old) = this.active.take() {
-                    let _ = w.drop_image(old.image.clone());
+                if let Some(old) = this.active.take().and_then(|f| f.image.clone()) {
+                    let _ = w.drop_image(old);
                 }
                 match result {
                     Ok(frame) => {
-                        this.cache.retain(|f| f.version.path != frame.version.path);
+                        this.cache.retain(|f| f.version.path != frame.version.path ||
+                            (f.version == frame.version && f.page != frame.page));
                         this.cache.insert(0, frame.clone());
                         while this.cache.len() > 8
                             || this.cache.iter().map(|f| f.bytes).sum::<usize>() > CPU_CACHE
                         {
                             this.cache.pop();
                         }
+                        #[cfg(windows)]
+                        if frame.audio { this.open_audio(frame.version.clone(), serial, cx); }
                         this.active = Some(frame);
                     }
                     Err(message) => this.status = message,
@@ -351,13 +379,41 @@ impl Viewer {
         cx.notify();
     }
     fn step(&mut self, d: isize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(next) = self
-            .pos
-            .checked_add_signed(d)
-            .filter(|i| *i < self.order.len())
-        else {
-            return;
-        };
+        let tile = self.tile;
+        let origin = self.owner.clone();
+        let selected = origin.update(cx, |owner, cx| {
+            let cells = owner.view_cells(tile);
+            let tab = owner.state.tab_states.get_mut(&tile)?;
+            let next = if Arc::ptr_eq(&cells, &self.cells) && Arc::ptr_eq(&tab.entries, &self.entries) {
+                self.pos.checked_add_signed(d)?
+            } else {
+                let path = self.path();
+                let order = files_in_order(&tab.entries, &cells);
+                let pos = order.iter().position(|&i| tab.entries[i].matches_path(&path));
+                // If the current file disappeared, continue at its old slot.
+                let next = match pos {
+                    Some(pos) => pos.checked_add_signed(d)?,
+                    None => {
+                        let first = tab.entries[*order.first()?].path();
+                        if first.parent() != path.parent() { return None; }
+                        if d > 0 { self.pos } else { self.pos.checked_sub(1)? }
+                    }
+                };
+                order.get(next)?;
+                self.cells = cells;
+                self.entries = tab.entries.clone();
+                self.order = order;
+                next
+            };
+            tab.selection.select(*self.order.get(next)?, &self.order, false, false);
+            owner.scroll_selected_into_view(tile, gpui::ScrollStrategy::Nearest);
+            owner.notify_all_panes(cx);
+            cx.notify();
+            Some(next)
+        });
+        let Ok(Some(next)) = selected else { return };
+        self.page = 0;
+        self.turn = 0;
         self.pos = next;
         self.start(w, cx);
     }
@@ -377,112 +433,253 @@ impl Viewer {
     }
 }
 
+fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl Fn() -> bool) -> Result<Arc<Frame>, String> {
+    let path = &version.path;
+    let mut content = quick::load(&version, edge, page, &cancelled).unwrap_or_else(|error| quick::Content {
+        details: vec![error], ..Default::default()
+    });
+    if cancelled() { return Err("Cancelled".into()); }
+    let ext = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
+    let kind = if ext.is_empty() { "File".into() } else { ext };
+    let mut info = vec![format!("{} · {}", kind, format_size(version.bytes))];
+    for detail in content.details {
+        let row = info.last_mut().unwrap();
+        if row.chars().count() + detail.chars().count() < 78 {
+            row.push_str("  ·  ");
+            row.push_str(&detail);
+        } else {
+            info.push(detail);
+        }
+    }
+    #[cfg(windows)]
+    if content.picture.is_none() && content.reading.is_none() {
+        let fallback = if matches!(kind.as_str(), "PSD" | "PSB" | "HEIC" | "HEIF") ||
+            atlas_model::preview_cache::is_video_ext(&kind.to_ascii_lowercase()) {
+            crate::shell_thumb::shell_thumbnail_or_icon(path, 1024)
+        } else {
+            crate::shell_thumb::shell_icon_only(path, 128)
+        };
+        content.picture = fallback.map(|(rgba, w, h)| quick::Picture {
+            rgba, size: (w,h), original: (w,h), exif: Vec::new()
+        });
+    }
+    if cancelled() || quick::version(path)? != version { return Err("File changed".into()); }
+    let mut bytes = match &content.reading {
+        Some(quick::Reading::Plain(s) | quick::Reading::Markdown(s)) => s.len(),
+        Some(quick::Reading::Code(spans)) => spans.iter().map(|(_,s)|s.len()+40).sum(),
+        None => 0,
+    };
+    let mut original = (1,1);
+    let image = if let Some(mut pic) = content.picture {
+        if pic.rgba.len() > GPU_FRAME { return Err("Image exceeds preview budget".into()); }
+        original = pic.original;
+        bytes += pic.rgba.len();
+        for pixel in pic.rgba.chunks_exact_mut(4) { pixel.swap(0, 2); }
+        let buf = image::RgbaImage::from_raw(pic.size.0 as u32, pic.size.1 as u32, pic.rgba)
+            .ok_or("Invalid image")?;
+        if turn % 2 == 1 { original = (original.1,original.0); }
+        let buf = match turn {
+            1 => image::imageops::rotate90(&buf),
+            2 => image::imageops::rotate180(&buf),
+            3 => image::imageops::rotate270(&buf),
+            _ => buf,
+        };
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+    } else { None };
+    Ok(Arc::new(Frame { version, edge, original, bytes, image, info, reading:content.reading,
+        page, pages:content.pages, turn, audio:content.audio, scalable:content.photo || content.pages>0 }))
+}
+
+impl Viewer {
+    fn rotate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.active.as_ref().is_some_and(|f| f.image.is_some() && !f.audio) {
+            self.turn = (self.turn + 1) % 4;
+            self.start(w,cx);
+        }
+    }
+
+    fn change_page(&mut self, delta:i32, w:&mut Window, cx:&mut Context<Self>) {
+        let Some(frame) = &self.active else { return };
+        if let Some(next) = self.page.checked_add_signed(delta).filter(|&i| i<frame.pages) {
+            self.page = next;
+            self.start(w,cx);
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_audio(&mut self, version: Version, serial: u64, cx: &mut Context<Self>) {
+        use atlas_win_space::quick_view::Audio;
+        let generation = self.generation.clone();
+        let (tx,rx) = flume::bounded(1);
+        let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let error = failed.clone();
+        let task = self.rt.spawn(async move {
+            let permit = WORKERS.acquire().await.ok()?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                if generation.load(Ordering::Acquire) != serial || quick::version(&version.path).ok()? != version {
+                    return None;
+                }
+                Audio::open(&version.path, move |failure| {
+                    if failure { error.store(true,Ordering::Release); }
+                    let _ = tx.try_send(());
+                }).ok()
+            }).await.ok().flatten()
+        });
+        self.job = Some(task.abort_handle());
+        cx.spawn(async move |weak,cx| {
+            let audio = task.await.ok().flatten();
+            let accepted = weak.update(cx, |this,cx| {
+                if this.generation.load(Ordering::Acquire)!=serial {return false;}
+                this.job=None;
+                this.audio_error=audio.is_none();
+                this.audio=audio;
+                cx.notify();
+                this.audio.is_some()
+            }).unwrap_or(false);
+            if !accepted {return;}
+            while rx.recv_async().await.is_ok() {
+                if !weak.update(cx, |this,cx| {
+                    if this.generation.load(Ordering::Acquire)!=serial {return false;}
+                    if failed.load(Ordering::Acquire) {
+                        this.audio=None;
+                        this.audio_error=true;
+                    }
+                    cx.notify();
+                    this.audio.is_some()
+                }).unwrap_or(false){break;}
+            }
+        }).detach();
+    }
+
+    #[cfg(windows)]
+    fn transport(&mut self,key:&str,cx:&mut Context<Self>){
+        if let Some(audio)=&self.audio {
+            self.audio_error=audio.command(key).is_err();
+            cx.notify();
+        }
+    }
+}
+
+fn reading_body(reading:&quick::Reading, id:SharedString, w:&Window, cx:&mut Context<Viewer>)->AnyElement {
+    let body = match reading {
+        quick::Reading::Markdown(source) => return gpui_component::text::TextView::markdown(id,source.clone())
+            .selectable(true).scrollable(true).h_full().into_any_element(),
+        quick::Reading::Plain(s) => div().child(s.clone()).into_any_element(),
+        quick::Reading::Code(spans) => {
+            let mut base = w.text_style();
+            base.color=cx.theme().foreground;
+            base.font_family="Consolas".into();
+            let mut text=String::new();
+            let mut ranges=Vec::new();
+            for (rgba,token) in spans {
+                let start=text.len();
+                text.push_str(token);
+                if rgba[3]!=0 && rgba[..3]!=[212,212,212] {
+                    let mut color = gpui::rgb_to_hsla(gpui::rgba(u32::from_be_bytes(*rgba)));
+                    if cx.theme().background.lightness > 0.5 { color.lightness = color.lightness.min(0.36); }
+                    ranges.push((start..text.len(), HighlightStyle {color:Some(color),..Default::default()}));
+                }
+            }
+            StyledText::new(text).with_default_highlights(&base,ranges).into_any_element()
+        }
+    };
+    div().id(id).size_full().overflow_y_scroll().px_4().py_2().text_sm().child(body).into_any_element()
+}
+
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let edge = self.edge(w);
-        if edge > self.requested
-            && self.active.as_ref().is_some_and(|f| {
-                f.original.0.max(f.original.1) > self.requested as usize
-                    || f.version
-                        .path
-                        .extension()
-                        .is_some_and(|x| x.eq_ignore_ascii_case("svg"))
-            })
-        {
-            self.request(edge, w, cx);
+        let edge=self.edge(w);
+        if edge>self.requested && self.active.as_ref().is_some_and(|f|
+            f.scalable && (f.pages>0 || f.original.0.max(f.original.1)>self.requested as usize ||
+            f.version.path.extension().is_some_and(|x|x.eq_ignore_ascii_case("svg")))) {
+            self.request(edge,w,cx);
         }
-        let name = self
-            .path()
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let muted = cx.theme().muted_foreground;
-        let button = |id: &'static str| Button::new(id).small().compact().ghost();
-        let mut footer = h_flex()
-            .h(px(36.))
-            .px_2()
-            .gap_1()
-            .flex_shrink_0()
-            .child(
-                button("previous")
-                    .icon(IconName::ChevronLeft)
-                    .on_click(cx.listener(|this, _, w, cx| this.step(-1, w, cx))),
-            )
-            .child(
-                button("next")
-                    .icon(IconName::ChevronRight)
-                    .on_click(cx.listener(|this, _, w, cx| this.step(1, w, cx))),
-            );
-        let content = if let Some(frame) = &self.active {
-            footer = footer
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(frame.info.clone()),
-                )
-                .child(
-                    button("fit")
-                        .label("Fit")
-                        .on_click(cx.listener(|this, _, w, cx| this.zoom(false, w, cx))),
-                )
-                .child(
-                    button("actual")
-                        .label("100%")
-                        .on_click(cx.listener(|this, _, w, cx| this.zoom(true, w, cx))),
-                );
-            preview_image::image_canvas(
-                cx.entity(),
-                self.tile,
-                frame.image.clone(),
-                frame.original,
-                self.view,
-                cx,
-            )
-            .into_any_element()
-        } else {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .text_sm()
-                .text_color(muted)
-                .child(self.status.clone())
-                .into_any_element()
+        let name=self.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let button=|id:&'static str|Button::new(id).small().compact().ghost();
+        let mut controls=h_flex().gap_1().flex_shrink_0()
+            .child(button("previous").icon(IconName::ChevronLeft).on_click(cx.listener(|this,_,w,cx|this.step(-1,w,cx))))
+            .child(div().text_xs().child(format!("{} / {}",self.pos+1,self.order.len())))
+            .child(button("next").icon(IconName::ChevronRight).on_click(cx.listener(|this,_,w,cx|this.step(1,w,cx))));
+        let mut actions=h_flex().gap_1().flex_shrink_0();
+        let mut metadata=v_flex().flex_1().min_w(px(0.)).text_xs().gap_0p5();
+        let content=if let Some(frame)=&self.active {
+            for row in &frame.info {
+                let full=row.clone();
+                metadata=metadata.child(div().truncate().child(row.clone()).id(SharedString::from(format!("meta-{row}")))
+                    .tooltip(move |w,cx|gpui_component::tooltip::Tooltip::new(full.clone()).build(w,cx)));
+            }
+            if frame.pages>0 {
+                actions=actions.child(button("page-back").label("Pg−").on_click(cx.listener(|this,_,w,cx|this.change_page(-1,w,cx))))
+                    .child(button("page-forward").label("Pg+").on_click(cx.listener(|this,_,w,cx|this.change_page(1,w,cx))));
+            }
+            if frame.audio {
+                #[cfg(windows)]
+                if let Some(audio)=&self.audio {
+                    let state=audio.state();
+                    let clock=|n:i64|format!("{}:{:02}",n/60,n%60);
+                    metadata=metadata.child(div().child(format!("{} / {}   ·   {}%",clock(state.seconds),clock(state.duration),(state.volume*100.).round())));
+                    let fraction=if state.duration>0{state.seconds as f32/state.duration as f32}else{0.};
+                    metadata=metadata.child(div().h(px(2.)).bg(cx.theme().border)
+                        .child(div().h_full().w(relative(fraction.clamp(0.,1.))).bg(cx.theme().foreground)));
+                    for (key,label) in [("j","−10"),("k",if state.playing{"Pause"}else{"Play"}),("l","+10"),("-","−"),("m",if state.muted{"Unmute"}else{"Mute"}),("+","+")] {
+                        actions=actions.child(button(key).label(label).on_click(cx.listener(move |this,_,_,cx|this.transport(key,cx))));
+                    }
+                }
+                if self.audio_error {metadata=metadata.child("Playback unavailable");}
+            }
+            if let Some(reading)=&frame.reading {
+                reading_body(reading,format!("qv-text-{}",self.generation.load(Ordering::Relaxed)).into(),w,cx)
+            } else if let Some(image)=&frame.image {
+                if !frame.audio {
+                    actions=actions.child(button("fit").label(rust_i18n::t!("inspector_fit").to_string()).on_click(cx.listener(|this,_,w,cx|this.zoom(false,w,cx))))
+                        .child(button("actual").label("100%").on_click(cx.listener(|this,_,w,cx|this.zoom(true,w,cx))))
+                        .child(button("rotate").label("↻").tooltip("Rotate (R)").on_click(cx.listener(|this,_,w,cx|this.rotate(w,cx))));
+                }
+                preview_image::image_canvas(cx.entity(),self.tile,image.clone(),frame.original,self.view,cx).into_any_element()
+            } else {
+                v_flex().size_full().items_center().justify_center().gap_2()
+                    .child(gpui_component::Icon::new(IconName::File).with_size(gpui_component::Size::Large))
+                    .child(name.clone()).into_any_element()
+            }
+        }else{
+            v_flex().size_full().items_center().justify_center().text_sm().child(self.status.clone()).into_any_element()
         };
-        v_flex()
-            .size_full()
-            .font_family(self.font.clone())
-            .track_focus(&self.focus)
-            .bg(cx.theme().background)
+        actions=actions.child(button("fullscreen").icon(IconName::Maximize).tooltip("Fullscreen (F11)")
+            .on_click(|_,w,_|w.toggle_fullscreen()));
+        controls=controls.child(metadata).child(actions);
+        let footer=controls.w_full().px_2().py_1().gap_2().bg(super::glass::navigation_material(cx.theme(),self.glass));
+        v_flex().size_full().font_family(self.font.clone()).track_focus(&self.focus)
             .text_color(cx.theme().foreground)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" | "space" => {
-                        if !event.is_held {
-                            w.remove_window()
+            .capture_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
+                let key=event.keystroke.key.as_str();
+                match key {
+                    "escape"|"space"=>if !event.is_held{w.remove_window()},
+                    "left"|"up"=>this.step(-1,w,cx),
+                    "right"|"down"=>this.step(1,w,cx),
+                    "pageup" if this.page>0=>this.change_page(-1,w,cx),
+                    "pagedown" if this.active.as_ref().is_some_and(|f|f.pages>0)=>this.change_page(1,w,cx),
+                    "enter" if !event.is_held=>{
+                        let path=this.path();
+                        if !atlas_core::vault::live::is_private(&path) && !atlas_core::vault::is_private_path(&path) {
+                            let _=this.owner.update(cx,|app,_|app.process_actions([crate::input::action::Action::Open(vec![path])]));
                         }
                     }
-                    "left" | "up" => this.step(-1, w, cx),
-                    "right" | "down" => this.step(1, w, cx),
-                    "0" => this.zoom(false, w, cx),
-                    "1" => this.zoom(true, w, cx),
-                    _ => return,
+                    "f11" if !event.is_held=>w.toggle_fullscreen(),
+                    "r" if !event.is_held=>this.rotate(w,cx),
+                    "0"=>this.zoom(false,w,cx),
+                    "1"=>this.zoom(true,w,cx),
+                    #[cfg(windows)]
+                    "k"|"j"|"l"|"m"|"+"|"-" if this.audio.is_some()=>this.transport(key,cx),
+                    _=>return,
                 }
                 cx.stop_propagation();
             }))
-            .child(TitleBar::new().child(div().flex_1().truncate().text_sm().child(name)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .child(content),
-            )
+            .when(!w.is_fullscreen(),|root|root.child(TitleBar::new().child(div().flex_1().truncate().text_sm().child(name))))
+            .child(div().flex_1().min_h(px(0.)).overflow_hidden()
+                .capture_any_mouse_down(|event,w,cx|{
+                    if event.button==MouseButton::Right {cx.stop_propagation();w.remove_window();}
+                }).child(content))
             .child(footer)
     }
 }

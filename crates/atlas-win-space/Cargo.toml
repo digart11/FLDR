@@ -32,7 +32,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Media_MediaFoundation",
     "Data_Pdf", "Storage", "Storage_Streams",
-    "Media_Ocr", "Graphics_Imaging", "Globalization",
+    "Media_Ocr", "Media_Core", "Media_Playback", "Graphics_Imaging", "Globalization",
 ] }
 windows-sys = { version = "0.52", features = [
     "Wdk_Storage_FileSystem",

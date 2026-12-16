@@ -6,6 +6,9 @@ use std::{
     time::SystemTime,
 };
 
+mod content;
+pub use content::{load, Content, Reading};
+
 const MIB: u64 = 1024 * 1024;
 pub const MAX_EDGE: u32 = 4096;
 const LIMIT: &str = "Image exceeds Quick View limits";
@@ -127,7 +130,28 @@ pub fn decode(
             exif: vec![],
         }));
     }
-    let mut reader = image::ImageReader::new(Cursor::new(&data))
+    raster(&data, edge, cancelled)
+}
+
+// ICC description tags are offset from the beginning of the profile.
+fn profile_name(table: &[u8]) -> Option<String> {
+    let number = |s: &[u8]| Some(u32::from_be_bytes(s.get(..4)?.try_into().ok()?));
+    let count: usize = number(table)? as usize;
+    for tag in table.get(4..)?.chunks_exact(12).take(count.min(256)) {
+        if &tag[..4] != b"desc" { continue; }
+        let start = (number(&tag[4..])? as usize).checked_sub(128)?;
+        let item = table.get(start..)?;
+        if item.get(..4)? == b"desc" {
+            let length = (number(item.get(8..)?)? as usize).min(100);
+            let name = std::str::from_utf8(item.get(12..12+length)?).ok()?.trim_end_matches('\0');
+            if !name.is_empty() { return Some(name.to_owned()); }
+        }
+    }
+    None
+}
+
+fn raster(data: &[u8], edge: u32, cancelled: impl Fn() -> bool) -> Result<Option<Picture>, String> {
+    let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
@@ -166,11 +190,16 @@ pub fn decode(
     if cancelled() {
         return Err("Cancelled".into());
     }
-    let exif = if jpeg {
+    let mut exif = if jpeg {
         super::image::extract_exif(Cursor::new(&data))
     } else {
         vec![]
     };
+    exif.push(("Depth".into(), format!("{} bpp", decoder.color_type().bits_per_pixel())));
+    if let Ok(Some(icc)) = decoder.icc_profile() {
+        let name = icc.get(128..).and_then(profile_name).unwrap_or_else(|| "Embedded ICC".into());
+        exif.push(("ICC".into(), name));
+    }
     #[cfg(windows)]
     if jpeg {
         if let Ok(Some((rgba, width, height))) =

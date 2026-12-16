@@ -83,15 +83,27 @@ pub fn recognize_pages(
 /// Render page 1 to in-memory PNG bytes with the built-in Windows PDF renderer,
 /// scaled so the longest edge is `max_edge`. Used by the default preview path.
 pub fn render_first_page_png(source: &Path, max_edge: u32) -> Result<Vec<u8>, String> {
-    let render = || -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    render_page_png(source, 0, max_edge).map(|page| page.png)
+}
+
+pub struct PreviewPage {
+    pub png: Vec<u8>,
+    pub count: u32,
+    pub points: (f32, f32),
+}
+
+/// Rasterize only the requested zero-based page. Windows reports size in DIPs.
+pub fn render_page_png(source: &Path, index: u32, max_edge: u32) -> Result<PreviewPage, String> {
+    let render = || -> Result<PreviewPage, Box<dyn std::error::Error>> {
         let path = std::path::absolute(source)?;
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
         let document = PdfDocument::LoadFromFileAsync(&file)?.get()?;
         if document.PageCount()? == 0 {
             return Err("PDF has no pages".into());
         }
-        let page = document.GetPage(0)?;
-        let result = (|| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let count = document.PageCount()?;
+        let page = document.GetPage(index)?;
+        let result = (|| -> Result<PreviewPage, Box<dyn std::error::Error>> {
             let size = page.Size()?;
             let longest = f64::from(size.Width.max(size.Height));
             if !longest.is_finite() || longest <= 0.0 {
@@ -113,7 +125,7 @@ pub fn render_first_page_png(source: &Path, max_edge: u32) -> Result<Vec<u8>, St
             let loaded = reader.LoadAsync(length as u32)?.get()?;
             let mut bytes = vec![0; loaded as usize];
             reader.ReadBytes(&mut bytes)?;
-            Ok(bytes)
+            Ok(PreviewPage { png: bytes, count, points: (size.Width * 0.75, size.Height * 0.75) })
         })();
         let _ = page.Close();
         result

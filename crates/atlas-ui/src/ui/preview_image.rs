@@ -128,6 +128,10 @@ impl ImageGeometry {
 }
 
 pub(crate) trait CanvasOwner: Sized + 'static {
+    fn double_click_zoom(fit: f32, dpi: f32) -> f32 {
+        let _ = (fit, dpi);
+        2.0
+    }
     fn canvas_state(&mut self, tab: TileId) -> Option<(&mut PreviewView, &mut Option<gpui::Point<Pixels>>)>;
 }
 
@@ -235,7 +239,7 @@ pub(crate) fn image_canvas<T: CanvasOwner>(
                         state.minimap_drag = true;
                     } else if event.click_count >= 2 {
                         state.zoom = if (state.zoom - 1.0).abs() < 0.01 {
-                            2.0
+                            T::double_click_zoom(geometry.fit_scale, window.scale_factor())
                         } else {
                             1.0
                         };

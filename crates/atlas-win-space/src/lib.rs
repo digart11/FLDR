@@ -44,6 +44,8 @@ pub mod integration;
 pub mod metadata;
 pub mod media;
 pub mod jpeg;
+#[cfg(windows)]
+pub mod quick_view;
 pub mod pdf;
 pub mod process_job;
 pub mod vault_safety;
