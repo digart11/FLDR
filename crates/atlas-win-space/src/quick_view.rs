@@ -44,51 +44,203 @@ pub fn bitmap(path: &Path, edge: u32) -> Result<Option<Bitmap>> {
     Ok(Some(Bitmap { rgba: data.to_vec(), size, original }))
 }
 
-pub struct Audio {
+use windows::{
+    core::Interface,
+    Graphics::DirectX::Direct3D11::IDirect3DSurface,
+    Win32::{
+        Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, Dxgi::{Common::*, IDXGISurface}},
+        System::WinRT::{Direct3D11::CreateDirect3D11SurfaceFromDXGISurface,
+            RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+    },
+};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+/// Only called on a dedicated thread. Drop every WinRT object before leaving the MTA.
+pub fn in_media_apartment(run: impl FnOnce()) -> Result<()> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) { unsafe { RoUninitialize() } }
+    }
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)?; }
+    let _apartment = Apartment;
+    run();
+    Ok(())
+}
+
+pub struct VideoFrame {
+    pub bgra: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+// The media device never touches GPUI's immediate context or sprite atlas.
+// Only owned pixel bytes cross the thread boundary.
+struct VideoTarget {
+    surface: IDirect3DSurface,
+    texture: ID3D11Texture2D,
+    staging: ID3D11Texture2D,
+    context: ID3D11DeviceContext,
+    size: (u32, u32),
+}
+
+impl VideoTarget {
+    fn new(size: (u32, u32)) -> Result<Self> {
+        let mut device = None;
+        let mut context = None;
+        unsafe {
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION,
+                Some(&mut device), None, Some(&mut context))?;
+            let device = device.ok_or_else(windows::core::Error::empty)?;
+            let context = context.ok_or_else(windows::core::Error::empty)?;
+            // Media Foundation may internally submit on its own threads.
+            let _ = context.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+            let mut desc = D3D11_TEXTURE2D_DESC {
+                Width: size.0, Height: size.1, MipLevels: 1, ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
+                ..Default::default()
+            };
+            let mut texture = None;
+            device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+            let texture = texture.ok_or_else(windows::core::Error::empty)?;
+            let dxgi: IDXGISurface = texture.cast()?;
+            let surface = CreateDirect3D11SurfaceFromDXGISurface(&dxgi)?.cast()?;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut staging = None;
+            device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+            let staging = staging.ok_or_else(windows::core::Error::empty)?;
+            Ok(Self { surface, texture, staging, context, size })
+        }
+    }
+
+    fn read(&self) -> Result<VideoFrame> {
+        let (width, height) = self.size;
+        let stride = width as usize * 4;
+        let mut bgra = vec![0; stride * height as usize];
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe {
+            self.context.CopyResource(&self.staging, &self.texture);
+            self.context.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            // Map provides height rows of BGRA8, possibly padded to RowPitch.
+            for (y, row) in bgra.chunks_exact_mut(stride).enumerate() {
+                let src = mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize);
+                std::ptr::copy_nonoverlapping(src, row.as_mut_ptr(), stride);
+            }
+            self.context.Unmap(&self.staging, 0);
+        }
+        for a in bgra[3..].iter_mut().step_by(4) { *a = 255; }
+        Ok(VideoFrame { bgra, width, height })
+    }
+}
+
+pub struct Player {
+    pending: Arc<AtomicBool>,
+    target: Option<VideoTarget>,
     player: MediaPlayer,
     session: MediaPlaybackSession,
     source: MediaSource,
 }
 
+#[derive(Clone, Copy)]
+pub enum Event { Opened, Ended, Failed, Changed, Frame }
+
 #[derive(Clone, Copy, Default)]
 pub struct Transport {
     pub seconds: i64,
+    pub progress: Option<f32>,
     pub duration: i64,
     pub playing: bool,
     pub muted: bool,
     pub volume: f64,
 }
 
-impl Audio {
+impl Player {
     /// Call on a blocking worker. Event handlers only signal the owner and never
     /// capture the player, so a dropped viewer cannot keep the file open.
-    pub fn open(path: &Path, wake: impl Fn(bool) + Send + Sync + 'static) -> Result<Self> {
+    pub fn open(path: &Path, video: bool, volume: f64, muted: bool,
+        wake: impl Fn(Event) + Send + Sync + 'static) -> Result<Self> {
         let player = MediaPlayer::new()?;
         player.SetAutoPlay(false)?;
         player.CommandManager()?.SetIsEnabled(false)?;
         let session = player.PlaybackSession()?;
         let source = MediaSource::CreateFromStorageFile(&storage_file(path)?)?;
-        let audio = Self { player, session, source };
+        player.SetVolume(volume.clamp(0.,1.))?;
+        player.SetIsMuted(muted)?;
+        let pending = Arc::new(AtomicBool::new(false));
+        let media = Self { player, session, source, pending: pending.clone(), target: None };
         let wake = std::sync::Arc::new(wake);
+        if video {
+            media.player.SetIsVideoFrameServerEnabled(true)?;
+            let signal = wake.clone();
+            media.player.VideoFrameAvailable(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
+                move |_, _| {
+                    if !pending.swap(true, Ordering::AcqRel) { signal(Event::Frame); }
+                    Ok(())
+                }
+            ))?;
+        }
+        let opened = wake.clone();
+        media.player.MediaOpened(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
+            move |_, _| { opened(Event::Opened); Ok(()) }
+        ))?;
+        let ended = wake.clone();
+        media.player.MediaEnded(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
+            move |_, _| { ended(Event::Ended); Ok(()) }
+        ))?;
         let update = wake.clone();
         let changed = TypedEventHandler::<MediaPlaybackSession, IInspectable>::new(move |_, _| {
-            update(false);
+            update(Event::Changed);
             Ok(())
         });
-        audio.session.PositionChanged(&changed)?;
-        audio.session.NaturalDurationChanged(&changed)?;
-        audio.session.PlaybackStateChanged(&changed)?;
-        audio.player.MediaFailed(&TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(
-            move |_, _| { wake(true); Ok(()) }
+        media.session.PositionChanged(&changed)?;
+        media.session.NaturalDurationChanged(&changed)?;
+        media.session.PlaybackStateChanged(&changed)?;
+        media.player.MediaFailed(&TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(
+            move |_, _| { wake(Event::Failed); Ok(()) }
         ))?;
-        audio.player.SetSource(&audio.source)?;
-        Ok(audio)
+        media.player.SetSource(&media.source)?;
+        Ok(media)
+    }
+
+    pub fn set_playing(&self, playing: bool) -> Result<()> {
+        if playing { self.player.Play() } else { self.player.Pause() }
+    }
+
+    pub fn take_frame(&mut self) -> Result<Option<VideoFrame>> {
+        if !self.pending.swap(false, Ordering::AcqRel) { return Ok(None); }
+        let (w,h) = (self.session.NaturalVideoWidth()?, self.session.NaturalVideoHeight()?);
+        if w == 0 || h == 0 { return Ok(None); }
+        let scale = (1280. / w.max(h) as f64).min(1.);
+        let size = (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1));
+        if self.target.as_ref().is_none_or(|t| t.size != size) {
+            self.target = Some(VideoTarget::new(size)?);
+        }
+        let target = self.target.as_ref().unwrap();
+        self.player.CopyFrameToVideoSurface(&target.surface)?;
+        target.read().map(Some)
+    }
+
+    pub fn set_volume(&self, volume: f32) -> Result<()> {
+        self.player.SetVolume(volume.clamp(0., 1.) as f64)
+    }
+
+    pub fn seek(&self, fraction: f32) -> Result<()> {
+        let ticks = self.session.NaturalDuration()?.Duration;
+        self.session.SetPosition(TimeSpan { Duration: (ticks as f64 * fraction.clamp(0.,1.) as f64) as i64 })
     }
 
     pub fn state(&self) -> Transport {
+        let position = self.session.Position().map_or(0, |t| t.Duration.max(0));
+        let duration = self.session.NaturalDuration().map_or(0, |t| t.Duration.max(0));
         Transport {
-            seconds: self.session.Position().map_or(0, |t| t.Duration / 10_000_000),
-            duration: self.session.NaturalDuration().map_or(0, |t| t.Duration / 10_000_000),
+            seconds: position / 10_000_000,
+            progress: (duration > 0).then(|| (position as f64 / duration as f64) as f32),
+            duration: duration / 10_000_000,
             playing: self.session.PlaybackState().ok() == Some(MediaPlaybackState::Playing),
             muted: self.player.IsMuted().unwrap_or(false),
             volume: self.player.Volume().unwrap_or(0.),
@@ -98,8 +250,6 @@ impl Audio {
     pub fn command(&self, key: &str) -> Result<()> {
         let state = self.state();
         match key {
-            "k" if state.playing => self.player.Pause(),
-            "k" => self.player.Play(),
             "m" => self.player.SetIsMuted(!state.muted),
             "+" | "-" => self.player.SetVolume((state.volume + if key == "+" { 0.1 } else { -0.1 }).clamp(0., 1.)),
             "j" | "l" if state.duration > 0 => {
@@ -111,7 +261,7 @@ impl Audio {
     }
 }
 
-impl Drop for Audio {
+impl Drop for Player {
     fn drop(&mut self) {
         let _ = self.player.Pause();
         let _ = self.player.Close();

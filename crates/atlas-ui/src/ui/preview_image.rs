@@ -128,6 +128,7 @@ impl ImageGeometry {
 }
 
 pub(crate) trait CanvasOwner: Sized + 'static {
+    fn checkerboard(&self) -> bool { false }
     fn double_click_zoom(fit: f32, dpi: f32) -> f32 {
         let _ = (fit, dpi);
         2.0
@@ -152,12 +153,20 @@ pub(crate) fn image_canvas<T: CanvasOwner>(
 ) -> impl IntoElement {
     use gpui_component::ActiveTheme as _;
     let colors = (cx.theme().background, cx.theme().border, cx.theme().accent);
+    // Glass theme surfaces can have nearly zero alpha. Use two opaque
+    // neutral tones so the grid remains distinct from the backdrop.
+    let (base, shade) = if cx.theme().is_dark() {
+        (gpui::rgb(0x36383c), gpui::rgb(0x505359))
+    } else {
+        (gpui::rgb(0xf4f4f4), gpui::rgb(0xd5d7da))
+    };
     let prepaint_app = app.clone();
     canvas(
         move |bounds, window, cx| {
             let geometry = ImageGeometry::new(bounds, source, view);
-            prepaint_app.update(cx, |this, cx| {
-                let Some((state, _)) = this.canvas_state(tab) else { return };
+            let checker = prepaint_app.update(cx, |this, cx| {
+                let checker = this.checkerboard();
+                let Some((state, _)) = this.canvas_state(tab) else { return false };
                 let size_changed = state.viewport.map(|b| b.size) != Some(bounds.size);
                 state.viewport = Some(bounds);
                 state.pan_x = geometry.pan_x;
@@ -165,16 +174,39 @@ pub(crate) fn image_canvas<T: CanvasOwner>(
                 if size_changed {
                     cx.notify();
                 }
+                checker
             });
             (
                 geometry,
+                checker,
                 window.insert_hitbox(bounds, HitboxBehavior::Normal),
             )
         },
-        move |_, (geometry, hitbox), window, _cx| {
+        move |_, (geometry, checker, hitbox), window, _cx| {
             // Every primitive inside one `paint_layer` shares a draw order and
             // gpui then draws sprites after quads, so each visual tier of the
             // navigator gets its own layer (otherwise images cover the marker).
+            if checker {
+                window.paint_layer(geometry.viewport, |window| {
+                    // Bound quad count by the visible viewport, even at extreme zoom.
+                    let area = geometry.image.intersect(&geometry.viewport);
+                    let step = px((f32::from(area.size.width.max(area.size.height)) / 80.).ceil().max(12.));
+                    window.paint_quad(gpui::fill(area, base));
+                    let mut y = area.top();
+                    let mut odd = false;
+                    while y < area.bottom() {
+                        let mut x = area.left() + if odd { step } else { px(0.) };
+                        while x < area.right() {
+                            let tile = Bounds::from_corners(point(x,y),
+                                point((x+step).min(area.right()), (y+step).min(area.bottom())));
+                            window.paint_quad(gpui::fill(tile, shade));
+                            x += step * 2.;
+                        }
+                        odd = !odd;
+                        y += step;
+                    }
+                });
+            }
             window.paint_layer(geometry.viewport, |window| {
                 let _ = window.paint_image(
                     geometry.image,

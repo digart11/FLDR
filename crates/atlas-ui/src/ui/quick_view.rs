@@ -12,7 +12,7 @@ use atlas_model::{file_entry::FileEntry, layout_tree::TileId, settings::WindowGe
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::{Button, ButtonVariants},
-    h_flex, v_flex, ActiveTheme, IconName, Root, Sizable, TitleBar,
+    h_flex, v_flex, ActiveTheme, Icon, IconName, Root, Selectable, Sizable, TitleBar,
 };
 use std::{
     path::PathBuf,
@@ -22,6 +22,12 @@ use std::{
     },
     time::Instant,
 };
+
+mod animation;
+#[cfg(windows)]
+mod footer;
+#[cfg(windows)]
+mod media;
 
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const CPU_CACHE: usize = 128 * 1024 * 1024;
@@ -38,7 +44,10 @@ struct Frame {
     page: u32,
     pages: u32,
     turn: u8,
-    audio: bool,
+    media: bool,
+    video: bool,
+    transparent: bool,
+    animation: Option<Arc<Vec<u8>>>,
     scalable: bool,
 }
 
@@ -80,9 +89,15 @@ struct Viewer {
     page: u32,
     turn: u8,
     glass: bool,
+    prefs: atlas_model::settings::QuickViewMedia,
+    animation: Option<Task<()>>,
+    current: Option<Arc<RenderImage>>,
+    animation_alpha: bool,
+    awake: bool,
+    resume_animation: Option<flume::Sender<()>>,
     #[cfg(windows)]
-    audio: Option<atlas_win_space::quick_view::Audio>,
-    audio_error: bool,
+    player: Option<media::Controller>,
+    media_error: bool,
     focus: FocusHandle,
     font: String,
     tile: TileId,
@@ -103,6 +118,9 @@ struct Viewer {
 }
 
 impl CanvasOwner for Viewer {
+    fn checkerboard(&self) -> bool {
+        self.prefs.checkerboard && (self.animation_alpha || self.active.as_ref().is_some_and(|f| f.transparent))
+    }
     fn double_click_zoom(fit: f32, dpi: f32) -> f32 {
         1. / (fit * dpi)
     }
@@ -163,6 +181,7 @@ impl App {
         };
         let entries = ts.entries.clone();
         let rt = self.rt.clone();
+        let prefs = self.state.settings.quick_view_media;
         let font = self.state.settings.font_family.clone();
         let owner = cx.entity();
         let glass = self.state.profiles.active().theme.ends_with(" Glass") || cx.theme().background.alpha < 0.999;
@@ -206,6 +225,15 @@ impl App {
             let view = cx.new(|cx: &mut Context<Viewer>| {
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
+                cx.observe_window_activation(w, |this, w, cx| {
+                    this.awake = w.is_window_active();
+                    if this.awake {
+                        if let Some(tx) = &this.resume_animation { let _ = tx.try_send(()); }
+                    }
+                    #[cfg(windows)]
+                    if let Some(player) = &this.player { player.activate(this.awake); }
+                    cx.notify();
+                }).detach();
                 cx.observe_window_bounds(w, |this, w, cx| {
                     if !w.is_fullscreen() {
                         if let Some(g) = window_geometry::capture(w, cx) {
@@ -224,8 +252,14 @@ impl App {
                     turn: 0,
                     glass,
                     #[cfg(windows)]
-                    audio: None,
-                    audio_error: false,
+                    player: None,
+                    prefs,
+                    animation: None,
+                    current: None,
+                    animation_alpha: false,
+                    awake: w.is_window_active(),
+                    resume_animation: None,
+                    media_error: false,
                     focus,
                     font,
                     tile,
@@ -255,6 +289,9 @@ impl App {
             self.quick_view = Some(id);
             cx.observe_release_in(&child, window, move |this, viewer, w, cx| {
                 viewer.cancel();
+                if let Some(image) = viewer.current.take() {
+                    cx.drop_image(image, Some(w));
+                }
                 if let Some(image) = viewer.active.take().and_then(|f| f.image.clone()) {
                     cx.drop_image(image, Some(w));
                 }
@@ -294,14 +331,18 @@ impl Viewer {
     }
     fn cancel(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+        #[cfg(windows)]
+        { self.player = None; }
+        self.animation = None;
+        self.resume_animation = None;
         if let Some(job) = self.job.take() {
             job.abort();
         }
     }
     fn start(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        { self.audio = None; }
-        self.audio_error = false;
+        self.animation_alpha = false;
+        if let Some(old) = self.current.take() { let _ = w.drop_image(old); }
+        self.media_error = false;
         if self.reader.take().is_some() { w.focus(&self.focus, cx); }
         self.view = Default::default();
         self.drag = None;
@@ -366,6 +407,8 @@ impl Viewer {
                     return;
                 }
                 this.job = None;
+                if let Some(old) = this.current.take() { let _ = w.drop_image(old); }
+                this.animation_alpha = false;
                 if let Some(old) = this.active.take().and_then(|f| f.image.clone()) {
                     let _ = w.drop_image(old);
                 }
@@ -380,7 +423,10 @@ impl Viewer {
                             this.cache.pop();
                         }
                         #[cfg(windows)]
-                        if frame.audio { this.open_audio(frame.version.clone(), serial, cx); }
+                        if frame.media { this.open_media(frame.version.clone(), frame.video, serial, w, cx); }
+                        if frame.animation.is_some() {
+                            this.animate(&frame, serial, w, cx);
+                        }
                         this.reader = frame.reading.as_ref().map(|reading|
                             Reader::new(reading, &frame.version.path, w, cx));
                         this.active = Some(frame);
@@ -492,12 +538,17 @@ fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl F
         Some(quick::Reading::Code(source)) => source.len(),
         None => 0,
     };
+    let video = atlas_model::preview_cache::is_video_ext(&kind.to_ascii_lowercase()) && content.reading.is_none();
+    let mut transparent = false;
     let mut original = (1,1);
     let image = if let Some(mut pic) = content.picture {
         if pic.rgba.len() > GPU_FRAME { return Err("Image exceeds preview budget".into()); }
         original = pic.original;
         bytes += pic.rgba.len();
-        for pixel in pic.rgba.chunks_exact_mut(4) { pixel.swap(0, 2); }
+        for pixel in pic.rgba.chunks_exact_mut(4) {
+            transparent |= content.photo && pixel[3] != 255;
+            pixel.swap(0, 2);
+        }
         let buf = image::RgbaImage::from_raw(pic.size.0 as u32, pic.size.1 as u32, pic.rgba)
             .ok_or("Invalid image")?;
         if turn % 2 == 1 { original = (original.1,original.0); }
@@ -509,13 +560,16 @@ fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl F
         };
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
     } else { None };
+    bytes += content.animation.as_ref().map_or(0, Vec::capacity);
     Ok(Arc::new(Frame { version, edge, original, bytes, image, info, reading:content.reading,
-        page, pages:content.pages, turn, audio:content.audio, scalable:content.photo || content.pages>0 }))
+        animation: content.animation.map(Arc::new),
+        page, pages:content.pages, turn, media:content.audio || video, video, transparent,
+        scalable:content.photo || content.pages>0 }))
 }
 
 impl Viewer {
     fn rotate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.active.as_ref().is_some_and(|f| f.image.is_some() && !f.audio) {
+        if self.active.as_ref().is_some_and(|f| f.image.is_some() && !f.media) {
             self.turn = (self.turn + 1) % 4;
             self.start(w,cx);
         }
@@ -530,57 +584,19 @@ impl Viewer {
     }
 
     #[cfg(windows)]
-    fn open_audio(&mut self, version: Version, serial: u64, cx: &mut Context<Self>) {
-        use atlas_win_space::quick_view::Audio;
-        let generation = self.generation.clone();
-        let (tx,rx) = flume::bounded(1);
-        let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let error = failed.clone();
-        let task = self.rt.spawn(async move {
-            let permit = WORKERS.acquire().await.ok()?;
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                if generation.load(Ordering::Acquire) != serial || quick::version(&version.path).ok()? != version {
-                    return None;
-                }
-                Audio::open(&version.path, move |failure| {
-                    if failure { error.store(true,Ordering::Release); }
-                    let _ = tx.try_send(());
-                }).ok()
-            }).await.ok().flatten()
-        });
-        self.job = Some(task.abort_handle());
-        cx.spawn(async move |weak,cx| {
-            let audio = task.await.ok().flatten();
-            let accepted = weak.update(cx, |this,cx| {
-                if this.generation.load(Ordering::Acquire)!=serial {return false;}
-                this.job=None;
-                this.audio_error=audio.is_none();
-                this.audio=audio;
-                cx.notify();
-                this.audio.is_some()
-            }).unwrap_or(false);
-            if !accepted {return;}
-            while rx.recv_async().await.is_ok() {
-                if !weak.update(cx, |this,cx| {
-                    if this.generation.load(Ordering::Acquire)!=serial {return false;}
-                    if failed.load(Ordering::Acquire) {
-                        this.audio=None;
-                        this.audio_error=true;
-                    }
-                    cx.notify();
-                    this.audio.is_some()
-                }).unwrap_or(false){break;}
-            }
-        }).detach();
+    fn transport(&mut self, key: &str, _cx: &mut Context<Self>) {
+        if let Some(player) = &self.player { player.key(key); }
     }
+}
 
-    #[cfg(windows)]
-    fn transport(&mut self,key:&str,cx:&mut Context<Self>){
-        if let Some(audio)=&self.audio {
-            self.audio_error=audio.command(key).is_err();
-            cx.notify();
-        }
+impl Viewer {
+    fn save_preferences(&self, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |owner, _| {
+            owner.state.settings.quick_view_media = self.prefs;
+            let settings = owner.state.settings.clone();
+            let ticket = config::settings_write_ticket();
+            owner.rt.spawn_blocking(move || config::save_settings_if_current(&settings, ticket));
+        });
     }
 }
 
@@ -623,51 +639,61 @@ impl Reader {
     }
 }
 
+fn footer_button(id: &'static str) -> Button {
+    Button::new(id).ghost().with_size(gpui_component::Size::Size(px(26.)))
+}
+
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let edge=self.edge(w);
         if edge>self.requested && self.active.as_ref().is_some_and(|f|
-            f.scalable && (f.pages>0 || f.original.0.max(f.original.1)>self.requested as usize ||
+            f.scalable && self.current.is_none() && (f.pages>0 || f.original.0.max(f.original.1)>self.requested as usize ||
             f.version.path.extension().is_some_and(|x|x.eq_ignore_ascii_case("svg")))) {
             self.request(edge,w,cx);
         }
         let name=self.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
         let button=|id:&'static str|Button::new(id).small().compact().ghost();
-        let mut controls=h_flex().gap_1().flex_shrink_0()
-            .child(button("previous").icon(IconName::ChevronLeft).on_click(cx.listener(|this,_,w,cx|this.step(-1,w,cx))))
-            .child(div().text_xs().child(format!("{} / {}",self.pos+1,self.order.len())))
-            .child(button("next").icon(IconName::ChevronRight).on_click(cx.listener(|this,_,w,cx|this.step(1,w,cx))));
+        let navigation = h_flex().gap_1().items_center().flex_shrink_0()
+            .child(footer_button("previous").icon(IconName::ChevronLeft).tooltip("Previous file (←)")
+                .on_click(cx.listener(|this,_,w,cx| this.step(-1,w,cx))))
+            .child(div().text_xs().whitespace_nowrap().child(format!("{} / {}", self.pos+1, self.order.len())))
+            .child(footer_button("next").icon(IconName::ChevronRight).tooltip("Next file (→)")
+                .on_click(cx.listener(|this,_,w,cx| this.step(1,w,cx))))
+            .child(footer_button("fullscreen")
+                .icon(if w.is_fullscreen() { IconName::Minimize } else { IconName::Maximize })
+                .tooltip(if w.is_fullscreen() { "Exit fullscreen (F11)" } else { "Fullscreen (F11)" })
+                .on_click(|_,w,_| w.toggle_fullscreen()));
         let mut actions=h_flex().gap_1().flex_shrink_0();
-        let mut metadata=v_flex().flex_1().min_w(px(0.)).text_xs().gap_0p5();
+        let mut metadata=h_flex().flex_1().min_w(px(0.)).text_xs().gap_2();
         let content=if let Some(frame)=&self.active {
-            for row in &frame.info {
-                let full=row.clone();
-                metadata=metadata.child(div().truncate().child(row.clone()).id(SharedString::from(format!("meta-{row}")))
-                    .tooltip(move |w,cx|gpui_component::tooltip::Tooltip::new(full.clone()).build(w,cx)));
-            }
+            let details = frame.info.join("  ·  ");
+            metadata = metadata.child(div().id("file-metadata").flex_1().min_w(px(0.)).truncate()
+                .child(details.clone())
+                .tooltip(move |w,cx| gpui_component::tooltip::Tooltip::new(details.clone()).build(w,cx)));
             if frame.pages>0 {
                 actions=actions.child(button("page-back").label("Pg−").on_click(cx.listener(|this,_,w,cx|this.change_page(-1,w,cx))))
                     .child(button("page-forward").label("Pg+").on_click(cx.listener(|this,_,w,cx|this.change_page(1,w,cx))));
             }
-            if frame.audio {
-                #[cfg(windows)]
-                if let Some(audio)=&self.audio {
-                    let state=audio.state();
-                    let clock=|n:i64|format!("{}:{:02}",n/60,n%60);
-                    metadata=metadata.child(div().child(format!("{} / {}   ·   {}%",clock(state.seconds),clock(state.duration),(state.volume*100.).round())));
-                    let fraction=if state.duration>0{state.seconds as f32/state.duration as f32}else{0.};
-                    metadata=metadata.child(div().h(px(2.)).bg(cx.theme().border)
-                        .child(div().h_full().w(relative(fraction.clamp(0.,1.))).bg(cx.theme().foreground)));
-                    for (key,label) in [("j","−10"),("k",if state.playing{"Pause"}else{"Play"}),("l","+10"),("-","−"),("m",if state.muted{"Unmute"}else{"Mute"}),("+","+")] {
-                        actions=actions.child(button(key).label(label).on_click(cx.listener(move |this,_,_,cx|this.transport(key,cx))));
-                    }
-                }
-                if self.audio_error {metadata=metadata.child("Playback unavailable");}
+            if frame.media && self.media_error {
+                metadata = metadata.child(div().flex_shrink_0().child("Playback unavailable"));
             }
-            if let Some(reader) = &self.reader {
+            if let Some(image) = self.current.as_ref().filter(|_| frame.video) {
+                img(image.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element()
+            } else if let Some(reader) = &self.reader {
                 reader.element()
-            } else if let Some(image)=&frame.image {
-                if !frame.audio {
+            } else if let Some(image)=self.current.as_ref().or(frame.image.as_ref()) {
+                if frame.transparent || self.animation_alpha {
+                    actions=actions.child(footer_button("checkerboard")
+                        .icon(Icon::default().path("icons/checkerboard.svg"))
+                        .selected(self.prefs.checkerboard)
+                        .tooltip(if self.prefs.checkerboard { "Hide transparency grid" } else { "Show transparency grid" })
+                        .on_click(cx.listener(|this,_,_,cx|{
+                            this.prefs.checkerboard = !this.prefs.checkerboard;
+                            this.save_preferences(cx);
+                            cx.notify();
+                        })));
+                }
+                if !frame.media {
                     actions=actions.child(button("fit").label(rust_i18n::t!("inspector_fit").to_string()).on_click(cx.listener(|this,_,w,cx|this.zoom(false,w,cx))))
                         .child(button("actual").label("100%").on_click(cx.listener(|this,_,w,cx|this.zoom(true,w,cx))))
                         .child(button("rotate").label("↻").tooltip("Rotate (R)").on_click(cx.listener(|this,_,w,cx|this.rotate(w,cx))));
@@ -681,10 +707,13 @@ impl Render for Viewer {
         }else{
             v_flex().size_full().items_center().justify_center().text_sm().child(self.status.clone()).into_any_element()
         };
-        actions=actions.child(button("fullscreen").icon(IconName::Maximize).tooltip("Fullscreen (F11)")
-            .on_click(|_,w,_|w.toggle_fullscreen()));
-        controls=controls.child(metadata).child(actions);
-        let footer=controls.w_full().px_2().py_1().gap_2().bg(super::glass::navigation_material(cx.theme(),self.glass));
+        let top = h_flex().w_full().items_center().gap_2()
+            .child(metadata).child(actions).child(navigation);
+        let footer = v_flex().w_full().flex_shrink_0().px_2().py_1()
+            .bg(super::glass::navigation_material(cx.theme(), self.glass))
+            .child(top);
+        #[cfg(windows)]
+        let footer = footer.children(self.playback_row(w, cx));
         v_flex().size_full().font_family(self.font.clone()).track_focus(&self.focus)
             .text_color(cx.theme().foreground)
             .capture_key_down(cx.listener(|this,event:&KeyDownEvent,w,cx|{
@@ -724,7 +753,7 @@ impl Render for Viewer {
                     "0"=>this.zoom(false,w,cx),
                     "1"=>this.zoom(true,w,cx),
                     #[cfg(windows)]
-                    "k"|"j"|"l"|"m"|"+"|"-" if this.audio.is_some()=>this.transport(key,cx),
+                    "k"|"j"|"l"|"m"|"+"|"-" if this.player.is_some()=>this.transport(key,cx),
                     _=>return,
                 }
                 cx.stop_propagation();

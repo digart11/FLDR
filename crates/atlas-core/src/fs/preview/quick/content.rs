@@ -13,6 +13,7 @@ pub enum Reading {
 #[derive(Default)]
 pub struct Content {
     pub picture: Option<Picture>,
+    pub animation: Option<Vec<u8>>,
     pub reading: Option<Reading>,
     pub details: Vec<String>,
     pub pages: u32,
@@ -143,9 +144,9 @@ pub fn load(v:&Version, edge:u32, page:u32, cancelled:impl Fn()->bool)->Result<C
     let ext=ext.as_str();
     let edge=edge.clamp(1,MAX_EDGE);
     let raw=matches!(ext,"cr2"|"cr3"|"nef"|"nrw"|"arw"|"dng"|"raf"|"orf"|"rw2"|"pef"|"srw"|"rwl"|"3fr");
-    if preview_cache::is_image_ext(ext){
+    if ext == "apng" || preview_cache::is_image_ext(ext){
         out.photo=true;
-        out.picture=super::decode(v,edge,&cancelled)?;
+        out.picture=super::decode_with_animation(v,edge,&cancelled,&mut out.animation)?;
     } else if ext=="pdf" {
         #[cfg(windows)] {
             let p=atlas_win_space::pdf::render_page_png(path,page,edge)?;
@@ -245,6 +246,12 @@ pub fn load(v:&Version, edge:u32, page:u32, cancelled:impl Fn()->bool)->Result<C
     if raw || out.audio || (preview_cache::is_video_ext(ext) && out.reading.is_none()){
         for (name,label,value) in atlas_win_space::metadata::named_properties(path){
             if out.audio && v.bytes <= 128*MIB && name != "System.Audio.Format" { continue; }
+            if matches!(name.as_str(), "System.Video.Compression" | "System.Audio.Format") {
+                if let Some(codec) = codec_name(&name, &value) {
+                    out.details.push(codec);
+                }
+                continue;
+            }
             if matches!(name.as_str(),
                 "System.Video.FrameWidth" | "System.Video.FrameHeight" | "System.Media.Duration" |
                 "System.Video.FrameRate" | "System.Video.Compression" | "System.Video.EncodingBitrate" |
@@ -258,4 +265,27 @@ pub fn load(v:&Version, edge:u32, page:u32, cancelled:impl Fn()->bool)->Result<C
         }
     }
     Ok(out)
+}
+
+#[cfg(windows)]
+fn codec_name(name: &str, value: &str) -> Option<String> {
+    let clean: String = value.chars().filter(|c| !matches!(*c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
+    let id = clean.trim().trim_matches(['{', '}', '(', ')']).to_ascii_uppercase();
+    let Some(tag) = id.strip_suffix("-0000-0010-8000-00AA00389B71") else {
+        return (!id.is_empty() && !id.starts_with("MF") && !(id.len()==36 && id.contains('-')))
+            .then(|| clean.trim().chars().take(40).collect());
+    };
+    Some(match (name, tag) {
+        ("System.Video.Compression", "34363248" | "31435641" | "31637661") => "H.264",
+        ("System.Video.Compression", "43564548" | "31637668" | "31766568") => "HEVC",
+        ("System.Video.Compression", "30395056") => "VP9",
+        ("System.Video.Compression", "30385056") => "VP8",
+        ("System.Video.Compression", "31305641") => "AV1",
+        ("System.Video.Compression", "47504A4D") => "MJPEG",
+        ("System.Audio.Format", "00001610" | "000000FF") => "AAC",
+        ("System.Audio.Format", "00000055") => "MP3",
+        ("System.Audio.Format", "00000001") => "PCM",
+        ("System.Audio.Format", "0000F1AC") => "FLAC",
+        _ => return None,
+    }.into())
 }

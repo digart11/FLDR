@@ -153,6 +153,8 @@ impl Workspace {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default = "Settings::saved_defaults")]
 pub struct Settings {
+    #[serde(default)]
+    pub quick_view_media: QuickViewMedia,
     pub photo_information: InformationLevel,
     pub media_information: InformationLevel,
     pub other_information: InformationLevel,
@@ -464,6 +466,7 @@ impl Settings {
             alternating_row_strength: 0.3,
             window_geometry: None,
             quick_view_geometry: None,
+            quick_view_media: Default::default(),
             drop_zone_expanded: false,
             sidebar_places_height: None,
             sidebar_drives_height: None,
@@ -719,3 +722,18 @@ mod tests {
     }
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct QuickViewMedia {
+    pub volume: f64,
+    pub muted: bool,
+    pub autoplay: bool,
+    pub checkerboard: bool,
+}
+
+impl Default for QuickViewMedia {
+    fn default() -> Self {
+        Self { volume: 1., muted: false, autoplay: true, checkerboard: false }
+    }
+}

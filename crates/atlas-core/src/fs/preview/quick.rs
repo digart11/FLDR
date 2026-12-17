@@ -52,13 +52,22 @@ pub fn decode(
     edge: u32,
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<Picture>, String> {
+    decode_with_animation(v, edge, cancelled, &mut None)
+}
+
+fn decode_with_animation(
+    v: &Version,
+    edge: u32,
+    cancelled: impl Fn() -> bool,
+    animation: &mut Option<Vec<u8>>,
+) -> Result<Option<Picture>, String> {
     let path = &v.path;
     let ext = path
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    if !v.file || !atlas_model::preview_cache::is_image_ext(&ext) {
+    if !v.file || (ext != "apng" && !atlas_model::preview_cache::is_image_ext(&ext)) {
         return Ok(None);
     }
     let edge = edge.clamp(1, MAX_EDGE);
@@ -131,7 +140,33 @@ pub fn decode(
             exif: vec![],
         }));
     }
-    raster(&data, edge, cancelled)
+    let picture = raster(&data, edge, cancelled)?;
+    if picture.is_some() && match ext.as_str() {
+        "gif" => true,
+        "webp" => data.get(12..16) == Some(b"VP8X") && data.get(20).is_some_and(|b| b & 2 != 0),
+        "png" | "apng" => animated_png(&data),
+        _ => false,
+    } {
+        *animation = Some(data);
+    }
+    Ok(picture)
+}
+
+// acTL must precede the first image data chunk. Skip payloads, including
+// potentially large profiles, without scanning for arbitrary byte strings.
+fn animated_png(data: &[u8]) -> bool {
+    let mut pos = 8;
+    while let Some(header) = data.get(pos..pos+8) {
+        match &header[4..] {
+            b"acTL" => return true,
+            b"IDAT" | b"IEND" => break,
+            _ => {}
+        }
+        let len = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        if len > data.len() { break; }
+        pos += 12 + len;
+    }
+    false
 }
 
 // ICC description tags are offset from the beginning of the profile.
