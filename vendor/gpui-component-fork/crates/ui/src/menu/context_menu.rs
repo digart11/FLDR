@@ -44,6 +44,7 @@ pub struct ContextMenu<E: ParentElement + Styled + Sized> {
     // This is not in use, just for style refinement forwarding.
     _ignore_style: StyleRefinement,
     anchor: Anchor,
+    on_release: bool,
 }
 
 impl<E: ParentElement + Styled> ContextMenu<E> {
@@ -54,8 +55,16 @@ impl<E: ParentElement + Styled> ContextMenu<E> {
             element: Some(element),
             menu: None,
             anchor: Anchor::TopLeft,
+            on_release: false,
             _ignore_style: StyleRefinement::default(),
         }
+    }
+
+    /// Defer the menu until release on surfaces that support right-button dragging.
+    #[must_use]
+    pub fn open_on_release(mut self) -> Self {
+        self.on_release = true;
+        self
     }
 
     /// Build the context menu using the given builder function.
@@ -113,6 +122,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> IntoElement for ContextM
 }
 
 struct ContextMenuSharedState {
+    pressed: Option<Point<Pixels>>,
     menu_view: Option<Entity<PopupMenu>>,
     open: bool,
     position: Point<Pixels>,
@@ -132,6 +142,7 @@ impl Default for ContextMenuState {
                 menu_view: None,
                 open: false,
                 position: Default::default(),
+                pressed: None,
                 _subscription: None,
             })),
         }
@@ -262,6 +273,7 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
         // Take the builder before setting up element state to avoid borrow issues
         let builder = self.menu.clone();
+        let on_release = self.on_release;
 
         self.with_element_state(
             id.unwrap(),
@@ -272,18 +284,15 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
                 let hitbox = hitbox.clone();
                 // When right mouse click, to build content menu, and show it at the mouse position.
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase.bubble()
-                        && event.button == MouseButton::Right
-                        && hitbox.is_hovered(window)
-                    {
+                let press = shared_state.clone();
+                let open = move |position: Point<Pixels>, window: &mut Window, cx: &mut App| {
                         {
                             let mut shared_state = shared_state.borrow_mut();
                             // Clear any existing menu view to allow immediate replacement
                             // Set the new position and open the menu
                             shared_state.menu_view = None;
                             shared_state._subscription = None;
-                            shared_state.position = event.position;
+                            shared_state.position = position;
                             shared_state.open = true;
                         }
 
@@ -317,8 +326,33 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                                 }
                             }
                         });
-                    }
-                });
+                };
+                if on_release {
+                    let down = press.clone();
+                    let down_box = hitbox.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                        if phase.bubble() && event.button == MouseButton::Right {
+                            down.borrow_mut().pressed = down_box.is_hovered(window).then_some(event.position);
+                        }
+                    });
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                        if phase.bubble() && event.button == MouseButton::Right {
+                            let origin = press.borrow_mut().pressed.take();
+                            if hitbox.is_hovered(window) && origin.is_some_and(|p| {
+                                let d = event.position - p;
+                                f32::from(d.x).abs().max(f32::from(d.y).abs()) < 4.
+                            }) {
+                                open(event.position, window, cx);
+                            }
+                        }
+                    });
+                } else {
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase.bubble() && event.button == MouseButton::Right && hitbox.is_hovered(window) {
+                            open(event.position, window, cx);
+                        }
+                    });
+                }
             },
         );
     }

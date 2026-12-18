@@ -102,6 +102,8 @@ impl App {
             return;
         }
         if !self.close_native_vault(false) { return; }
+        self.net = Default::default();
+        self.network_editor = None;
         self.pc_panes.clear();
         self.file_filter_projections.clear();
         // Keys and decrypted names never cross a profile boundary.

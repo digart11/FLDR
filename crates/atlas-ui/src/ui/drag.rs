@@ -55,16 +55,30 @@ pub(crate) fn right_drag_layer(view: Entity<App>) -> impl gpui::IntoElement {
     use gpui::{DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Styled as _};
 
     gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
+        let remote = view.clone();
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            if phase != DispatchPhase::Capture || ev.button != MouseButton::Right || remote.read(cx).net.right_press.is_none() {return;}
+            remote.update(cx, |a,cx|a.release_remote_drag(ev.position,cx));
+        });
         let reset = view.clone();
         window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture && reset.read(cx).right_drag_press.is_some() {
-                reset.update(cx, |app, _| { app.right_drag_press = None; });
+            if phase == DispatchPhase::Capture && (reset.read(cx).right_drag_press.is_some() || reset.read(cx).net.right_press.is_some()) {
+                reset.update(cx, |app, _| { app.right_drag_press = None; app.net.right_press = None; });
             }
         });
 
         let motion = view.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture { return; }
+            if motion.read(cx).net.right_press.is_some() {
+                motion.update(cx, |app, cx| {
+                    if event.pressed_button != Some(MouseButton::Right) || !window.is_window_active() {
+                        app.net.right_press = None;
+                    }
+                    cx.notify();
+                });
+                return;
+            }
             let Some(press) = motion.read(cx).right_drag_press.as_ref() else { return; };
             let held = event.pressed_button == Some(MouseButton::Right) && window.is_window_active();
             let delta = event.position - press.origin;

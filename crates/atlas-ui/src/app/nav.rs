@@ -28,7 +28,7 @@ pub(crate) enum NavKind {
 
 impl App {
     pub(crate) fn is_network_server_pane(&self, pane: TileId) -> bool {
-        matches!(self.tab_data_for(pane).map(|tab| &tab.location), Some(Location::NetworkServer(_)))
+        matches!(self.tab_data_for(pane).map(|tab| &tab.location), Some(Location::NetworkServer(_) | Location::Network(..)))
     }
 
     pub(crate) fn toggle_folder_view_recursive(&mut self) {
@@ -91,7 +91,7 @@ impl App {
         if let Location::Directory(path) = &mut loc {
             loc = Location::from_path(std::mem::take(path));
         }
-        if atlas_core::vault::live::is_private(&loc.display_path()) && !self.owns_native_vault_path(&loc.display_path()) {
+        if !matches!(loc, Location::Network(..)) && atlas_core::vault::live::is_private(&loc.display_path()) && !self.owns_native_vault_path(&loc.display_path()) {
             self.toast_error(rust_i18n::t!("vault_access_denied").to_string()); return;
         }
         if let Location::Archive { archive, .. } = &loc {
@@ -410,6 +410,12 @@ impl App {
         dir: atlas_model::file_entry::SortDir,
     ) {
         self.cancel_restored_listing(tab_id);
+        if !matches!(loc,Location::Network(..)){
+            if self.rubber.as_ref().is_some_and(|r| r.target==crate::app::RubberTarget::Pane(tab_id)) && self.net.listed(tab_id){
+                self.rubber=None;
+            }
+            self.net.clear_tab(tab_id);
+        }
         match loc {
             Location::Directory(path) => self.spawn_list_dir(tab_id, path, col, dir),
             Location::Archive { archive, inner } => {
@@ -436,6 +442,7 @@ impl App {
                 atlas_core::fs::mounts::refresh_drives();
             }
             Location::NetworkServer(server) => self.spawn_list_network_server(tab_id, server),
+            Location::Network(..) => self.queue_network_listing(tab_id),
             #[cfg(feature = "provider-host")]
             Location::Remote { id, path } => {
                 self.spawn_list_remote(tab_id, id, path);

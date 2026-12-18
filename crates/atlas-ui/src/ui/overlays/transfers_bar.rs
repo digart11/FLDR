@@ -39,7 +39,7 @@ impl App {
         };
         let view = cx.entity();
 
-        let mut rows = v_flex().gap_2();
+        let mut rows = v_flex().gap_2().children(self.network_jobs(cx));
         if self.show_local_transfers {
             for notice in &self.state.ops.recovery_notices {
                 rows = rows.child(div().text_xs().text_color(muted).child(notice.clone()));
@@ -85,6 +85,7 @@ impl App {
                 .on_mouse_down(MouseButton::Left, move |_ev, _w, cx| {
                     close_view.update(cx, |this, cx| {
                         this.show_local_transfers = false;
+                        this.net.show = false;
                         cx.notify();
                     });
                 })

@@ -335,6 +335,13 @@ fn sidebar_fingerprint(app: &AtlasApp) -> u64 {
         drive.is_network.hash(&mut hasher);
         app.grid_thumbnail(&drive.mount_point).map(|image| image.id).hash(&mut hasher);
     }
+    for profile in app.network_profiles() {
+        profile.id.hash(&mut hasher);
+        profile.name.hash(&mut hasher);
+        profile.protocol.label().hash(&mut hasher);
+        app.net.connected(&profile.id).hash(&mut hasher);
+    }
+    #[cfg(feature = "provider-host")]
     for remote in &state.cloud.remotes {
         use atlas_model::cloud_model::RemoteStatus;
         remote.id.hash(&mut hasher);
@@ -2529,8 +2536,12 @@ fn render_collapsed_sections(
             SectionKind::Cloud => {
                 let locations = crate::ui::sidebar_network::references(app.read(cx));
                 let show_provider = app.read(cx).ext_registry.has_sidebar_section("cloud");
-                if before && (!locations.is_empty() || show_provider) {
+                if before && (!locations.is_empty() || show_provider || !app.read(cx).network_profiles().is_empty()) {
                     col = col.child(collapsed_divider());
+                }
+                for profile in app.read(cx).network_profiles() {
+                    col=col.child(native_row(profile,current_location,app,style,true));
+                    section_has_items=true;
                 }
                 for (location, editable) in locations {
                     col = col.child(network_location_row(location, editable, current_location, app, style, true));
@@ -2573,8 +2584,7 @@ fn network_location_row(
     let nav = Location::from_path(location.path.clone());
     let active = current.is_some_and(|current| current == &nav);
     let label = location.name.clone();
-    let ink = RowInk::new(label.clone(), RowIcon::Theme(AtlasIcon::GlobeSimple, style.fg), style.fg, style.windows_theme);
-    let ink = if collapsed { ink.centered() } else { ink };
+    let ink = protocol_ink("SMB", &label, style, collapsed);
     let menu_app = app.clone();
     let app = app.clone();
     let row = h_flex().id(SharedString::from(format!("network-location-{}", location.key().unwrap_or_default())))
@@ -2584,7 +2594,7 @@ fn network_location_row(
         .when(!collapsed, |row| row.px_2())
         .when(active, |row| row.bg(style.active_bg))
         .hover(move |row| row.bg(style.hover))
-        .child(ink.into_element())
+        .child(ink)
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             app.update(cx, |app, cx| {
@@ -3407,6 +3417,9 @@ fn render_section_body(
             });
         }
         SectionKind::Cloud => {
+            for profile in app.read(cx).network_profiles() {
+                col=col.child(native_row(profile,current_location,app,style,false));
+            }
             for (location, editable) in crate::ui::sidebar_network::references(app.read(cx)) {
                 col = col.child(network_location_row(location, editable, current_location, app, style, false));
             }
@@ -4687,4 +4700,32 @@ pub(crate) fn drive_display_label(path: &std::path::Path, label: &str) -> String
         if label.to_ascii_lowercase().starts_with(&letter.to_ascii_lowercase()) { label.to_string() }
         else { format!("{letter} {label}") }
     } else { label.to_string() }
+}
+
+fn protocol_ink(protocol:&str,name:&str,style:SidebarStyle,collapsed:bool)->AnyElement{
+    h_flex().gap_2().overflow_hidden().text_color(style.fg)
+        .child(gpui::svg().path(format!("icons/{protocol}.svg")).w(px(32.)).h(px(14.)).flex_shrink_0().text_color(style.fg))
+        .when(!collapsed,|row|row.child(div().truncate().child(name.to_owned()))).into_any_element()
+}
+fn native_row(p:atlas_model::network::Profile,current:Option<&Location>,app:&Entity<AtlasApp>,style:SidebarStyle,collapsed:bool)->AnyElement{
+    use super::network::Target;
+    let active=matches!(current,Some(Location::Network(id,_)) if *id==p.id);
+    let label=p.name.clone();
+    let menu_app=app.clone();let click_app=app.clone();let click_p=p.clone();
+    h_flex().id(SharedString::from(format!("native-{}",p.id.0))).w_full().h(crate::ui::rem_px(if collapsed{32.}else{25.}))
+        .items_center().rounded(px(7.)).cursor_pointer()
+        .when(collapsed,|r|r.justify_center()).when(!collapsed,|r|r.px_2()).when(active,|r|r.bg(style.active_bg))
+        .hover(move|r|r.bg(style.hover)).child(protocol_ink(p.protocol.label(),&label,style,collapsed))
+        .tooltip(move|w,cx|Tooltip::new(label.clone()).build(w,cx))
+        .on_click(move|_,w,cx|click_app.update(cx,|a,cx|a.open_network(click_p.clone(),click_p.initial.clone(),Target::Here,None,w,cx)))
+        .context_menu(move|mut menu,_,_|{
+            for (n,label) in ["Connect","Open in new tab","Open in other pane","Disconnect","Edit","Remove"].into_iter().enumerate(){
+                let p=p.clone();let app=menu_app.clone();
+                menu=menu.item(gpui_component::menu::PopupMenuItem::new(label).on_click(move|_,w,cx|app.update(cx,|a,cx|match n{
+                    3=>a.disconnect_network(&p.id,cx),4=>a.edit_native(p.clone(),Target::Here,None,w,cx),5=>a.remove_native(p.clone(),cx),
+                    _=>a.open_network(p.clone(),p.initial.clone(),[Target::Here,Target::Tab,Target::Other][n],None,w,cx),
+                })));
+            }
+            menu
+        }).into_any_element()
 }

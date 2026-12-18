@@ -461,6 +461,7 @@ impl CtxRow {
 
 #[cfg(windows)]
 pub(crate) struct PendingRightDrop {
+    pub network: Option<(atlas_model::network::ConnectionId, u64, atlas_core::network::Operation)>,
     pub paths: Vec<PathBuf>,
     pub dest: PathBuf,
     pub from_self: bool,
@@ -784,6 +785,13 @@ impl App {
                 disabled: !enabled, is_default: false,
             };
             let mut rows = Vec::new();
+            if drop.network.is_some() {
+                return vec![
+                    row(1, rust_i18n::t!("dnd_intent_copy").to_string(), true),
+                    CtxRow::Separator,
+                    row(4, rust_i18n::t!("root_cancel").to_string(), true),
+                ];
+            }
             let staged = crate::dnd::windows::staged_archive_drag(&drop.paths, drop.from_self);
             if staged || archive_files(&drop.paths) {
                 rows.push(row(5, rust_i18n::t!("archive_extract_here").to_string(), drop.copy_here));
@@ -1467,6 +1475,13 @@ impl App {
             self.close_ctx_menu(cx);
             use crate::ui::drag_hover::{right_drop_choices, DragHoverDropCommand};
 
+            if let Some((connection, epoch, op)) = drop.network {
+                if *id == 1 {
+                    self.execute_network_menu_copy(connection, epoch, op, cx);
+                }
+                cx.notify();
+                return;
+            }
             let command = DragHoverDropCommand::TransferTo(drop.dest.clone());
             let choices = right_drop_choices(&command, &drop.paths, drop.allowed);
             match *id {

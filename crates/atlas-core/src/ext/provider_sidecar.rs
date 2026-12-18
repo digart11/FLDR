@@ -129,6 +129,7 @@ impl ProviderSidecar {
 
     /// Transfer lifetime is not bounded by the control RPC timeout. The reader
     /// fails all waiters on process exit. Cancellation waits for backend ack.
+    #[cfg(feature = "provider-host")]
     pub async fn request_async(&self, operation: atlas_model::provider_protocol::Operation,
         control: Option<crate::cloud::control::TransferControl>) -> Result<Response> {
         use atlas_model::provider_protocol::Operation;

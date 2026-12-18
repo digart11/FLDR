@@ -283,6 +283,19 @@ fn execute_one(command: &Command, plan: &Plan, cancel: &AtomicBool) -> Result<Pa
     if command.backend == Backend::PdfPages {
         return pages::execute(command, plan, parent, cancel);
     }
+    if command.backend == Backend::Image {
+        // Native encoders accept a handle. Keep the original sharing mode through
+        // the flush, and don't advertise an unfinished thumbnail to sync clients.
+        let mut staged = tempfile::Builder::new()
+            .prefix(".atlas-convert-").suffix(".tmp")
+            .tempfile_in(parent).context("Create temporary image beside destination")?;
+        native::image(command, &plan.settings, staged.as_file_mut())?;
+        staged.as_file().sync_all().context("Flush temporary image")?;
+        if cancel.load(Ordering::Relaxed) { bail!("Cancelled"); }
+        return claim_output(staged.into_temp_path(), |index| {
+            output_name(&command.source, parent, command.target.extension, index)
+        });
+    }
     // Keep a path guard rather than an open file handle: system codecs can
     // require exclusive access to their destination. The guard still removes
     // every failed/cancelled temporary and publishes with noclobber atomically.
@@ -292,7 +305,7 @@ fn execute_one(command: &Command, plan: &Plan, cancel: &AtomicBool) -> Result<Pa
         .tempfile_in(parent)?
         .into_temp_path();
     match command.backend {
-        Backend::Image => native::image(command, &plan.settings, &output)?,
+        Backend::Image => unreachable!("Native images use the original staging handle"),
         Backend::Data => native::data(command, &output)?,
         Backend::Sheet => native::sheet(command, &output)?,
         Backend::Markdown => native::markdown(command, &output)?,
@@ -408,7 +421,7 @@ fn execute_one(command: &Command, plan: &Plan, cancel: &AtomicBool) -> Result<Pa
 
 /// Flush a finished temporary and claim the first free `name(index)`.
 pub(crate) fn publish(
-    mut output: tempfile::TempPath,
+    output: tempfile::TempPath,
     name: impl Fn(usize) -> PathBuf,
 ) -> Result<PathBuf> {
     if std::fs::metadata(&output)?.len() == 0 {
@@ -419,16 +432,32 @@ pub(crate) fn publish(
         .write(true)
         .open(&output)?
         .sync_all()?;
+    claim_output(output, name)
+}
+
+fn claim_output(mut output: tempfile::TempPath, name: impl Fn(usize) -> PathBuf) -> Result<PathBuf> {
+    let mut retries = 0;
     // persist_noclobber atomically claims a destination, including races with
     // other workers/applications. Never truncate an existing file or a symlink.
     for index in 0..10_000 {
         let destination = name(index);
+        loop {
         match output.persist_noclobber(&destination) {
             Ok(()) => return Ok(destination),
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                output = error.path
+                output = error.path;
+                break;
             }
-            Err(error) => return Err(error.error.into()),
+            #[cfg(windows)]
+            Err(error) if error.error.raw_os_error() == Some(32) && retries < 5 => {
+                // A short-lived sync or preview reader may deny FILE_SHARE_DELETE.
+                // Retry the same no-replace operation on the conversion worker.
+                output = error.path;
+                std::thread::sleep(std::time::Duration::from_millis(20 << retries));
+                retries += 1;
+            }
+            Err(error) => return Err(error.error).context("Publish temporary conversion without replacing destination"),
+        }
         }
     }
     bail!("Too many files with the same output name")

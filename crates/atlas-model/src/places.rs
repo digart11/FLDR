@@ -71,6 +71,7 @@ pub struct SidebarPreferences {
     pub hidden_provider_folders: std::collections::BTreeSet<String>,
     pub cloud_display_names: std::collections::BTreeMap<String, String>,
     pub network_locations: Vec<NetworkLocation>,
+    pub connections: Vec<crate::network::Profile>,
     pub hidden_network_shortcuts: std::collections::BTreeSet<String>,
 }
 

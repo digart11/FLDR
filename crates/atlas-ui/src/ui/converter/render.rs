@@ -696,7 +696,7 @@ impl App {
         let footer_h = if footer.is_some() { 58.0 * zoom } else { 0.0 };
         let inner_pad = 14.0 * zoom;
         // The panel follows the ring: later, and sliding away from it.
-        let info_t = ease_out_cubic(smooth(progress, 0.18, 0.55));
+        let info_t = if choosing_now { ease_out_cubic(smooth(progress, 0.18, 0.55)) } else { 1.0 };
         let info_alpha = info_t;
         let slide = (1.0 - info_t) * 14.0 * zoom;
         let info_dx = if place.info_left { -slide } else { slide };

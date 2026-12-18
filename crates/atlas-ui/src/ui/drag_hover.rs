@@ -59,6 +59,7 @@ pub(crate) enum DragHoverDropCommand {
     TrashPaths,
     RejectArchive,
     RejectNetworkServer,
+    UploadTo(atlas_model::network::ConnectionId, atlas_model::network::RemotePath),
 }
 
 #[cfg(windows)]
@@ -381,7 +382,7 @@ impl App {
         // A release already queued by OLE must be handled against the view
         // under the pointer before a dwell can switch tabs or navigate again.
         #[cfg(windows)]
-        let mut dirty = self.drain_dnd_queue();
+        let mut dirty = self.drain_dnd_queue(cx);
         #[cfg(not(windows))]
         let mut dirty = false;
         if self.drag_hover.active {
@@ -513,7 +514,27 @@ impl App {
     /// The destination is visible immediately; dwell/navigation feedback is a
     /// separate layer so the user never has to wait for spring-loading to aim.
     pub(crate) fn render_drag_hover_blink(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let destination = self.render_drag_destination(window, cx);
+        let destination = if let Some((pane, _, origin)) = self.net.right_press {
+            let pos = window.mouse_position();
+            let delta = pos - origin;
+            if f32::from(delta.x).abs().max(f32::from(delta.y).abs()) >= 4.0 {
+                let count = self.net.selection_count(pane);
+                let valid = matches!(
+                    self.drag_hover_drop_command_at(f32::from(pos.x), f32::from(pos.y)),
+                    Some(DragHoverDropCommand::TransferTo(_))
+                );
+                let label = if valid {
+                    format!("Copy {count} item(s)")
+                } else {
+                    format!("{count} item(s) - Cannot drop here")
+                };
+                Some(drag_badge(label, pos, window, cx))
+            } else {
+                None
+            }
+        } else {
+            self.render_drag_destination(window, cx)
+        };
         let navigation = self.render_drag_navigation_blink(cx);
         if destination.is_none() && navigation.is_none() {
             return None;
@@ -578,7 +599,11 @@ impl App {
                     Some((bounds, command))
                 } else {
                     let command = self.drag_hover_drop_command_at(f32::from(pos.x), f32::from(pos.y))?;
-                    let bounds = self.pane_view_bounds.values().find(|b| contains(**b, pos)).copied()?;
+                    let bounds = self.pane_view_bounds
+                        .iter()
+                        .chain(self.pane_layout_bounds.iter())
+                        .find(|(pane, bounds)| contains(**bounds, pos) && self.pane_accepts_visible_drop(**pane))
+                        .map(|(_, bounds)| *bounds)?;
                     Some((bounds, command))
                 }
             }
@@ -940,6 +965,9 @@ impl App {
                 self.toast_error(rust_i18n::t!("dnd_archive_drop_blocked").into_owned());
             }
             DragHoverDropCommand::RejectNetworkServer => {}
+            DragHoverDropCommand::UploadTo(..) => {
+                self.toast_error("Use native file drop for network uploads".into());
+            }
         }
         // Staged references are consumed by completion, never by submission.
         self.cancel_dropzone_file_drag();
@@ -1394,6 +1422,9 @@ impl RightDropSelection {
 
     pub(crate) fn choices(&self, command: &DragHoverDropCommand) -> RightDropChoices {
     use windows::Win32::System::Ole::{DROPEFFECT_LINK, DROPEFFECT_MOVE};
+    if matches!(command, DragHoverDropCommand::UploadTo(..)) {
+        return RightDropChoices { copy: true, ..Default::default() };
+    }
 
     let DragHoverDropCommand::TransferTo(dest) = command else {
         return RightDropChoices::default();
@@ -1478,6 +1509,7 @@ fn drop_intent(command: &DragHoverDropCommand, paths: &[PathBuf], ctrl: bool, sh
                 DropIntent::Blocked
             } else if effect.is_move() { DropIntent::Move } else { DropIntent::Copy }
         }
+        DragHoverDropCommand::UploadTo(..) => DropIntent::Copy,
         DragHoverDropCommand::TrashPaths => DropIntent::Trash,
         DragHoverDropCommand::AssignTag(_) => DropIntent::Tag,
         DragHoverDropCommand::AddBookmarks | DragHoverDropCommand::InsertBookmarks(_) => DropIntent::Bookmark,
@@ -1533,6 +1565,7 @@ pub(crate) fn location_drop_command(location: &Location) -> DragHoverDropCommand
         Location::Tag(tag) => DragHoverDropCommand::AssignTag(*tag),
         Location::RecycleBin => DragHoverDropCommand::TrashPaths,
         Location::Archive { .. } => DragHoverDropCommand::RejectArchive,
+        Location::Network(id, path) => DragHoverDropCommand::UploadTo(id.clone(), path.clone()),
         Location::ThisPc | Location::NetworkServer(_) => DragHoverDropCommand::RejectNetworkServer,
         #[cfg(feature = "provider-host")]
         Location::Remote { id, path } => DragHoverDropCommand::TransferTo(crate::app::cloud::remote_sentinel(id, path)),

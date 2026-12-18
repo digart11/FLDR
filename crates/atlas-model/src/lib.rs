@@ -34,6 +34,7 @@ pub mod provider_protocol;
 pub mod settings;
 pub mod sync;
 pub mod tab;
+pub mod network;
 pub mod tag_cache;
 pub mod undo;
 

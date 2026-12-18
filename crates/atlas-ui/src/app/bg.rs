@@ -294,7 +294,7 @@ impl App {
     /// `process_actions`. Called in the foreground drain loop so drops appear
     /// on the next render after the COM vtable returns.
     #[cfg(windows)]
-    pub(crate) fn drain_dnd_queue(&mut self) -> bool {
+    pub(crate) fn drain_dnd_queue(&mut self, cx: &mut gpui::Context<Self>) -> bool {
         use crate::dnd::windows::DndEvent;
         use crate::input::action::Action;
 
@@ -318,6 +318,17 @@ impl App {
                     continue;
                 }
                 DndEvent::DropIn(p) => p,
+                DndEvent::NetworkCopy{id,path,paths}=>{
+                    self.mark_drag_committed();
+                    self.drag_hover.clear();
+                    self.active_external_drag=None;
+                    self.cancel_dropzone_file_drag();
+                    if self.net.connected(&id) && crate::ui::drag_hover::right_drop_sources_valid(&paths){
+                        self.net.pending_copy=Some((id,atlas_core::network::Operation::Upload(paths,path)));
+                    }
+                    had=true;
+                    continue;
+                }
                 DndEvent::RightDropMenuOpened {
                     paths, dest, from_self, allowed, copy_here,
                     move_here, shortcut_here, x, y,
@@ -328,6 +339,7 @@ impl App {
                     self.active_external_drag = None;
                     self.pending_right_drop = Some(
                         crate::ui::shell_context_menu::PendingRightDrop {
+                            network: None,
                             paths, dest, from_self, allowed,
                             copy_here, move_here, shortcut_here,
                             anchor: gpui::point(gpui::px(x), gpui::px(y)),
@@ -423,6 +435,22 @@ impl App {
                     p.paths,
                     p.from_self,
                 );
+                continue;
+            }
+            if let Some(crate::ui::drag_hover::DragHoverDropCommand::UploadTo(id, path)) = &hover_command {
+                if !p.paths.is_empty() && self.net.connected(id)
+                    && crate::ui::drag_hover::right_drop_sources_valid(&p.paths)
+                {
+                    self.launch_network(
+                        id.clone(),
+                        atlas_core::network::Operation::Upload(p.paths, path.clone()),
+                        cx,
+                    );
+                } else {
+                    self.toast_error("Network upload destination or source unavailable".into());
+                }
+                self.cancel_dropzone_file_drag();
+                had = true;
                 continue;
             }
             if let Some(command) = hover_command {

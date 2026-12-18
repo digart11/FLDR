@@ -42,6 +42,10 @@ macro_rules! phosphor_icons {
 
 
 const QUICK_VIEW_ICONS: &[(&str, &[u8])] = &[
+    ("icons/SMB.svg", include_bytes!("../assets/icons/SMB.svg")),
+    ("icons/FTP.svg", include_bytes!("../assets/icons/FTP.svg")),
+    ("icons/FTPS.svg", include_bytes!("../assets/icons/FTPS.svg")),
+    ("icons/SFTP.svg", include_bytes!("../assets/icons/SFTP.svg")),
     ("icons/back-ten.svg", include_bytes!("../assets/icons/back-ten.svg")),
     ("icons/forward-ten.svg", include_bytes!("../assets/icons/forward-ten.svg")),
     ("icons/speaker.svg", include_bytes!("../assets/icons/speaker.svg")),

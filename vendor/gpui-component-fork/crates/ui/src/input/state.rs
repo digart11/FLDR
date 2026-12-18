@@ -1836,6 +1836,7 @@ impl InputState {
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked { return; }
         if self.selected_range.is_empty() {
             return;
         }
@@ -1847,6 +1848,7 @@ impl InputState {
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked { return; }
         if self.selected_range.is_empty() {
             return;
         }

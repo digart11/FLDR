@@ -24,7 +24,14 @@ sevenz = ["dep:sevenz-rust2"]
 atlas-model.workspace = true
 anyhow.workspace = true
 flume.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
+# SuppaFTP traces raw control lines including PASS. Never compile these records.
+suppaftp = { version = "=13.1.0", features = ["tokio-rustls-ring", "deprecated", "no-log"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+tokio-rustls = { version="0.26", default-features=false, features=["ring","tls12"] }
+russh = { version = "=0.66.2", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-encryption", "key-rsa"] }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true

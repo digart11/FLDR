@@ -23,6 +23,7 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.pump_network_paste(window,cx);
         let mut layers: Vec<AnyElement> = Vec::new();
 
         // Route keyboard focus: text overlays focus their native `InputState` (so
@@ -124,7 +125,7 @@ impl App {
         if self.network_editor.is_some() {
             layers.push(self.render_network_editor(cx));
         }
-        if self.state.ops.transfer_popup_visible(self.show_local_transfers, false) {
+        if self.net.show || self.state.ops.transfer_popup_visible(self.show_local_transfers, false) {
             layers.push(self.render_transfer_center(window, cx));
         }
         if !self.state.overlay.op_errors.is_empty() || !self.toast_stack.is_empty() {
@@ -158,8 +159,10 @@ impl App {
         if self.vault.is_some() {
             layers.push(self.render_vault(window, cx));
         }
-        layers
-    }
+        if self.net.pending_delete.is_some() {
+            layers.push(self.render_network_delete(cx));
+        }
+        layers    }
 
     // Overlay focus arbiter (`sync_overlay_focus`, `batch_focus_handle`,
     // `overlay_focus`) lives in `ui/overlay_focus.rs`.

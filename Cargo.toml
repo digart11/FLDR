@@ -44,8 +44,8 @@ exclude = ["vendor/gpui-component-fork", "vendor/gpui-ce", "vendor/gpui-ce/crate
 resolver = "2"
 
 [workspace.dependencies]
-atlas-model = { path = "crates/atlas-model" }
-atlas-core = { path = "crates/atlas-core" }
+atlas-model = { path = "crates/atlas-model", default-features = false }
+atlas-core = { path = "crates/atlas-core", default-features = false }
 atlas-ui = { path = "crates/atlas-ui" }
 anyhow = "1"
 flume = "0.11"

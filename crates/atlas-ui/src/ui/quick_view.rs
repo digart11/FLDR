@@ -60,6 +60,7 @@ fn files_in_order(entries: &[FileEntry], cells: &[usize]) -> Vec<usize> {
 #[cfg(test)]
 mod quick_view_tests {
     use super::*;
+    use ::core::prelude::v1::test;
     use atlas_model::file_entry::{FileEntryData, FileKind};
 
     #[test]
@@ -372,12 +373,18 @@ impl Viewer {
         let path = self.path();
         let generation = self.generation.clone();
         let serial = generation.load(Ordering::Acquire);
+        // Start the native worker independently of Shell metadata. A failed
+        // player re-enters this request once, for the static fallback only.
+        let video = is_video_path(&path);
+        #[cfg(windows)]
+        if video && !self.media_error { self.open_media(None, true, serial, w, cx); }
+        let fallback = video && self.media_error;
         let page = self.page;
         let turn = self.turn;
         let cached = self
             .cache
             .iter()
-            .find(|f| f.version.path == path && f.edge >= edge && f.page == page && f.turn == turn)
+            .find(|f| !fallback && f.version.path == path && f.edge >= edge && f.page == page && f.turn == turn)
             .cloned();
         let started = Instant::now();
         let task = self.rt.spawn(async move {
@@ -394,7 +401,7 @@ impl Viewer {
                 {
                     return Ok(frame);
                 }
-                frame_for(version, edge, page, turn, cancelled)
+                frame_for(version, edge, page, turn, fallback, cancelled)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -407,7 +414,10 @@ impl Viewer {
                     return;
                 }
                 this.job = None;
-                if let Some(old) = this.current.take() { let _ = w.drop_image(old); }
+                // The decoder may already have presented a frame while metadata loaded.
+                if !video {
+                    if let Some(old) = this.current.take() { let _ = w.drop_image(old); }
+                }
                 this.animation_alpha = false;
                 if let Some(old) = this.active.take().and_then(|f| f.image.clone()) {
                     let _ = w.drop_image(old);
@@ -416,14 +426,14 @@ impl Viewer {
                     Ok(frame) => {
                         this.cache.retain(|f| f.version.path != frame.version.path ||
                             (f.version == frame.version && f.page != frame.page));
-                        this.cache.insert(0, frame.clone());
+                        if !fallback { this.cache.insert(0, frame.clone()); }
                         while this.cache.len() > 8
                             || this.cache.iter().map(|f| f.bytes).sum::<usize>() > CPU_CACHE
                         {
                             this.cache.pop();
                         }
                         #[cfg(windows)]
-                        if frame.media { this.open_media(frame.version.clone(), frame.video, serial, w, cx); }
+                        if frame.media && !frame.video { this.open_media(Some(frame.version.clone()), false, serial, w, cx); }
                         if frame.animation.is_some() {
                             this.animate(&frame, serial, w, cx);
                         }
@@ -497,7 +507,12 @@ impl Viewer {
     }
 }
 
-fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl Fn() -> bool) -> Result<Arc<Frame>, String> {
+fn is_video_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|s| s.to_str())
+        .is_some_and(|ext| atlas_model::preview_cache::is_video_ext(&ext.to_ascii_lowercase()))
+}
+
+fn frame_for(version: Version, edge: u32, page: u32, turn: u8, video_fallback: bool, cancelled: impl Fn() -> bool) -> Result<Arc<Frame>, String> {
     let path = &version.path;
     let mut content = quick::load(&version, edge, page, &cancelled).unwrap_or_else(|error| quick::Content {
         details: vec![error], ..Default::default()
@@ -515,10 +530,10 @@ fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl F
             info.push(detail);
         }
     }
+    let video = is_video_path(path) && content.reading.is_none();
     #[cfg(windows)]
-    if content.picture.is_none() && content.reading.is_none() {
-        let fallback = if matches!(kind.as_str(), "PSD" | "PSB" | "HEIC" | "HEIF") ||
-            atlas_model::preview_cache::is_video_ext(&kind.to_ascii_lowercase()) {
+    if (!video || video_fallback) && content.picture.is_none() && content.reading.is_none() {
+        let fallback = if matches!(kind.as_str(), "PSD" | "PSB" | "HEIC" | "HEIF") || video {
             crate::shell_thumb::shell_thumbnail_or_icon(path, 1024)
         } else {
             crate::shell_thumb::shell_icon_only(path, 128)
@@ -538,7 +553,7 @@ fn frame_for(version: Version, edge: u32, page: u32, turn: u8, cancelled: impl F
         Some(quick::Reading::Code(source)) => source.len(),
         None => 0,
     };
-    let video = atlas_model::preview_cache::is_video_ext(&kind.to_ascii_lowercase()) && content.reading.is_none();
+
     let mut transparent = false;
     let mut original = (1,1);
     let image = if let Some(mut pic) = content.picture {
@@ -665,7 +680,9 @@ impl Render for Viewer {
                 .on_click(|_,w,_| w.toggle_fullscreen()));
         let mut actions=h_flex().gap_1().flex_shrink_0();
         let mut metadata=h_flex().flex_1().min_w(px(0.)).text_xs().gap_2();
-        let content=if let Some(frame)=&self.active {
+        let video = self.active.as_ref().map_or_else(
+            || is_video_path(&self.path()), |frame| frame.video);
+        if let Some(frame)=&self.active {
             let details = frame.info.join("  ·  ");
             metadata = metadata.child(div().id("file-metadata").flex_1().min_w(px(0.)).truncate()
                 .child(details.clone())
@@ -677,9 +694,22 @@ impl Render for Viewer {
             if frame.media && self.media_error {
                 metadata = metadata.child(div().flex_shrink_0().child("Playback unavailable"));
             }
-            if let Some(image) = self.current.as_ref().filter(|_| frame.video) {
-                img(image.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element()
-            } else if let Some(reader) = &self.reader {
+        }
+        let content = if video && (!self.media_error || self.active.is_some()) {
+            if let Some(image) = self.current.as_ref().or_else(|| self.active.as_ref()?.image.as_ref()) {
+                // Keep the frame's intrinsic aspect ratio out of flex measurement.
+                // The title and footer have already taken their space at paint time.
+                let image = image.clone();
+                canvas(|_, _, _| (), move |viewport, _, window, _| {
+                    if viewport.size.width <= px(0.) || viewport.size.height <= px(0.) { return; }
+                    let fitted = ObjectFit::Contain.get_bounds(viewport, image.size(0));
+                    let _ = window.paint_image(fitted, fitted, Corners::default(), image, 0, false);
+                }).absolute().inset_0().into_any_element()
+            } else {
+                div().into_any_element()
+            }
+        } else if let Some(frame) = &self.active {
+            if let Some(reader) = &self.reader {
                 reader.element()
             } else if let Some(image)=self.current.as_ref().or(frame.image.as_ref()) {
                 if frame.transparent || self.animation_alpha {

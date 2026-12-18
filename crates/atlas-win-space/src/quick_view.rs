@@ -9,7 +9,21 @@ use windows::{
 };
 
 fn storage_file(path: &Path) -> Result<StorageFile> {
-    StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()
+    // WinRT rejects verbatim paths with ERROR_BAD_PATHNAME (0x800700A1).
+    // Only translate DOS/UNC forms when they still resolve to the same file.
+    let candidate=path.to_str().and_then(|s|{
+        if let Some(share)=s.strip_prefix(r"\\?\UNC\") {
+            Some(format!(r"\\{share}"))
+        } else if let Some(dos)=s.strip_prefix(r"\\?\") {
+            (dos.as_bytes().get(1..3)==Some(&b":\\"[..])).then(||dos.to_owned())
+        } else {
+            s.contains('/').then(||s.replace('/',r"\"))
+        }
+    });
+    let normalized=candidate.as_deref().map(Path::new).filter(|other|{
+        matches!((path.canonicalize(),other.canonicalize()),(Ok(a),Ok(b)) if a==b)
+    });
+    StorageFile::GetFileFromPathAsync(&HSTRING::from(normalized.unwrap_or(path).as_os_str()))?.get()
 }
 
 pub struct Bitmap {
@@ -147,7 +161,7 @@ pub struct Player {
 }
 
 #[derive(Clone, Copy)]
-pub enum Event { Opened, Ended, Failed, Changed, Frame }
+pub enum Event { Opened, Ended, Failed(i32), Changed, Frame }
 
 #[derive(Clone, Copy, Default)]
 pub struct Transport {
@@ -201,7 +215,11 @@ impl Player {
         media.session.NaturalDurationChanged(&changed)?;
         media.session.PlaybackStateChanged(&changed)?;
         media.player.MediaFailed(&TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(
-            move |_, _| { wake(Event::Failed); Ok(()) }
+            move |_, args| {
+                let code = args.as_ref().and_then(|a| a.ExtendedErrorCode().ok()).map_or(0, |hr|hr.0);
+                wake(Event::Failed(code));
+                Ok(())
+            }
         ))?;
         media.player.SetSource(&media.source)?;
         Ok(media)
@@ -266,5 +284,48 @@ impl Drop for Player {
         let _ = self.player.Pause();
         let _ = self.player.Close();
         let _ = self.source.Close();
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires FLDR_VIDEO_SAMPLES and a Windows media device"]
+fn native_frame_server_samples() {
+    use std::time::{Duration,Instant};
+    for (i,path) in std::env::split_paths(&std::env::var_os("FLDR_VIDEO_SAMPLES").unwrap()).enumerate(){
+        std::thread::spawn(move || {
+            in_media_apartment(move||{
+                let (tx,rx)=std::sync::mpsc::channel();
+                let mut player=Player::open(&path,true,0.25,true,move|e|{let _=tx.send(e);}).expect("Player::open");
+                let start=Instant::now();
+                let mut frames=0;
+                let mut opened=false;
+                let mut ended=false;
+                while start.elapsed()<Duration::from_secs(7){
+                    let Ok(event)=rx.recv_timeout(Duration::from_secs(3)) else{break};
+                    match event{
+                        Event::Opened=>{
+                            opened=true;
+                            eprintln!("sample {i} opened {:?} duration={}ms {}x{}",start.elapsed(),player.session.NaturalDuration().unwrap().Duration/10000,player.session.NaturalVideoWidth().unwrap(),player.session.NaturalVideoHeight().unwrap());
+                            player.set_playing(true).expect("Play");
+                        }
+                        Event::Failed(code)=>panic!("MediaFailed HRESULT {code:#010x}"),
+                        Event::Ended=>{ended=true;break;}
+                        _=>{}
+                    }
+                    if opened && matches!(event,Event::Frame|Event::Opened){
+                        match player.take_frame(){
+                            Ok(Some(_))=>frames+=1,
+                            Err(e)=>panic!("take_frame after {frames} frames: {e:?}"),
+                            _=>{}
+                        }
+                    }
+                    if player.state().duration>5 && frames>=15{break;}
+                }
+                eprintln!("sample {i} frames={frames} ended={ended}");
+                assert!(frames>0);
+                if player.state().duration<5{assert!(ended);}
+            }).expect("MTA");
+        }).join().unwrap();
     }
 }

@@ -51,6 +51,7 @@ pub enum DndEvent {
     DragLeave,
     /// Something was dropped onto an Atlas window.
     DropIn(DropPayload),
+    NetworkCopy { id: atlas_model::network::ConnectionId, path: atlas_model::network::RemotePath, paths:Vec<PathBuf> },
     RightDropMenuOpened {
         paths: Vec<PathBuf>,
         dest: PathBuf,

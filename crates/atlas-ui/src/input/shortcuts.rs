@@ -134,6 +134,7 @@ impl App {
         if matches!(self.active_claim(), Some(crate::ui::overlay_focus::OverlayClaim::ViewSelector)) { return false; }
         if self.handle_navigation_chrome_key(ev, window, cx) { return true; }
         let text_input_focused = self.any_text_input_focused(window, cx);
+        if !text_input_focused && self.network_key(ev,window,cx){return true;}
         let pane_filter_active = self
             .state
             .active_tab_state()

@@ -41,6 +41,10 @@ pub mod crash_report;
 pub mod cleanup;
 pub mod ext;
 pub mod fs;
+pub mod network;
+#[cfg(not(feature = "provider-host"))]
+#[path="cloud/control.rs"]
+pub mod network_control;
 // FLDR: commercial licensing is not compiled.
 pub mod search;
 pub mod space_lens;

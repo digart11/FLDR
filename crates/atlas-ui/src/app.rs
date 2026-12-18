@@ -45,6 +45,7 @@ pub struct App {
     pub(crate) converter: Option<crate::ui::converter::Session>,
     pub(crate) cleanup_panel: Option<Entity<crate::ui::cleanup::CleanupPanel>>,
     pub(crate) mounted_volumes: Vec<(PathBuf, u32)>,
+    pub(crate) net: crate::ui::network::State,
     pub(crate) network_editor: Option<crate::ui::sidebar_network::NetworkEditor>,
     pub(crate) comparison: crate::ui::folder_compare::FolderComparison,
     #[cfg(windows)]

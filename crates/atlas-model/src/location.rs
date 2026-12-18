@@ -13,6 +13,7 @@ pub enum Location {
     ThisPc,
     /// A Windows SMB server's share list, which is not a filesystem directory.
     NetworkServer(String),
+    Network(crate::network::ConnectionId, crate::network::RemotePath),
     #[cfg(feature = "provider-host")]
     Remote {
         id: String,
@@ -42,6 +43,7 @@ impl Location {
     pub fn display_path(&self) -> PathBuf {
         match self {
             Self::Directory(p) => p.clone(),
+            Self::Network(..) => PathBuf::new(), // Displayed separately, never a Windows path.
             Self::Archive { archive, inner } => {
                 if inner == Path::new("") {
                     archive.clone()
@@ -108,6 +110,7 @@ impl Location {
                 }
             }
             Self::ThisPc | Self::Tag(_) | Self::RecycleBin | Self::NetworkServer(_) => None,
+            Self::Network(id,path) => path.parent().map(|p| Self::Network(id.clone(),p)),
             #[cfg(feature = "provider-host")]
             Self::Remote { id, path } => {
                 let trimmed = path.trim_matches('/');

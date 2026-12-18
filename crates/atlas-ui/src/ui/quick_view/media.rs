@@ -68,7 +68,8 @@ impl Drop for Controller {
 }
 
 struct Worker {
-    version: Version,
+    path: PathBuf,
+    version: Option<Version>,
     video: bool,
     prefs: QuickViewMedia,
     active: bool,
@@ -79,30 +80,46 @@ struct Worker {
 
 impl Worker {
     fn run(mut self, signal: flume::Sender<Command>) -> Option<()> {
-        if self.cancelled.load(Ordering::Acquire)
-            || quick::version(&self.version.path).ok()? != self.version { return None; }
+        if self.cancelled.load(Ordering::Acquire) { return None; }
+        let trace = std::env::var_os("FLDR_QUICK_VIEW_TIMING").is_some();
+        let source = quick::version(&self.path).ok()?;
+        if !source.file || self.version.as_ref().is_some_and(|expected| expected != &source) {
+            if trace { eprintln!("Quick View media: source version unavailable or changed"); }
+            return None;
+        }
+        macro_rules! native {
+            ($stage:literal, $result:expr) => {
+                $result.inspect_err(|e| {
+                    if trace { eprintln!("Quick View media {}: {e:?}", $stage); }
+                }).ok()?
+            }
+        }
 
         // Callbacks must never wait for a render, a COM call or another callback.
         // Coalesce wakeups while preserving failure/open events even under load.
         let flags = Arc::new(AtomicU8::new(0));
         let events = flags.clone();
-        let trace = std::env::var_os("FLDR_QUICK_VIEW_TIMING").is_some();
+
         let start = Instant::now();
         if trace { eprintln!("Quick View media opening"); }
-        let mut player = Player::open(&self.version.path, self.video,
+        let mut player = native!("open", Player::open(&source.path, self.video,
             self.prefs.volume, self.prefs.muted, move |event| {
                 let bit = match event {
-                    Event::Opened => OPENED, Event::Failed => FAILED,
+                    Event::Opened => OPENED, Event::Failed(code) => {
+                        if trace { eprintln!("Quick View MediaFailed HRESULT {code:#010x}"); }
+                        FAILED
+                    },
                     Event::Changed => CHANGED, Event::Frame => FRAME, Event::Ended => ENDED,
                 };
                 if events.fetch_or(bit, Ordering::AcqRel) == 0 {
                     let _ = signal.try_send(Command::Wake);
                 }
-            }).ok()?;
+            }));
         // Disconnect the UI before any potentially slow native teardown.
         let updates = self.updates;
         if trace { eprintln!("Quick View source assigned {:?}", start.elapsed()); }
         let mut first_frame = true;
+        let mut frame_errors = 0u8;
         let mut opened = false;
         let mut wants_play = self.prefs.autoplay;
         let mut state = Transport::default();
@@ -128,23 +145,56 @@ impl Worker {
                         wants_play = !wants_play;
                         apply_play = true;
                     } else {
-                        player.command(&key).ok()?;
+                        native!("command", player.command(&key));
                         persist = matches!(key.as_str(), "+" | "-" | "m");
                     }
                     refresh = true;
                 }
                 Command::Volume { level, save } if opened => {
-                    player.set_volume(level).ok()?;
+                    native!("volume", player.set_volume(level));
                     persist = save;
                     refresh = true;
                 }
                 Command::Seek(fraction) if opened => {
-                    player.seek(fraction).ok()?;
+                    native!("seek", player.seek(fraction));
                     refresh = true;
                 }
                 _ => {}
             }
             if !opened { continue; }
+            // Consume a pending opening sample before Play can advance the clock.
+            let image = if self.video && (first || bits & FRAME != 0) {
+                if first_frame && trace && bits & FRAME != 0 {
+                    eprintln!("Quick View first video signal {:?}", start.elapsed());
+                }
+                // A frame signal can outlive its sample across Play, seek and EOS.
+                // Discard the stale signal and wait for the next native callback.
+                let frame = match player.take_frame() {
+                    Ok(frame) => {
+                        if frame.is_some() { frame_errors = 0; }
+                        frame
+                    }
+                    Err(error) => {
+                        frame_errors = frame_errors.saturating_add(1);
+                        if trace { eprintln!("Quick View video frame {frame_errors}: {error:?}"); }
+                        if frame_errors >= 8 && bits & ENDED == 0 { return None; }
+                        None
+                    }
+                };
+                if let Some(frame) = frame {
+                    if first_frame && trace {
+                        eprintln!("Quick View first frame copied {:?}", start.elapsed());
+                    }
+                    first_frame = false;
+                    let pixels = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
+                    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+                } else { None }
+            } else { None };
+            // MediaPlayer opens paused. Request the initial sample without
+            // advancing the clock when autoplay is disabled.
+            if first && self.video && !wants_play && image.is_none() {
+                native!("initial seek", player.seek(0.));
+            }
             if apply_play {
                 // Arm the UI deadline *before* entering Play, even when the
                 // user starts a previously paused video after a long delay.
@@ -154,27 +204,14 @@ impl Worker {
                     }).ok()?;
                 }
                 if self.cancelled.load(Ordering::Acquire) { break; }
-                player.set_playing(self.active && wants_play).ok()?;
+                native!("play/pause", player.set_playing(self.active && wants_play));
                 refresh = true;
             }
             if refresh { state = player.state(); }
-            let image = if self.video && (first || bits & FRAME != 0) {
-                if first_frame && trace && bits & FRAME != 0 {
-                    eprintln!("Quick View first video signal {:?}", start.elapsed());
-                }
-                if let Some(frame) = player.take_frame().ok()? {
-                    if first_frame && trace {
-                        eprintln!("Quick View first frame copied {:?}", start.elapsed());
-                    }
-                    first_frame = false;
-                    let pixels = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
-                    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
-                } else { None }
-            } else { None };
             if !refresh && image.is_none() { continue; }
             if self.cancelled.load(Ordering::Acquire) { break; }
             updates.send(Snapshot {
-                state, image, persist, expecting_video: self.video && self.active && wants_play,
+                state, image, persist, expecting_video: self.video && (first_frame || (self.active && wants_play)),
             }).ok()?;
         }
         Some(())
@@ -182,20 +219,24 @@ impl Worker {
 }
 
 impl Viewer {
-    pub(super) fn open_media(&mut self, version: Version, video: bool, serial: u64,
+    pub(super) fn open_media(&mut self, version: Option<Version>, video: bool, serial: u64,
         w: &Window, cx: &mut Context<Self>) {
         let Ok(slot) = SLOTS.try_acquire() else { self.media_error = true; return; };
         let (commands, inbox) = flume::bounded(32);
         let (updates, rx) = flume::bounded(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker = Worker {
-            version, video, prefs: self.prefs, active: self.awake,
+            path: self.path(), version, video, prefs: self.prefs, active: self.awake,
             cancelled: cancelled.clone(), commands: inbox, updates,
         };
         let signal = commands.clone();
         if std::thread::Builder::new().name("quick-view-media".into()).spawn(move || {
             let _slot = slot;
-            let _ = in_media_apartment(move || { worker.run(signal); });
+            if let Err(error) = in_media_apartment(move || { worker.run(signal); }) {
+                if std::env::var_os("FLDR_QUICK_VIEW_TIMING").is_some() {
+                    eprintln!("Quick View media apartment: {error:?}");
+                }
+            }
         }).is_err() {
             self.media_error = true;
             return;
@@ -249,10 +290,43 @@ impl Viewer {
                 this.player = None;
                 this.media_error = true;
                 if let Some(old) = this.current.take() { let _ = w.drop_image(old); }
+                if video { this.request(this.requested, w, cx); }
                 cx.notify();
             });
         });
         let sliders = footer::Sliders::new(cx);
         self.player = Some(Controller { state: None, sliders, commands, cancelled, _receiver: receiver });
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+#[ignore = "Set FLDR_VIDEO_SAMPLES to local Windows test files"]
+fn quick_view_video_worker() {
+    for (i,path) in std::env::split_paths(&std::env::var_os("FLDR_VIDEO_SAMPLES").unwrap()).enumerate(){
+        let version=quick::version(&path).unwrap();
+        let (commands,inbox)=flume::bounded(32);
+        let (updates,rx)=flume::bounded(1);
+        let cancelled=Arc::new(AtomicBool::new(false));
+        let prefs=QuickViewMedia{muted:true,autoplay:true,..Default::default()};
+        let worker=Worker{path,version:Some(version),video:true,prefs,active:true,cancelled:cancelled.clone(),commands:inbox,updates};
+        let signal=commands.clone();
+        let thread=std::thread::spawn(move||in_media_apartment(move||{worker.run(signal);}).unwrap());
+        let start=Instant::now();
+        let mut frames=0;
+        let mut ended=false;
+        while start.elapsed()<TIMEOUT{
+            let update=rx.recv_timeout(Duration::from_secs(4)).expect("worker snapshot");
+            frames+=usize::from(update.image.is_some());
+            if frames>0 && !update.expecting_video && update.state.progress.unwrap_or_default()>0.9 {ended=true;break;}
+            if update.state.duration>5 && frames>=15{break;}
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        cancelled.store(true,Ordering::Release);
+        drop(rx);
+        let _=commands.try_send(Command::Wake);
+        thread.join().unwrap();
+        eprintln!("worker sample {i}: frames={frames}, ended={ended}");
+        assert!(frames>0);
     }
 }

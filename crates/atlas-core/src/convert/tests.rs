@@ -1346,3 +1346,28 @@ fn managed_by_matches_provider_paths_and_portable_names() {
     found.sort();
     assert_eq!(found, [Tool::Pandoc, Tool::Ghostscript]);
 }
+
+#[cfg(windows)]
+#[test]
+fn image_publication_survives_short_lived_reader_and_collision() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("photo.jpg");
+    std::fs::write(&original, b"existing").unwrap();
+    let stage = tempfile::NamedTempFile::new_in(dir.path()).unwrap().into_temp_path();
+    std::fs::write(&stage, b"complete").unwrap();
+    // Simulate a sync/thumbnail reader which denies rename (FILE_SHARE_DELETE).
+    let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(&stage).unwrap();
+    let target = dir.path().join("photo (1).jpg");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(45));
+        drop(reader);
+    });
+    let result = super::claim_output(stage, |i| {
+        if i == 0 { original.clone() } else { target.clone() }
+    });
+    release.join().unwrap();
+    assert_eq!(result.unwrap(), target);
+    assert_eq!(std::fs::read(original).unwrap(), b"existing");
+    assert_eq!(std::fs::read(target).unwrap(), b"complete");
+}

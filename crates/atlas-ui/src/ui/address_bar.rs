@@ -97,6 +97,7 @@ impl App {
     }
 
     fn request_address_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.address_editor.as_ref().is_some_and(|e| matches!(e.origin, atlas_model::location::Location::Network(..))) {return;}
         let Some(editor) = self.address_editor.as_mut() else {
             return;
         };
@@ -252,7 +253,16 @@ impl App {
         {
             return;
         }
-        let path = if commit {
+        let remote = if let atlas_model::location::Location::Network(id,base) = &editor.origin {
+            let text = editor.input.read(cx).value().to_string();
+            let path = if text.starts_with('/') { text } else {format!("{}/{text}",base.as_str())};
+            match atlas_model::network::RemotePath::parse(&path) {
+                Ok(p) => Some(atlas_model::location::Location::Network(id.clone(),p)),
+                Err(e) if commit => {if let Some(ts)=self.state.tab_states.get_mut(&pane){ts.path_edit.error=Some(e.into());}self.notify_pane(pane,cx);return;}
+                _ => None
+            }
+        } else {None};
+        let path = if commit && remote.is_none() {
             let base = editor
                 .origin
                 .fs_dir()
@@ -276,6 +286,7 @@ impl App {
             ts.path_edit.error = None;
         }
         self.address_editor = None;
+        if commit {if let Some(loc)=remote {self.navigate_to(pane,loc,crate::app::nav::NavKind::Push);}}
         if let Some(path) = path {
             self.process_actions([Action::Navigate { tab: pane, path }]);
         }

@@ -74,6 +74,9 @@ impl App {
     /// window or cx required. Used by both `modal_overlay_active` and
     /// `overlay_focus_target` so they can never desync.
     pub(crate) fn active_claim(&self) -> Option<OverlayClaim> {
+        if self.net.pending_delete.is_some() {
+            return Some(OverlayClaim::TextlessModal);
+        }
         if self.vault.is_some() { return Some(OverlayClaim::Vault); }
         if self.cleanup_panel.is_some() {
             return Some(OverlayClaim::DiskCleanup);

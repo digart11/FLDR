@@ -363,6 +363,28 @@ impl AtlasDropTarget {
                 .unwrap_or(false);
             return if eligible { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
+        let network_upload = self.zones.lock()
+            .or_else(atlas_model::sync::recover).ok()
+            .is_some_and(|zones| {
+                zones.hover_snapshot.as_ref()
+                    .and_then(|snapshot| snapshot.command_at(x, y))
+                    .is_some_and(|command| {
+                        matches!(&command, crate::ui::drag_hover::DragHoverDropCommand::UploadTo(..))
+                            && !zones.paths.is_empty()
+                            && !crate::ui::drag_hover::drop_is_structurally_blocked(
+                                &command, &zones.paths, ctrl, shift)
+                    })
+            });
+
+        if network_upload {
+            if self.description_target.borrow_mut().take().is_some() {
+                if let Some(object) = self.active_data.borrow().as_ref() {
+                    super::drop_description::publish(object, None, None);
+                }
+            }
+            return DROPEFFECT_COPY;
+        }
+
         let target = self.zones.lock().or_else(atlas_model::sync::recover).ok().and_then(|zones| {
             let dest = zones.hover_snapshot.as_ref()?.transfer_at(x, y, &zones.paths, ctrl, shift)?;
             let default = if zones.paths.is_empty() { crate::dnd::DropEffect::Copy }
@@ -600,10 +622,13 @@ impl IDropTarget_Impl for AtlasDropTarget_Impl {
                 // FLDR performs the chosen operation asynchronously. Acknowledge
                 // accepted files as COPY so the OLE source never also deletes them.
                 let command = snapshot?.command_at(lx, ly)?;
-                let DragHoverDropCommand::TransferTo(dest) = &command else { return None; };
                 let paths = unsafe { read_cf_hdrop(data_obj) };
                 let choices = right_drop_choices(&command, &paths, allowed);
                 if !choices.any() { return None; }
+                if let DragHoverDropCommand::UploadTo(id,path)=command {
+                    return Some(super::DndEvent::NetworkCopy{id,path,paths});
+                }
+                let DragHoverDropCommand::TransferTo(dest) = &command else { return None; };
                 Some(super::DndEvent::RightDropMenuOpened {
                     paths, dest: dest.clone(), from_self, allowed,
                     copy_here: choices.copy, move_here: choices.move_files, shortcut_here: choices.shortcut,

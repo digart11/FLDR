@@ -409,7 +409,7 @@ impl App {
                         // Drain Windows OLE drop payloads enqueued by our IDropTarget.
                         #[cfg(windows)]
                         {
-                            dirty |= app.drain_dnd_queue();
+                            dirty |= app.drain_dnd_queue(cx);
                             dirty |= app.drain_shell_menu_events(cx);
                             let version = crate::ui::views::details::type_version();
                             if version != type_version {
@@ -476,6 +476,7 @@ impl App {
             geometry_save_task: None,
             mounted_volumes: Vec::new(),
             network_editor: None,
+            net: Default::default(),
             comparison: Default::default(),
             #[cfg(windows)]
             discovered_places: Vec::new(),

@@ -80,7 +80,12 @@ fn clock(seconds: i64, hours: bool) -> String {
 impl Viewer {
     pub(super) fn playback_row(&self, w: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let player = self.player.as_ref()?;
-        let state = player.state?;
+        // Reserve the controls while the native decoder opens.
+        let pending = player.state.is_none();
+        if pending && self.active.as_ref().is_some_and(|frame| !frame.video) {
+            return None;
+        }
+        let state = player.state.unwrap_or_default();
         let sliders = &player.sliders;
         let compact = w.viewport_size().width < px(760.);
         let elapsed = sliders.seeking.map_or(state.seconds, |v| {
@@ -99,6 +104,7 @@ impl Viewer {
         let toggle = if autoplay { "icons/autoplay-on.svg" } else { "icons/autoplay-off.svg" };
         let volume_tip = format!("Volume · {:.0}%", level * 100.);
         let row = h_flex().w_full().flex_shrink_0().items_center()
+            .when(pending, |row| row.invisible())
             .gap(px(if compact { 6. } else { 10. }))
             .child(h_flex().flex_shrink_0().gap_0p5()
                 .child(transport("j", Icon::default().path("icons/back-ten.svg"), "Back 10 seconds (J)"))

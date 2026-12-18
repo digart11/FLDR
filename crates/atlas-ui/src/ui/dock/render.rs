@@ -1466,7 +1466,9 @@ impl App {
                 if state.selection.selected.len() == 1 { state.selection.selected.iter().next().hash(&mut h); }
             }
             if let Some(t) = self.tab_data_for(*child) {
+                if let Location::Network(id,p)=&t.location {id.hash(&mut h);p.hash(&mut h);} else {
                 t.location.display_path().hash(&mut h);
+                }
                 if let Some(p) = t.location.fs_dir() {
                     self.grid_thumbnail(&p.to_path_buf()).is_some().hash(&mut h);
                 }
@@ -1747,6 +1749,7 @@ impl App {
                         _ => None,
                     };
                     let label = match &t.location {
+                        Location::Network(id,path) => self.network_label(id,path).into(),
                         Location::ThisPc => rust_i18n::t!("this_pc").to_string(),
                         Location::Tag(id) => self.state.tag_cache.def(*id).map_or_else(
                             || display_name(&t.location.display_path()),
@@ -1782,7 +1785,8 @@ impl App {
                 .map_or(AtlasIcon::Folder, |t| match &t.location {
                     Location::ThisPc => AtlasIcon::Monitor,
                     Location::RecycleBin => AtlasIcon::Trash,
-                    Location::NetworkServer(_) => AtlasIcon::GlobeSimple,
+                    Location::Network(..) | Location::NetworkServer(_) => AtlasIcon::GlobeSimple,
+                    #[cfg(feature = "provider-host")]
                     Location::Remote { .. } => AtlasIcon::Cloud,
                     _ => AtlasIcon::Folder,
                 });

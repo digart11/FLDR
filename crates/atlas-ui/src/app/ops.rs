@@ -610,6 +610,7 @@ impl App {
         is_cut: bool,
         remote_id: Option<String>,
     ) {
+        self.net.clear_clip();
         if remote_id.is_none() && paths.iter().any(|path| is_network_root(path)) { return; }
         #[cfg(windows)]
         let paths = if remote_id.is_none() { atlas_core::fs::paths::normalize_wsl_unc_paths(paths) } else { paths };
@@ -660,6 +661,7 @@ impl App {
     }
 
     pub(crate) fn paste_files(&mut self, dest: PathBuf) {
+        if self.defer_network_paste(&dest) {return;}
         if network_server_root(&dest).is_some() || self.is_network_server_pane(self.state.focused_tile) {
             return;
         }

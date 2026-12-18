@@ -99,6 +99,7 @@ pub(crate) mod sidebar_ink;
 mod sidebar_dg;
 pub(crate) mod sidebar_places;
 pub(crate) mod sidebar_network;
+pub(crate) mod network;
 pub(crate) mod folder_compare;
 pub(crate) mod sidebar_presentation;
 pub mod size_filter_menu;

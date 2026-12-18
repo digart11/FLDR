@@ -12,7 +12,10 @@ use gpui_component::{h_flex, v_flex, ActiveTheme};
 use std::collections::HashSet;
 use std::path::{Component, Path, Prefix};
 
+mod form;
+use form::Form;
 pub(crate) struct NetworkEditor {
+    form: Option<Form>,
     target: SidebarEdit,
     label: Entity<InputState>,
     path: Option<Entity<InputState>>,
@@ -27,6 +30,7 @@ enum SidebarEdit {
 
 impl NetworkEditor {
     pub(crate) fn focus(&self, window: &Window, cx: &gpui::App) -> FocusHandle {
+        if let Some(f)=&self.form { if let Some(handle)=f.focus(window,cx){return handle;} }
         let label = self.label.read(cx).focus_handle(cx);
         self.path.as_ref().filter(|_| !label.is_focused(window))
             .map_or(label, |path| path.read(cx).focus_handle(cx))
@@ -58,6 +62,7 @@ impl CloudLabel {
         let menu = menu.item(PopupMenuItem::new(rust_i18n::t!("cloud_display_rename"))
             .on_click(move |_, window, cx| view.update(cx, |app, cx| {
                 app.network_editor = Some(NetworkEditor {
+                    form: None,
                     target: SidebarEdit::CloudDisplay {
                         profile: app.state.profiles.active().id.clone(),
                         key: key.clone(),
@@ -374,6 +379,7 @@ impl App {
             .as_ref()
             .map_or("", |location| location.name.as_str());
         self.network_editor = Some(NetworkEditor {
+            form: existing.is_none().then(||Form::new(None,window,cx)),
             label: crate::ui::text_input::single_line(window, cx, "Name", label),
             path: existing.is_none().then(|| crate::ui::text_input::single_line(
                 window,
@@ -387,7 +393,10 @@ impl App {
         cx.notify();
     }
 
-    fn submit_network_editor(&mut self, cx: &mut Context<Self>) {
+    fn submit_network_editor(&mut self,connect:bool,window:&mut Window,cx:&mut Context<Self>){
+        if self.network_editor.as_ref().and_then(|e|e.form.as_ref()).is_some_and(|f|f.protocol.is_some()){
+            self.submit_native(connect,window,cx);return;
+        }
         let Some(editor) = self.network_editor.as_mut() else {
             return;
         };
@@ -423,6 +432,7 @@ impl App {
         } else {
             name
         };
+        let destination=path.clone();
         let location = NetworkLocation { name, path };
         let Some(key) = location.key() else {
             editor.error = Some("Invalid network path");
@@ -441,6 +451,7 @@ impl App {
         prefs.hidden_network_shortcuts.remove(&key);
         self.save_sidebar_preferences(&prefs);
         self.network_editor = None;
+        if connect {self.navigate_to(self.state.focused_tile,Location::from_path(destination),crate::app::nav::NavKind::Push);}
     }
 
     pub(crate) fn render_network_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -455,7 +466,7 @@ impl App {
         };
         let theme = cx.theme();
         let (popover, fg, border, accent, accent_fg, danger) = (
-            theme.popover,
+            gpui::Hsla { alpha: 0.97, ..theme.popover },
             theme.popover_foreground,
             theme.border,
             theme.accent,
@@ -474,19 +485,21 @@ impl App {
             .border_1()
             .border_color(border)
             .track_focus(&focus)
-            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => app.network_editor = None,
-                    "enter" => app.submit_network_editor(cx),
+                    "enter" => app.submit_network_editor(false,window,cx),
                     _ => return,
                 }
                 cx.stop_propagation();
                 cx.notify();
             }))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .when_some(editor.form.as_ref(),|panel,f|panel.child(f.protocol_row(cx)))
             .when_some(editor.path.as_ref(), |panel, path| {
                 panel.child(crate::ui::text_input::bordered(path))
             })
+            .when_some(editor.form.as_ref().filter(|f|f.protocol.is_some()),|panel,f|panel.child(f.fields(cx)))
             .child(crate::ui::text_input::bordered(&editor.label))
             .when_some(editor.error, |panel, error| {
                 panel.child(div().text_color(danger).child(rust_i18n::t!(error).into_owned()))
@@ -510,6 +523,9 @@ impl App {
                                 }),
                             ),
                     )
+                    .when(editor.form.is_some(),|row|row.child(super::network::button("Connect",cx,|app,w,cx|{
+                        app.submit_network_editor(true,w,cx);cx.notify();
+                    })))
                     .child(
                         div()
                             .id("network-editor-save")
@@ -522,8 +538,8 @@ impl App {
                             .child("Save")
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|app, _, _, cx| {
-                                    app.submit_network_editor(cx);
+                                cx.listener(|app, _, window, cx| {
+                                    app.submit_network_editor(false,window,cx);
                                     cx.notify();
                                 }),
                             ),

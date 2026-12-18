@@ -404,6 +404,7 @@ impl App {
             )
         } else {
             pane_location.as_ref().map(|location| match location {
+                Location::Network(id,path) => self.network_crumbs(pane_id,id,path,view),
                 #[cfg(feature = "provider-host")]
                 Location::Remote { id, path } => {
                     let remote_label = self
@@ -628,7 +629,8 @@ impl App {
             ts.is_branch_view = is_branch_view;
             ts.refresh_miller_visibility();
         }
-        let flat_counts = self.flat_visible_counts(pane_id);
+        let remote = self.tab_data_for(pane_id).is_some_and(|d| matches!(d.location, Location::Network(..)));
+        let flat_counts = if remote { self.net.visible_counts(pane_id) } else { self.flat_visible_counts(pane_id) };
 
         let initial = self
             .state
@@ -727,22 +729,27 @@ impl App {
         let pane_mode = self.tab_data_for(pane_id).map(|tab| tab.view_mode.clone()).unwrap_or_default();
         let (counts, _listing_elapsed) = self.state.tab_states.get_mut(&pane_id).map(|tab| {
             tab.refresh_miller_visibility();
-            let counts = if pane_mode == ViewMode::Miller {
+            let counts = if !remote && pane_mode == ViewMode::Miller {
                 tab.miller.columns.get(tab.miller.focused).map_or(Default::default(), |column|
                     column.visible_counts(&tab.filter, tab.show_files, tab.show_folders))
             } else { flat_counts };
             (counts, tab.listing_elapsed)
         }).unwrap_or_default();
-        let total = self.context_selection_total(pane_id, &selected);
+        let total = if remote {
+            self.net.selection_total(pane_id)
+        } else {
+            self.context_selection_total(pane_id, &selected)
+        };
         let status_height = PILL_HEIGHT;
         let placement = crate::ui::status_layout::placement(pane_width, focused);
-        let compact_status = pane_width < 480.0 && !selected.is_empty();
+        let selection_count = if remote { self.net.selection_count(pane_id) } else { selected.len() };
+        let compact_status = pane_width < 480.0 && selection_count > 0;
         let selector_open = self.open_view_selectors.contains(&pane_id);
         let metadata = self.context_media_details(pane_id, &selected);
         let size = atlas_core::util::display::format_size_state(total.bytes, total.complete, total.cached);
         let selection_text = if total.show() {
-            format!("{} ({size})", rust_i18n::t!("info_selection", count = selected.len()))
-        } else { rust_i18n::t!("info_selection", count = selected.len()).into_owned() };
+            format!("{} ({size})", rust_i18n::t!("info_selection", count = selection_count))
+        } else { rust_i18n::t!("info_selection", count = selection_count).into_owned() };
         let scan_tip = calculated_size_text.clone();
         let inspect = view.clone();
         let native_selection = self.tab_data_for(pane_id).is_some_and(|tab| matches!(tab.location, atlas_model::location::Location::Directory(_)));
@@ -755,7 +762,7 @@ impl App {
         let file_tip = Some(format!("{} · {}\n{}\n{}",
             rust_i18n::t!("footer_dirs", shown = counts.folders_shown, total = counts.folders_total),
             rust_i18n::t!("footer_files", shown = counts.files_shown, total = counts.files_total),
-            if selected.is_empty() { "" } else { &selection_text }, details_tip));
+            if selection_count == 0 { "" } else { &selection_text }, details_tip));
         let status_pill: AnyElement = h_flex().id(SharedString::from(format!("context-info-{}", pane_id.0))).flex_none().min_w_0()
             .max_w(crate::ui::rem_px(essential_max))
             .px_2().min_h(crate::ui::rem_px(PILL_HEIGHT)).items_center().gap_1()
@@ -768,7 +775,7 @@ impl App {
                 .child(counts.folders_total.to_string())
                 .child(theme_icon(AtlasIcon::File, 13., controls.foreground, windows_theme))
                 .child(counts.files_total.to_string()))
-            .when(!selected.is_empty(), |bar| bar
+            .when(selection_count > 0, |bar| bar
                 .child(div().text_color(muted).child("—"))
                 .child(div().min_w_0().truncate().text_color(accent).child(selection_text)))
             .when_some(file_tip.filter(|_| !selector_open), |bar, tip| bar.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)))
@@ -1405,7 +1412,7 @@ fn location_icon(location: &Location) -> AtlasIcon {
         Location::Tag(_) => AtlasIcon::Tag,
         Location::ThisPc => AtlasIcon::Monitor,
         Location::RecycleBin => AtlasIcon::Trash,
-        Location::NetworkServer(_) => AtlasIcon::GlobeSimple,
+        Location::Network(..) | Location::NetworkServer(_) => AtlasIcon::GlobeSimple,
         #[cfg(feature = "provider-host")]
         Location::Remote { .. } => AtlasIcon::Cloud,
     }
@@ -1423,6 +1430,7 @@ fn location_label(location: &Location) -> SharedString {
             }
         }
         Location::ThisPc => rust_i18n::t!("this_pc").to_string().into(),
+        Location::Network(_,path) => path.as_str().to_owned().into(),
         Location::Tag(_) | Location::RecycleBin | Location::NetworkServer(_) => display.display().to_string().into(),
         #[cfg(feature = "provider-host")]
         Location::Remote { .. } => display.display().to_string().into(),

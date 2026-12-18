@@ -6,8 +6,9 @@ use std::io::{Read, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) fn image(command: &Command, settings: &Settings, output: &Path) -> Result<()> {
-    write_image(decode_oriented(&command.source)?, command, settings, output)
+pub(super) fn image(command: &Command, settings: &Settings, output: &mut File) -> Result<()> {
+    let image = decode_oriented(&command.source).context("Open and decode source image")?;
+    encode_image(image, command, settings, output).context("Encode staged image")
 }
 
 /// Decode with a 512 MiB allocation cap and the EXIF orientation applied.
@@ -27,11 +28,16 @@ pub(super) fn decode_oriented(source: &Path) -> Result<image::DynamicImage> {
 }
 
 pub(super) fn write_image(
-    mut img: image::DynamicImage,
+    img: image::DynamicImage,
     command: &Command,
     settings: &Settings,
     output: &Path,
 ) -> Result<()> {
+    let mut file = File::create(output).context("Create temporary image")?;
+    encode_image(img, command, settings, &mut file)
+}
+
+fn encode_image(mut img: image::DynamicImage, command: &Command, settings: &Settings, mut file: &mut File) -> Result<()> {
     use image::ImageEncoder;
     let edge = if command.target.extension == "ico" {
         Some(settings.max_edge.unwrap_or(256).min(256))
@@ -41,7 +47,7 @@ pub(super) fn write_image(
     if let Some(edge) = edge {
         img = img.thumbnail(edge.max(1), edge.max(1));
     }
-    let mut file = File::create(output)?;
+
     if ["jpg", "pdf"].contains(&command.target.extension) {
         // JPEG has no alpha. Composite over white instead of turning transparent
         // pixels black; always feed the encoder RGB, never RGBA.
@@ -53,7 +59,7 @@ pub(super) fn write_image(
             }
         }
         if command.target.extension == "pdf" {
-            write_image_pdf(&rgb, &mut file)?;
+            write_image_pdf(&rgb, file)?;
         } else {
             image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut file,

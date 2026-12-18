@@ -294,6 +294,7 @@ impl App {
     }
 
     fn rubber_pane_bounds(&self, pane: TabId) -> Option<gpui::Bounds<gpui::Pixels>> {
+        if self.net.listed(pane){return self.scroll_handles.get(&pane).map(|h|h.0.borrow().base_handle.bounds());}
         // Details records the actual rows viewport. The generic pane bounds also
         // include breadcrumb/header chrome, which shifts the marquee's content
         // coordinates by that chrome height and selects the wrong rows.
@@ -765,6 +766,9 @@ impl App {
         let (rt, rb) = (oy.min(cy), oy.max(cy));
         match target {
             RubberTarget::Pane(pane) => {
+                if self.net.listed(pane){
+                    return self.net.marquee(pane,r,rl,rr,rt,rb);
+                }
                 let hits = self.rubber_content_hits_for_pane(pane, rl, rr, rt, rb);
                 let Some(r) = self.rubber.as_mut() else {
                     return false;
@@ -1036,11 +1040,12 @@ impl App {
     /// The compact shelf and column-major List panes scroll horizontally.
     fn rubber_scrolls_horizontally(&self, target: RubberTarget) -> bool {
         (matches!(target, RubberTarget::Dropzone) && !self.state.settings.drop_zone_expanded)
-            || matches!(target, RubberTarget::Pane(pane) if self.list_column_step(pane).is_some())
+            || matches!(target, RubberTarget::Pane(pane) if !self.net.listed(pane) && self.list_column_step(pane).is_some())
     }
 
     fn rubber_target_has_scrollable_content(&self, target: RubberTarget) -> bool {
         match target {
+            RubberTarget::Pane(pane) if self.net.listed(pane)=>true,
             RubberTarget::Pane(pane) => self
                 .state
                 .tab_states
@@ -1840,7 +1845,12 @@ impl App {
             match r.target {
                 RubberTarget::Pane(pane) => {
                     if let Some(ts) = self.state.tab_states.get_mut(&pane) {
-                        ts.selection = r.base;
+                        if self.net.listed(pane) {
+                            self.net.restore_selected(pane, &r.base);
+                            self.dirty_panes.insert(pane);
+                        } else {
+                            ts.selection = r.base;
+                        }
                     }
                 }
                 RubberTarget::MillerColumn(pane, column) => {
@@ -1936,6 +1946,7 @@ impl App {
             return;
         };
         let base = match target {
+            RubberTarget::Pane(pane) if self.net.listed(pane)=>self.net.base_selection(pane),
             RubberTarget::Pane(pane) => self
                 .state
                 .tab_states
@@ -2061,6 +2072,13 @@ impl App {
             match self.state.settings.character_key_action {
                 CharacterKeyAction::TriggerHotkey => return,
                 CharacterKeyAction::SelectTypedItem => {
+                    if self.tab_data_for(pane_id).is_some_and(|tab|
+                        matches!(&tab.location, atlas_model::location::Location::Network(..)))
+                    {
+                        self.network_type_select(pane_id, seed, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     let now = Instant::now();
                     let previous = self.typed_selection.take().filter(|(pane, _, at)| *pane == pane_id
                         && now.duration_since(*at) < std::time::Duration::from_millis(900));
@@ -2621,7 +2639,10 @@ pub(crate) fn rubber_layer(view: Entity<App>) -> impl gpui::IntoElement {
                     if let Some(r) = this.rubber.take() {
                         if !r.started && !r.additive {
                             if let (RubberTarget::Pane(pane), Some(index)) = (r.target, r.row_click) {
-                                if let Some(tab) = this.state.tab_states.get_mut(&pane) {
+                                if this.net.listed(pane) {
+                                    this.net.select_single(pane, index);
+                                    this.notify_pane(pane, cx);
+                                } else if let Some(tab) = this.state.tab_states.get_mut(&pane) {
                                     // Collapse a selected group on a stationary blank-cell
                                     // click, while preserving it for an actual marquee.
                                     tab.selection.select(index, &[index], false, false);
@@ -2649,7 +2670,8 @@ pub(crate) fn rubber_layer(view: Entity<App>) -> impl gpui::IntoElement {
                             // If pos hit an item rect, that item's on_click already handled it.
                             match r.target {
                                 RubberTarget::Pane(pane) => {
-                                    let hit = this.pane_selection_hit(pane, pos);
+                                    if this.net.listed(pane) {this.net.clear_selected(pane);this.notify_pane(pane,cx);}
+                                    let hit = this.net.listed(pane) || this.pane_selection_hit(pane, pos);
                                     if !hit {
                                         if let Some(ts) = this.state.tab_states.get_mut(&pane) {
                                             ts.selection.clear();

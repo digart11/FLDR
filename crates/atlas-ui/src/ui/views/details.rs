@@ -63,6 +63,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(atlas_model::location::Location::Network(id, path)) = self.tab_data_for(pane_id).map(|t| &t.location) {
+            return self.render_network_pane(pane_id, id.clone(), path.clone(), window, cx);
+        }
         self.sync_view_transition(pane_id, cx);
         if let Some(tab) = self.tab_data_for(pane_id) {
             let mode = if matches!(tab.view_mode, ViewMode::Details | ViewMode::List | ViewMode::Grid) { tab.group_by } else { atlas_model::tab::GroupBy::None };
@@ -137,13 +140,23 @@ impl App {
                 pane_id.0
             )
         });
-        match view_mode {
+        let content = match view_mode {
             ViewMode::Grid => self.render_grid_view_dg(pane_id, window, cx),
             ViewMode::List => self.render_list_view_dg(pane_id, window, cx),
             ViewMode::Miller => self.render_miller_dg(pane_id, window, cx),
             ViewMode::Tree => self.render_tree_view_dg(pane_id, window, cx),
             ViewMode::Details => self.render_details_view_dg(pane_id, window, cx),
-        }
+        };
+        let width = self.state.tab_states.get(&pane_id).map_or(640., |s| s.last_pane_width);
+        let reserve = crate::ui::status_layout::clearance(width, window, self.state.focused_tile == pane_id);
+        v_flex().size_full().min_h_0()
+            .when(matches!(self.tab_data_for(pane_id).map(|t| &t.location), Some(atlas_model::location::Location::Directory(_))), |body| {
+                body.on_drop(cx.listener(move |app, drag: &crate::ui::network::NetworkDrag, _, cx| {
+                    app.network_drop(pane_id, drag, cx);
+                }))
+            })
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(div().flex_none().h(reserve)).into_any_element()
     }
 
     pub(crate) fn render_details_canvas(

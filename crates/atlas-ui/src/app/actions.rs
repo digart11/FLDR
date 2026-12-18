@@ -56,11 +56,11 @@ impl App {
                     self.activate_tab(tab_id);
                     let path = self
                         .tab_data_for(tab_id)
-                        .map(|pane| pane.location.display_path());
+                        .map(|pane| match &pane.location { atlas_model::location::Location::Network(_,p)=>p.as_str().to_owned(), other=>other.display_path().to_string_lossy().into_owned() });
                     if let (Some(path), Some(tab_state)) =
                         (path, self.state.tab_states.get_mut(&tab_id))
                     {
-                        tab_state.path_edit.text = path.to_string_lossy().into_owned();
+                        tab_state.path_edit.text = path;
                         tab_state.path_edit.editing = true;
                         tab_state.path_edit.focus = true;
                         tab_state.path_edit.error = None;
