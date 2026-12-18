@@ -78,7 +78,7 @@ pub struct App {
     /// scroll the cursor into view.
     pub(crate) scroll_handles: HashMap<TileId, UniformListScrollHandle>,
     pub(crate) miller_scroll_handles: HashMap<(TileId, usize), UniformListScrollHandle>,
-    pub(crate) tree_loading: HashSet<(TileId, PathBuf)>,
+    pub(crate) tree_loading: HashMap<(TileId, PathBuf), u64>,
     /// Runtime filesystem watcher handles keyed by pane tile. Kept out of
     /// `AppState` so model/state does not depend on `fs`.
     pub(crate) watchers: HashMap<TileId, fs_sync::PaneWatcher>,

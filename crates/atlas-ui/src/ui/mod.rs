@@ -86,6 +86,7 @@ pub(crate) mod view_mode_selector;
 pub(crate) mod details_geometry;
 pub(crate) mod context_metadata;
 mod folder_size_notice;
+mod folder_header;
 mod folder_stats_presentation;
 pub mod shell_context_menu;
 pub mod sidebar;

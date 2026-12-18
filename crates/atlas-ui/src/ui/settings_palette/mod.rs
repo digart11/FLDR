@@ -1127,6 +1127,19 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             },
         },
         SettingDef {
+            id: "folder-header",
+            category: Category::Files,
+            icon: AtlasIcon::Folder,
+            title: "sp_folder_header",
+            desc: Some("sp_folder_header_desc"),
+            keywords: "folder intelligence header composition categories hidden",
+            control: Control::Toggle {
+                get: |app| app.state.settings.folder_header,
+                set: |app, on| app.set_folder_header(on),
+                default: Some(|s| s.folder_header),
+            },
+        },
+        SettingDef {
             id: "show-hidden",
             category: Category::Files,
             icon: AtlasIcon::Eye,

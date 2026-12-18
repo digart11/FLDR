@@ -113,7 +113,7 @@ impl App {
         let loading = self.state.tab_states.get(&pane_id).is_some_and(|state|
             matches!(state.load_state, atlas_model::tab::LoadState::Loading) ||
             state.miller.columns.iter().any(|column| matches!(column.load_state, atlas_model::tab::LoadState::Loading))) ||
-            self.tree_loading.iter().any(|(pane, _)| *pane == pane_id);
+            self.tree_loading.keys().any(|(pane, _)| *pane == pane_id);
         let watcher_failed = self.tab_data_for(pane_id).is_some_and(|tab|
             matches!(tab.location, Location::Directory(_))) && !self.watchers.contains_key(&pane_id);
         let share_list_failed = self.is_network_server_pane(pane_id)

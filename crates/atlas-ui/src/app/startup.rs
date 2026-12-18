@@ -501,7 +501,7 @@ impl App {
             focus_handle,
             scroll_handles: HashMap::new(),
             miller_scroll_handles: HashMap::new(),
-            tree_loading: HashSet::new(),
+            tree_loading: HashMap::new(),
             watchers: HashMap::new(),
             moved_watchers: HashMap::new(),
             restored_tabs,

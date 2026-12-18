@@ -196,6 +196,7 @@ pub struct Settings {
     pub filter_sticky: bool,
     #[serde(default = "default_thumbnail_cache_mb")]
     pub thumbnail_cache_mb: usize,
+    pub folder_header: bool,
     pub show_hidden: bool,
     pub show_sidebar: bool,
     pub sidebar_collapsed: bool,
@@ -484,6 +485,7 @@ impl Settings {
             icon_style: IconStyle::Windows,
             filter_sticky: false,
             thumbnail_cache_mb: default_thumbnail_cache_mb(),
+            folder_header: false,
             show_hidden: false,
             show_sidebar: true,
             sidebar_collapsed: false,

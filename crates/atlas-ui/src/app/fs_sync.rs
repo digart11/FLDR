@@ -179,6 +179,7 @@ impl App {
         let state = self.state.tab_states.entry(tab).or_default();
         state.load_state = LoadState::Loading;
         state.last_nav_op_id = op_id;
+        state.listing_origin = Some((op_id, Location::NetworkServer(server.clone())));
         state.network_listing_pending = true;
         if let Some(column) = state.miller.columns.first_mut() {
             column.load_state = LoadState::Loading;
@@ -257,6 +258,9 @@ impl App {
         let preview_needed = ts.entries.is_empty();
         ts.load_state = LoadState::Loading;
         ts.last_nav_op_id = op_id;
+        ts.listing_origin = Some((op_id, Location::Directory(path.clone())));
+        ts.collect_hidden = self.state.settings.folder_header && !is_branch_view;
+        if !ts.collect_hidden { ts.omitted.clear(); }
         ts.cancel_listing();
         let ticket = if is_branch_view { Default::default() } else { ts.start_listing() };
         let watcher = restore.as_ref().map(|_| {
@@ -270,6 +274,7 @@ impl App {
 
         let tx = self.tx.clone();
         let show_hidden = self.state.settings.show_hidden;
+        let collect_hidden = self.state.settings.folder_header && !is_branch_view;
         self.rt.spawn(async move {
             let _slot = if let Some(admission) = restore {
                 let Some(slot) = admission.wait().await else { return };
@@ -326,7 +331,7 @@ impl App {
             } else {
                 list_dir_with_preview_cancellable(
                     &path,
-                    show_hidden,
+                    show_hidden || collect_hidden,
                     sort_col,
                     sort_dir,
                     folder_order,
@@ -356,7 +361,7 @@ impl App {
                         let _ = tx.send(BgResult::DirListed { tab: tab_id, op_id, entries });
                     }
                     if !ticket.cancelled() {
-                        let has_excluded_items = has_excluded_directory_items(&path, show_hidden, empty).await;
+                        let has_excluded_items = has_excluded_directory_items(&path, show_hidden || collect_hidden, empty).await;
                         if !ticket.cancelled() {
                             let _ = tx.send(BgResult::DirListExclusions { tab: tab_id, op_id, has_excluded_items });
                         }
@@ -504,6 +509,13 @@ impl App {
 
     /// Load one Miller column's listing in the background.
     pub(crate) fn spawn_miller_list(&mut self, tile: TileId, location: Location) {
+        if self.state.settings.folder_header && matches!(location, Location::Directory(_)) {
+            if let Some(state) = self.state.tab_states.get_mut(&tile).filter(|state|
+                state.collect_hidden && state.miller.columns.first().is_some_and(|c| c.location == location)) {
+                if state.load_state == LoadState::Loaded { state.sync_miller_root(&location); }
+                return;
+            }
+        }
         if matches!(location, Location::NetworkServer(_)) {
             if let Some(state) = self.state.tab_states.get_mut(&tile) {
                 if let Some(column) = state.miller.columns.first_mut().filter(|column| column.location == location) {
@@ -564,9 +576,12 @@ impl App {
         if self.is_network_server_pane(tab_id) {
             return;
         }
-        if !self.tree_loading.insert((tab_id, path.clone())) {
+        let Some(origin) = self.tab_data_for(tab_id).map(|data| data.location.clone()) else { return };
+        if self.tree_loading.contains_key(&(tab_id, path.clone())) {
             return;
         }
+        let op = self.state.next_op_id();
+        self.tree_loading.insert((tab_id, path.clone()), op);
         let show_hidden = self.state.settings.show_hidden;
         let (col, dir, folder_order) = self
             .tab_data_for(tab_id)
@@ -593,6 +608,7 @@ impl App {
             };
 
             let _ = tx.send(BgResult::TreeListed {
+                op, origin,
                 tab: tab_id,
                 path: p,
                 entries,

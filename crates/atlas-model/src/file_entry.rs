@@ -216,6 +216,10 @@ impl FileEntry {
         }
     }
 
+    pub fn is_system(&self) -> bool {
+        self.flags & (1 << 6) != 0
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.flags & (1 << 2) != 0
     }
@@ -233,7 +237,8 @@ impl FileEntry {
     /// or reads. Full 128-bit IDs live in one contiguous directory-owned table;
     /// the row retains only its index, keeping its own size below 64 bytes.
     pub fn with_native_metadata(mut self, attributes: u32, file_id: u128) -> Self {
-        self.flags &= !((1 << 3) | (1 << 4));
+        self.flags &= !((1 << 3) | (1 << 4) | (1 << 6));
+        self.flags |= u16::from(attributes & 4 != 0) << 6;
         self.flags |= u16::from(attributes & 1 != 0) << 3;
         self.flags |= u16::from(attributes & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0) << 4;
         if file_id != 0 {

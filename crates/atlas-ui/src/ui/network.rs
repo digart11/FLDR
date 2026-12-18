@@ -52,6 +52,8 @@ struct Clip {
     sequence: u32,
 }
 struct Listing {
+    original: Arc<Vec<Entry>>,
+    summary: Option<atlas_model::tab::FolderSummary>,
     op: u64,
     epoch: u64,
     rows: Arc<Vec<Entry>>,
@@ -328,6 +330,36 @@ impl App {
         self.notify_all_panes(cx);
         cx.notify();
     }
+    pub(crate) fn reset_network_headers(&mut self) {
+        for tab in self.net.tabs.keys().copied().collect::<Vec<_>>() {
+            self.project_network_header(tab);
+        }
+    }
+
+    pub(crate) fn project_network_header(&mut self, t: TabId) -> bool {
+        let Some(l) = self.net.tabs.get_mut(&t) else { return false };
+        let Some(ts) = self.state.tab_states.get(&t) else { return false };
+        let enabled = self.state.settings.folder_header;
+        if enabled && l.summary.is_none() {
+            let mut summary = atlas_model::tab::FolderSummary::default();
+            for e in l.original.iter() {
+                summary.add(e.path.name(), e.directory, e.path.name().starts_with('.'));
+            }
+            l.summary = Some(summary);
+        }
+        let show = ts.hidden_override.unwrap_or(true);
+        l.rows = if enabled && (ts.category.is_some() || !show) {
+            Arc::new(l.original.iter().filter(|e|
+                (show || !e.path.name().starts_with('.')) && ts.category.is_none_or(|id|
+                    atlas_model::tab::category(e.path.name(), e.directory) == id)).cloned().collect())
+        } else { l.original.clone() };
+        l.folders = l.rows.iter().filter(|e| e.directory).count();
+        l.selected.clear();
+        l.anchor = 0;
+        l.layout = Default::default();
+        true
+    }
+
     pub(crate) fn queue_network_listing(&mut self, t: TabId) {
         if self
             .rubber
@@ -341,16 +373,19 @@ impl App {
         ts.last_nav_op_id = op;
         ts.load_state = atlas_model::tab::LoadState::Loaded;
         self.dirty_panes.insert(t);
+        // Retire the previous connection's rows even when the new session is offline.
+        let sort = self.net.tabs.remove(&t).map_or((0, false), |l| l.sort);
         let Some(Location::Network(id, _)) = self.tab_data_for(t).map(|d| &d.location) else {
             return;
         };
         let Some((epoch, _)) = self.net.sessions.get(id) else {
             return;
         };
-        let sort = self.net.tabs.get(&t).map_or((0, false), |l| l.sort);
         self.net.tabs.insert(
             t,
             Listing {
+                original: Arc::default(),
+                summary: None,
                 op,
                 epoch: *epoch,
                 rows: Arc::default(),
@@ -387,6 +422,7 @@ impl App {
         let p = path.clone();
         let sort = l.sort;
         let login = self.net.credential_updates.get(id).cloned();
+        let header = self.state.settings.folder_header;
         let task = self.rt.spawn(async move {
             if a.secret.is_none() {
                 if let Some(mut done) = login {
@@ -397,7 +433,14 @@ impl App {
             }
             let mut rows = a.list(p).await?;
             sort_rows(&mut rows, sort);
-            Ok::<_, Failure>((rows.iter().filter(|e| e.directory).count(), rows))
+            let summary = header.then(|| {
+                let mut summary = atlas_model::tab::FolderSummary::default();
+                for e in &rows {
+                    summary.add(e.path.name(), e.directory, e.path.name().starts_with('.'));
+                }
+                summary
+            });
+            Ok::<_, Failure>((rows.iter().filter(|e| e.directory).count(), rows, summary))
         });
         l.task = Some(task.abort_handle());
         cx.spawn(async move |weak, cx| {
@@ -423,9 +466,12 @@ impl App {
                 l.task = None;
                 l.ready = true;
                 match res {
-                    Ok((folders, rows)) => {
+                    Ok((folders, rows, summary)) => {
                         l.folders = folders;
                         l.rows = Arc::new(rows);
+                        l.original = l.rows.clone();
+                        l.summary = summary;
+                        if a.state.settings.folder_header { a.project_network_header(t); }
                     }
                     Err(e) => l.error = Some(e),
                 }

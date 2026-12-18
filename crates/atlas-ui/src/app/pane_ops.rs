@@ -9,6 +9,52 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
+/// A split may default to Home for a virtual or remote source. Never associate
+/// that fallback directory with the previous provider's entries or selection.
+fn split_listing(source: &TabData, state: &TabState, target: &TabData, op: u64) -> Option<TabState> {
+    if !matches!(target.location, Location::Directory(_)) || source.location != target.location
+        || source.is_branch_view || state.search.active || state.search.original_entries.is_some()
+        || state.load_state != LoadState::Loaded || state.hidden_override.is_some()
+        || source.sort_col != target.sort_col || source.sort_dir != target.sort_dir
+        || source.folder_order != target.folder_order
+        || state.listing_origin.as_ref() != Some(&(state.last_nav_op_id, target.location.clone()))
+    { return None; }
+    let mut snapshot = TabState::default();
+    snapshot.set_entries(state.entries.clone());
+    snapshot.omitted = state.omitted.clone();
+    snapshot.collect_hidden = state.collect_hidden;
+    snapshot.has_excluded_items = state.has_excluded_items;
+    snapshot.load_state = LoadState::Loaded;
+    snapshot.last_nav_op_id = op;
+    snapshot.listing_origin = Some((op, target.location.clone()));
+    snapshot.appear_seq = 1;
+    Some(snapshot)
+}
+
+#[test]
+fn split_never_relabels_remote_or_search_rows_as_home() {
+    let target = TabData::with_view("home".into(), ViewMode::Details, 96., false);
+    let mut source = target.clone();
+    let mut state = TabState::default();
+    state.load_state = LoadState::Loaded;
+    state.last_nav_op_id = 5;
+    state.listing_origin = Some((5, source.location.clone()));
+    state.category = Some(6);
+    state.selection.selected.insert(0);
+    let snapshot = split_listing(&source, &state, &target, 7).unwrap();
+    assert_eq!(snapshot.category, None);
+    assert!(snapshot.selection.selected.is_empty());
+    assert!(!snapshot.accepts_listing(5, &target.location));
+    assert!(snapshot.accepts_listing(7, &target.location));
+    state.search.active = true;
+    assert!(split_listing(&source, &state, &target, 7).is_none());
+    state.search.active = false;
+    source.location = Location::NetworkServer("offline".into());
+    assert!(split_listing(&source, &state, &target, 7).is_none());
+    source.location = Location::Directory(r"\\offline\share".into());
+    assert!(split_listing(&source, &state, &target, 7).is_none());
+}
+
 impl App {
     pub(crate) fn select_spatial_panel(&mut self, direction: crate::ui::tab_reorder::PanelDirection) {
         if let Some(id) = self.spatial_panel(direction) {
@@ -306,25 +352,12 @@ impl App {
             preview_enabled,
         );
         if this_pc { tab_data.location = Location::ThisPc; }
+        let snapshot = source_pane_id.and_then(|id| split_listing(
+            self.tab_data_for(id)?, self.state.tab_states.get(&id)?, &tab_data, self.state.next_op_id(),
+        ));
+        let cloned_loaded_snapshot = snapshot.is_some();
         let new_pane_id = self.state.pane_tree.tiles.insert_pane(tab_data);
-        self.state
-            .tab_states
-            .insert(new_pane_id, TabState::default());
-        let cloned_loaded_snapshot = source_pane_id
-            .and_then(|source_id| self.state.tab_states.get(&source_id))
-            .and_then(|source| {
-                matches!(source.load_state, LoadState::Loaded).then(|| source.clone())
-            })
-            .is_some_and(|source_state| {
-                if let Some(target) = self.state.tab_states.get_mut(&new_pane_id) {
-                    *target = source_state;
-                    // Synchronous load (cloned from source) → arm appear anim now.
-                    target.appear_seq = target.appear_seq.wrapping_add(1);
-                    true
-                } else {
-                    false
-                }
-            });
+        self.state.tab_states.insert(new_pane_id, snapshot.unwrap_or_default());
         self.push_focus_history();
         self.state.focused_tile = new_pane_id;
         if !self.state.settings.disable_animations {
@@ -366,6 +399,8 @@ impl App {
             self.spawn_list(new_pane_id, Location::ThisPc);
         } else if !cloned_loaded_snapshot {
             self.navigate(new_pane_id, start_path);
+        } else {
+            self.ensure_pane_watcher(new_pane_id, start_path);
         }
     }
 
@@ -1021,7 +1056,7 @@ impl App {
         self.watchers.remove(&pane_id);
         self.moved_watchers.remove(&pane_id);
         self.state.clear_preview(pane_id);
-        self.tree_loading.retain(|(pane, _)| *pane != pane_id);
+        self.tree_loading.retain(|(pane, _), _| *pane != pane_id);
         self.scroll_handles.remove(&pane_id);
         self.miller_scroll_handles.retain(|(pane, _), _| *pane != pane_id);
         self.search_inputs.remove(&pane_id);

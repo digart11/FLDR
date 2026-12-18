@@ -132,6 +132,7 @@ impl App {
                 .navigate(&from, &loc, matches!(kind, NavKind::Back));
         }
         self.file_filter_projections.remove(&tab_id);
+        self.tree_loading.retain(|(pane, _), _| *pane != tab_id);
         self.rubber = None;
         self.pending_folder_click = None;
         // A glide belongs to its current listing, never to the next folder.

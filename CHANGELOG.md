@@ -2,6 +2,26 @@
 
 All notable changes to FLDR are documented here.
 
+## [1.4.0] — In development
+
+### RC1 · `46acf93` · `v1.4.0-rc1`
+
+- Added FTP, explicit and implicit FTPS, and SFTP connections, with transfer recovery.
+- Extended Quick View with animated images, native media playback, selectable text, PSD composites and additional metadata.
+
+### RC2 · Development branch
+
+- Added **Settings → Files → Folder Intelligence Header**, off by default. Each pane shows immediate counts, a category bar based on item counts and a recursive byte total only when the statistics cache reports an exact result.
+- Select a category to narrow the current listing. Select it again or use **×** on the active category to clear it. The eye toggles hidden items temporarily. Counts include eligible hidden children. Windows system entries are excluded from the header listing.
+- Fixed a split-pane path mismatch that could copy a loaded provider's rows into a new pane showing a different folder. Splits now have independent selection, filters and watchers.
+- Protected directory previews, results and errors against superseded navigation. Expanded Tree requests now carry their own operation and source location.
+- Discarded previous connection rows when the next network session is unavailable. Quick search now checks the listing version and visibility options before applying background row indices.
+- Restricted watcher updates to immediate directory children and handled moves across directory boundaries.
+
+### Open reliability investigation
+
+The intermittent local-drive content changes, unexpected hidden folders, empty drive views after network access and incorrect icons reported in RC1 have no confirmed common cause. The fixes above address specific failure paths. See [RC2 validation](docs/rc2-validation.md) for test scope, measurements and limitations.
+
 ## [1.1.0]
 
 ### File operations and reliability

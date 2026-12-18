@@ -690,6 +690,15 @@ impl App {
         changed
     }
 
+    fn listing_current(&self, tab: TileId, op: u64) -> bool {
+        let current = self.tab_data_for(tab).is_some_and(|data|
+            self.state.tab_states.get(&tab).is_some_and(|ts| ts.accepts_listing(op, &data.location)));
+        if !current {
+            super::fs_sync::nav_trace("stale_listing", (tab.0, op), 0, 0);
+        }
+        current
+    }
+
     pub(crate) fn process_bg_results(&mut self, results: Vec<BgResult>) -> BgDrainInfo {
         let mut info = BgDrainInfo {
             changed: !results.is_empty(),
@@ -784,7 +793,7 @@ impl App {
                     op_id,
                     entries,
                 } => {
-                    if !self.state.tab_states.get(&tab).is_some_and(|ts| ts.last_nav_op_id == op_id)
+                    if !self.listing_current(tab, op_id)
                         || self.tab_closing.contains_key(&tab)
                         || self.pane_closing.contains_key(&tab)
                     {
@@ -802,8 +811,11 @@ impl App {
                     }
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
                         if op_id == ts.last_nav_op_id
-                            && (ts.load_state == LoadState::Loading || ts.entries.is_empty())
+                            && ts.load_state == LoadState::Loading
                         {
+                            if ts.collect_hidden {
+                                ts.partition_hidden(&mut entries, self.state.settings.show_hidden);
+                            }
                             self.file_filter_projections.remove(&tab);
                             ts.set_entries(entries.into());
                             super::fs_sync::nav_trace("preview_applied", op_id, ts.entries.len(), handled_at.elapsed().as_millis());
@@ -868,7 +880,7 @@ impl App {
                     op_id,
                     entries,
                 } => {
-                    if !self.state.tab_states.get(&tab).is_some_and(|ts| ts.last_nav_op_id == op_id)
+                    if !self.listing_current(tab, op_id)
                         || self.tab_closing.contains_key(&tab)
                         || self.pane_closing.contains_key(&tab)
                     {
@@ -886,6 +898,9 @@ impl App {
                     } else {
                         self.private_folder_entries(entries)
                     };
+                    if let Some(ts) = self.state.tab_states.get_mut(&tab).filter(|ts| ts.collect_hidden) {
+                        ts.partition_hidden(&mut entries, self.state.settings.show_hidden);
+                    }
                     let network_server = self.is_network_server_pane(tab);
                     if let Some(data) = self.tab_data_for(tab) {
                         if network_server {
@@ -1061,9 +1076,20 @@ impl App {
                     }
                     info.notify_panes.push(tab);
                 }
-                BgResult::TreeListed { tab, path, entries } => {
+                BgResult::FolderSummaryReady { tab, op, version, summary } => {
+                    if let Some(ts) = self.state.tab_states.get_mut(&tab) {
+                        if ts.pending_summary == Some((op, version)) {
+                            ts.install_summary(op, version, summary);
+                            info.notify_panes.push(tab);
+                        }
+                    }
+                }
+                BgResult::TreeListed { tab, path, entries, op, origin } => {
+                    let key = (tab, path.clone());
+                    if self.tree_loading.get(&key) != Some(&op) { continue; }
+                    self.tree_loading.remove(&key);
+                    if !self.tab_data_for(tab).is_some_and(|data| data.location == origin) { continue; }
                     let entries = self.private_folder_entries(entries);
-                    self.tree_loading.remove(&(tab, path.clone()));
                     // Arriving children push the rows below them down.
                     self.mutate_tab(tab, |ts| {
                         ts.tree.children.insert(path, entries.into());
@@ -1098,7 +1124,7 @@ impl App {
                     }
                 }
                 BgResult::DirListError { tab, op_id, error } => {
-                    if !self.state.tab_states.get(&tab).is_some_and(|state| state.last_nav_op_id == op_id)
+                    if !self.listing_current(tab, op_id)
                         || self.tab_closing.contains_key(&tab)
                         || self.pane_closing.contains_key(&tab)
                     {
@@ -1134,7 +1160,6 @@ impl App {
                             other => Some(other),
                         }
                     }).collect();
-                    let renames = directory_renames(&changes);
                     for lens in self.space_lens.values_mut() { lens.apply_fs_changes(&changes); }
                     self.nucleo.reset();
                     self.goto_index_root = None;
@@ -1164,6 +1189,12 @@ impl App {
                             }
                         }
                     }
+                    // Only immediate children belong in directory rows. Keep recursive
+                    // changes intact above for Space Lens and thumbnail invalidation.
+                    let changes: Vec<_> = changes.into_iter().filter_map(|change|
+                        direct_change(&directory, change)).collect();
+                    if changes.is_empty() { continue; }
+                    let renames = directory_renames(&changes);
                     let show_hidden = self.state.settings.show_hidden;
                     let ids: Vec<_> = self.state.tab_states.keys().copied().collect();
                     for id in ids {
@@ -1195,7 +1226,16 @@ impl App {
                         self.mutate_tab_with(id, |path| renamed_path(path, &renames), |ts| {
                             if listing {
                                 let mut entries = ts.entries.to_vec();
-                                apply(&mut entries);
+                                if ts.collect_hidden {
+                                    entries.append(&mut ts.omitted);
+                                    apply_directory_delta(&mut entries, &changes);
+                                    ts.partition_hidden(&mut entries, show_hidden);
+                                    if !background {
+                                        atlas_core::fs::list::sort_entries(&mut entries, &sort_col, &sort_dir, folder_order);
+                                    }
+                                } else {
+                                    apply(&mut entries);
+                                }
                                 ts.set_entries(entries.into());
                             }
                             for column in &mut ts.miller.columns {
@@ -1477,6 +1517,7 @@ impl App {
                     info.notify_panes.push(tab);
                 }
                 BgResult::FolderFilterResults {
+                    source,
                     tab,
                     gen,
                     query,
@@ -1490,7 +1531,12 @@ impl App {
                             && ts.search.query.trim() == query
                         {
                             ts.filter.clone_from(&query);
-                            ts.set_visible_filter_result(query, visible, counts);
+                            if ts.filter_source_current(source) {
+                                ts.set_visible_filter_result(query, visible, counts);
+                            } else {
+                                ts.visible_valid = false;
+                                ts.visible_indices();
+                            }
                             ts.search.status = atlas_model::tab::SearchStatus::Ready;
                             ts.search.error = None;
                             self.select_first_visible(tab);
@@ -1986,6 +2032,21 @@ fn renamed_path(mut path: PathBuf, renames: &DirectoryRenames) -> PathBuf {
     path
 }
 
+fn direct_change(directory: &Path, change: atlas_model::app_state::FsChange) -> Option<atlas_model::app_state::FsChange> {
+    use atlas_model::app_state::FsChange::*;
+    let direct = |path: &Path| path.parent() == Some(directory);
+    match change {
+        Rename { from, entry } => match (direct(&from), direct(&entry.path())) {
+            (true, true) => Some(Rename { from, entry }),
+            (true, false) => Some(Remove(from)),
+            (false, true) => Some(Upsert(entry)),
+            _ => None,
+        },
+        Upsert(entry) => direct(&entry.path()).then_some(Upsert(entry)),
+        Remove(path) => direct(&path).then_some(Remove(path)),
+    }
+}
+
 fn apply_directory_delta(entries: &mut Vec<atlas_model::file_entry::FileEntry>, changes: &[atlas_model::app_state::FsChange]) {
     use atlas_model::app_state::FsChange;
     let mut slots: Vec<_> = std::mem::take(entries).into_iter().map(Some).collect();
@@ -2033,6 +2094,20 @@ mod tests {
             kind: atlas_model::file_entry::FileKind::File, size: Some(bytes), modified: None,
             _is_hidden: false, _is_symlink: false, archive_root: None, recycle_info: None,
         })
+    }
+
+    #[test]
+    fn watcher_rejects_descendants_and_converts_moves_to_local_changes() {
+        use atlas_model::app_state::FsChange::*;
+        let root = std::path::Path::new("root");
+        assert!(super::direct_change(root, Upsert(entry("root/sub/foreign", 1))).is_none());
+        assert!(super::direct_change(root, Upsert(entry("other/foreign", 1))).is_none());
+        assert!(matches!(super::direct_change(root, Rename {
+            from: "root/local".into(), entry: entry("other/out", 1)
+        }), Some(Remove(_))));
+        assert!(matches!(super::direct_change(root, Rename {
+            from: "other/out".into(), entry: entry("root/local", 1)
+        }), Some(Upsert(_))));
     }
 
     #[test]

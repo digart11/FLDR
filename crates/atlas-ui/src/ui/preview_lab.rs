@@ -19,6 +19,8 @@ mod zip_docx;
 
 #[path = "preview_lab/brand_flow.rs"]
 mod brand_flow;
+#[path = "preview_lab/folder_header.rs"]
+mod folder_header;
 #[path = "preview_lab/compat.rs"]
 mod compat;
 
@@ -41,6 +43,14 @@ pub(crate) fn prepare(initial_paths: Vec<PathBuf>) -> Vec<PathBuf> {
         "ATLAS_PREVIEW_LAB requires an isolated FLDR_CONFIG_DIR"
     );
     let fixtures = directory.join("fixtures");
+    if std::env::var_os("FLDR_HEADER_LAB").is_some() {
+        std::fs::create_dir_all(fixtures.join("Empty")).unwrap();
+        for name in ["notes.pdf", "photo.jpg", "sample.rs", "archive.zip", "sound.wav",
+            "video.mp4", "tool.exe", "other", ".hidden"] {
+            std::fs::write(fixtures.join(name), []).unwrap();
+        }
+        return vec![fixtures];
+    }
     // The format matrix is prepared externally with real Office/PSD/RAR files.
     // In particular, do not replace its ZIP with the generic preview fixture.
     if std::env::var_os("ATLAS_PREVIEW_COMPAT_LAB").is_some() {
@@ -221,6 +231,10 @@ pub(crate) fn install(view: &Entity<App>, window: &mut Window, cx: &mut gpui::Ap
     }
     if std::env::var_os("ATLAS_BRAND_FLOW_LAB").is_some() {
         brand_flow::install(view, window, cx, directory);
+        return;
+    }
+    if std::env::var_os("FLDR_HEADER_LAB").is_some() {
+        folder_header::install(view, window, cx, directory);
         return;
     }
     if std::env::var_os("ATLAS_SETTINGS_PALETTE_LAB").is_some() {

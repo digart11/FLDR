@@ -17,6 +17,7 @@ pub struct MillerColumn {
     /// ctrl/shift for multi, rubber band populates `selected` set).
     pub selection: SelectionState,
     visibility: Option<ColumnVisibility>,
+    root_projection: Option<(u64, Option<usize>)>,
 }
 
 #[derive(Clone)]
@@ -39,6 +40,7 @@ impl MillerColumn {
             has_excluded_items: false,
             selection: SelectionState::default(),
             visibility: None,
+            root_projection: None,
         }
     }
 
@@ -57,6 +59,7 @@ impl MillerColumn {
             .map(|entry| entry.path().clone());
         self.entries = entries;
         self.visibility = None;
+        self.root_projection = None;
         self.selection.selected = self
             .entries
             .iter()
@@ -435,8 +438,54 @@ impl ListingTicket {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FolderSummary {
+    pub counts: [usize; 9],
+    pub hidden_files: usize,
+    pub hidden_dirs: usize,
+}
+
+pub fn category(name: &str, directory: bool) -> usize {
+    if directory { return 0; }
+    let ext = name.rsplit_once('.').and_then(|(base, ext)| (!base.is_empty()).then_some(ext));
+    match crate::file_entry::file_category(&FileKind::File, ext) {
+        "file_kind_image" => 1,
+        "file_kind_video" => 2,
+        "file_kind_audio" => 3,
+        "file_kind_document" | "file_kind_spreadsheet" | "file_kind_presentation" => 4,
+        "file_kind_archive" => 5,
+        "file_kind_code" => 6,
+        "file_kind_application" => 7,
+        _ => 8,
+    }
+}
+
+impl FolderSummary {
+    pub fn from_listing(entries: &[FileEntry], omitted: &[FileEntry]) -> Self {
+        let mut summary = Self::default();
+        for e in entries.iter().chain(omitted) {
+            summary.add(&e.name, e.kind() == FileKind::Dir, e.is_hidden() && !e.is_system());
+        }
+        summary
+    }
+
+    pub fn add(&mut self, name: &str, directory: bool, hidden: bool) {
+        self.counts[category(name, directory)] += 1;
+        if hidden {
+            if directory { self.hidden_dirs += 1; } else { self.hidden_files += 1; }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct TabState {
+    pub listing_origin: Option<(u64, Location)>,
+    pub category: Option<usize>,
+    pub hidden_override: Option<bool>,
+    pub collect_hidden: bool,
+    pub omitted: Vec<FileEntry>,
+    summary: Option<(u64, FolderSummary)>,
+    pub pending_summary: Option<(u64, u64)>,
     listing_owner: ListingOwner,
     pub listing_elapsed: Option<std::time::Duration>,
     pub group_by: GroupBy,
@@ -522,6 +571,13 @@ impl Default for TabState {
             has_excluded_items: false,
             load_state: LoadState::NotLoaded,
             listing_owner: ListingOwner::default(),
+            listing_origin: None,
+            category: None,
+            hidden_override: None,
+            collect_hidden: false,
+            omitted: Vec::new(),
+            summary: None,
+            pending_summary: None,
             last_nav_op_id: 0,
             grid_columns: 1,
             selection: SelectionState::default(),
@@ -550,6 +606,58 @@ impl Default for TabState {
 }
 
 impl TabState {
+    pub fn accepts_listing(&self, op: u64, location: &Location) -> bool {
+        op != 0 && op == self.last_nav_op_id && self.listing_origin.as_ref()
+            .is_none_or(|(id, origin)| *id != op || origin == location)
+    }
+
+    pub fn filter_source_current(&self, source: (u64, bool, bool)) -> bool {
+        self.category.is_none() && source == (self.entries_version, self.show_files, self.show_folders)
+    }
+
+    pub fn install_summary(&mut self, op: u64, version: u64, value: FolderSummary) -> bool {
+        if self.pending_summary != Some((op, version)) { return false; }
+        self.pending_summary = None;
+        if op != self.last_nav_op_id || version != self.entries_version { return false; }
+        self.summary = Some((version, value));
+        true
+    }
+
+    pub fn summary_ready(&self) -> bool {
+        self.summary.is_some_and(|(version, _)| version == self.entries_version)
+    }
+
+    pub fn folder_summary(&mut self) -> FolderSummary {
+        if let Some((version, summary)) = self.summary {
+            if version == self.entries_version { return summary; }
+        }
+        let summary = FolderSummary::from_listing(&self.entries, &self.omitted);
+        self.summary = Some((self.entries_version, summary));
+        summary
+    }
+
+    pub fn set_category(&mut self, category: Option<usize>) {
+        if self.category == category { return; }
+        self.category = category;
+        self.visible_valid = false;
+        self.selection.clear();
+    }
+
+    /// Keep omitted items out of every file-operation and quick-search index.
+    /// Only called on entries that have passed the vault visibility checks.
+    pub fn partition_hidden(&mut self, entries: &mut Vec<FileEntry>, global: bool) {
+        self.omitted.clear();
+        let show = self.hidden_override.unwrap_or(global);
+        entries.retain(|entry| {
+            if entry.is_system() { return false; }
+            if !show && entry.is_hidden() {
+                self.omitted.push(entry.clone());
+                return false;
+            }
+            true
+        });
+    }
+
     pub fn start_listing(&mut self) -> ListingTicket {
         let owner = self.listing_owner.0.insert(Arc::new(()));
         ListingTicket(Some(Arc::downgrade(owner)))
@@ -658,6 +766,21 @@ impl TabState {
         self.selection = selection.remap_by_path(&before, &after);
     }
 
+    /// The header describes the pane root. Descendant columns keep their own listings.
+    pub fn sync_miller_root(&mut self, location: &Location) {
+        let Some(column) = self.miller.columns.first_mut().filter(|c| &c.location == location) else { return };
+        let key = (self.entries_version, self.category);
+        if column.root_projection == Some(key) { return; }
+        let rows = match self.category {
+            None => self.entries.clone(),
+            Some(id) => self.entries.iter().filter(|e| category(&e.name, e.kind() == FileKind::Dir) == id)
+                .cloned().collect::<Vec<_>>().into(),
+        };
+        column.set_entries(rows);
+        column.load_state = LoadState::Loaded;
+        column.root_projection = Some(key);
+    }
+
     pub fn refresh_miller_visibility(&mut self) {
         for column in &mut self.miller.columns {
             column.refresh_visibility(&self.filter, self.show_files, self.show_folders);
@@ -676,6 +799,12 @@ impl TabState {
             (&column.selection, &column.entries)
         } else { (&self.selection, &self.entries) };
         if selection.selected.is_empty() { return Vec::new(); }
+        if let Some(id) = self.category.filter(|_| !matches!(mode, ViewMode::Tree | ViewMode::Miller)) {
+            let mut selected: Vec<_> = selection.selected.iter().copied().collect();
+            selected.sort_unstable();
+            return selected.into_iter().filter_map(|i| entries.get(i))
+                .filter(|e| category(&e.name, e.kind() == FileKind::Dir) == id).collect();
+        }
         if !matches!(mode, ViewMode::Tree | ViewMode::Miller) && selection.selected.len() >= entries.len() / 2 {
             return entries.iter().enumerate().filter_map(|(i, entry)| selection.selected.contains(&i).then_some(entry)).collect();
         }
@@ -848,6 +977,14 @@ impl TabState {
 
     pub fn begin_navigation_preserving_filter(&mut self, sticky: bool) {
         self.cancel_listing();
+        // A disconnected provider can return before assigning a new operation.
+        self.last_nav_op_id = 0;
+        self.listing_origin = None;
+        self.pending_summary = None;
+        self.category = None;
+        self.hidden_override = None;
+        self.collect_hidden = false;
+        self.omitted = Vec::new();
         let query = (sticky && self.search.active).then(|| self.search.query.clone());
         self.listing_elapsed = None;
         // A real navigation (not a watch refresh) — the next completed load should
@@ -915,7 +1052,11 @@ impl TabState {
                     counts.files_total += 1;
                 }
             }
+            let selected = self.category;
             let kind_visible = |entry: &FileEntry| {
+                if selected.is_some_and(|id| category(&entry.name, entry.kind() == FileKind::Dir) != id) {
+                    return false;
+                }
                 if matches!(entry.kind(), FileKind::Dir) {
                     show_folders
                 } else {
@@ -1017,7 +1158,9 @@ impl TabState {
             && self.visible_show_folders == self.show_folders {
             &*self.visible
         } else {
-            fresh = filter_visible_entries(&self.entries, &self.filter, self.show_files, self.show_folders).0;
+            fresh = filter_visible_entries(&self.entries, &self.filter, self.show_files, self.show_folders).0
+                .into_iter().filter(|&i| self.category.is_none_or(|id|
+                    category(&self.entries[i].name, self.entries[i].kind() == FileKind::Dir) == id)).collect::<Vec<_>>();
             &fresh
         };
         let mut rows = Vec::new();
@@ -1359,6 +1502,96 @@ mod tests {
         selection.clear();
         assert!(selection.selection_anchor.is_none());
         assert!(selection.keyboard_cursor.is_none());
+    }
+
+    #[test]
+    fn rc2_late_listing_and_search_cannot_retarget_another_pane() {
+        let mut a = TabState::default();
+        let mut b = TabState::default();
+        let local = Location::Directory("C:/local".into());
+        let unc = Location::Directory(r"\\offline\share".into());
+        b.last_nav_op_id = 3;
+        b.listing_origin = Some((3, local.clone()));
+        for id in 4..104 {
+            a.last_nav_op_id = id;
+            a.listing_origin = Some((id, unc.clone()));
+            assert!(!a.accepts_listing(id, &local));
+            assert!(!b.accepts_listing(id, &unc));
+            assert!(!a.accepts_listing(id - 1, &unc));
+            a.begin_navigation();
+            assert!(!a.accepts_listing(id, &unc));
+            assert!(b.accepts_listing(3, &local));
+        }
+        b.set_entries(vec![entry("one", FileKind::File), entry("two", FileKind::File)].into());
+        let source = (b.entries_version, true, true);
+        b.set_entries(vec![entry("two", FileKind::File)].into());
+        assert!(!b.filter_source_current(source));
+    }
+
+    #[test]
+    fn rc2_stale_summary_and_selection_across_views() {
+        use crate::settings::ViewMode;
+        let mut tab = TabState::default();
+        tab.last_nav_op_id = 8;
+        tab.pending_summary = Some((8, tab.entries_version));
+        let version = tab.entries_version;
+        let names = ["dir", "p.jpg", "v.mp4", "a.wav", "d.docx", "z.zip", "c.rs", "app.exe", "unknown"];
+        tab.set_entries(names.iter().enumerate().map(|(i, name)|
+            entry(name, if i == 0 { FileKind::Dir } else { FileKind::File })).collect::<Vec<_>>().into());
+        assert!(!tab.install_summary(8, version, FolderSummary::default()));
+        assert_eq!(tab.folder_summary().counts, [1; 9]);
+        let location = Location::Directory("dir".into());
+        tab.miller.columns.push(MillerColumn::new(location.clone()));
+        tab.set_category(Some(1));
+        tab.selection.selected.insert(1);
+        for mode in [ViewMode::Details, ViewMode::List, ViewMode::Grid] {
+            assert_eq!(tab.selected_entries(&mode)[0].name.as_str(), "p.jpg");
+        }
+        tab.selection.clear();
+        tab.selection.selected.insert(0);
+        assert_eq!(tab.selected_entries(&ViewMode::Tree)[0].name.as_str(), "p.jpg");
+        tab.sync_miller_root(&location);
+        tab.miller.columns[0].selection.selected.insert(0);
+        assert_eq!(tab.selected_entries(&ViewMode::Miller)[0].name.as_str(), "p.jpg");
+        tab.set_category(None);
+        tab.sync_miller_root(&location);
+        assert_eq!(tab.miller.columns[0].entries.len(), names.len());
+        assert_eq!(tab.visible_indices().len(), names.len());
+    }
+
+    #[test]
+    fn rc2_summary_filter_visibility_and_mutations() {
+        let mut tab = TabState::default();
+        assert_eq!(tab.folder_summary(), FolderSummary::default());
+        let mut hidden = entry(".private", FileKind::Dir);
+        // Construct a hidden child just as the native enumerator does.
+        hidden = FileEntry::from(crate::file_entry::FileEntryData {
+            name: hidden.name.clone(), path: hidden.path(), kind: FileKind::Dir, size: None,
+            modified: None, _is_hidden: true, _is_symlink: false, archive_root: None, recycle_info: None,
+        });
+        let mut rows = vec![entry("a.JPG", FileKind::File), hidden, entry("a.rs", FileKind::File),
+            entry("found.000", FileKind::Dir).with_native_metadata(6, 0)];
+        tab.partition_hidden(&mut rows, false);
+        tab.set_entries(rows.into());
+        let summary = tab.folder_summary();
+        assert_eq!(summary.hidden_dirs, 1);
+        assert_eq!(summary.counts, [1,1,0,0,0,0,1,0,0]);
+        assert_eq!(tab.entries.len(), 2);
+        tab.selection.selected.insert(0);
+        tab.set_category(Some(6));
+        assert!(tab.selection.selected.is_empty());
+        assert_eq!(tab.visible_indices(), &[1]);
+        tab.filter = "jpg".into();
+        assert!(tab.visible_indices().is_empty());
+        assert_eq!(summary, tab.folder_summary());
+        tab.hidden_override = Some(true);
+        let mut rows = std::mem::take(&mut tab.omitted);
+        rows.push(entry("a.pdf", FileKind::File));
+        tab.partition_hidden(&mut rows, false);
+        tab.set_entries(rows.into());
+        assert_eq!(tab.folder_summary().counts, [1,0,0,0,1,0,0,0,0]);
+        tab.begin_navigation();
+        assert_eq!((tab.category, tab.hidden_override), (None, None));
     }
 
     fn entry(name: &str, kind: FileKind) -> FileEntry {

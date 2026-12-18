@@ -72,8 +72,16 @@ impl App {
             let collapsed = tab.collapsed_groups.clone();
             let visibility = (tab.show_files, tab.show_folders);
             let is_branch = tab.is_branch_view;
+            let miller_root = (tab.view_mode == ViewMode::Miller && self.state.settings.folder_header)
+                .then(|| tab.location.clone());
             if let Some(state) = self.state.tab_states.get_mut(&pane_id) {
                 state.is_branch_view = is_branch;
+                if state.search.active && state.search.recursive {
+                    state.set_category(None);
+                }
+                if state.collect_hidden && state.load_state == atlas_model::tab::LoadState::Loaded {
+                    if let Some(root) = miller_root.as_ref() { state.sync_miller_root(root); }
+                }
                 state.set_visibility(visibility.0, visibility.1);
                 state.set_grouping(mode, collapsed);
                 state.refresh_miller_visibility();
@@ -155,6 +163,7 @@ impl App {
                     app.network_drop(pane_id, drag, cx);
                 }))
             })
+            .children(self.directory_header(pane_id, cx))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .child(div().flex_none().h(reserve)).into_any_element()
     }

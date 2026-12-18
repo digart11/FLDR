@@ -78,7 +78,10 @@ pub enum BgResult {
         entries: Vec<FileEntry>,
         has_excluded_items: bool,
     },
+    FolderSummaryReady { tab: TabId, op: u64, version: u64, summary: crate::tab::FolderSummary },
     TreeListed {
+        op: u64,
+        origin: crate::location::Location,
         tab: TabId,
         path: PathBuf,
         entries: Vec<FileEntry>,
@@ -159,6 +162,7 @@ pub enum BgResult {
     /// Fuzzy-filtering a large already-listed folder runs off the UI thread.
     /// `gen` drops results from a query the user has already extended/replaced.
     FolderFilterResults {
+        source: (u64, bool, bool),
         tab: TabId,
         gen: u64,
         query: String,

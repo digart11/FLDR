@@ -160,6 +160,11 @@ impl App {
                 a.notify_pane(t, c);
             })));
         }
+        if self.state.settings.folder_header {
+            if let Some(summary) = l.summary {
+                body = body.child(self.folder_strip(t, self.network_label(&id, &path), None, summary, c));
+            }
+        }
         let mut header = h_flex().gap_1().text_color(muted);
         for (col, label) in [(0, "Name"), (1, "Size"), (2, "Modified")] {
             let arrow = if col != l.sort.0 {
@@ -614,6 +619,8 @@ fn remote_marquee_counts_restore_and_refresh() {
     state.tabs.insert(
         tab,
         Listing {
+            original: Arc::default(),
+            summary: None,
             op: 1,
             epoch: 1,
             rows: Arc::new(rows),

@@ -453,6 +453,7 @@ impl App {
         let ts = self.state.tab_states.entry(tab_id).or_default();
         ts.load_state = LoadState::Loading;
         ts.last_nav_op_id = op_id;
+        ts.listing_origin = Some((op_id, atlas_model::location::Location::Remote { id: id.clone(), path: path.clone() }));
         let _ = self.cloud_tx.send(CloudCmd::ListRemote {
             tab: tab_id,
             op_id,

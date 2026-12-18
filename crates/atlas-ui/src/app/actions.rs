@@ -139,6 +139,9 @@ impl App {
                     self.state.settings.show_hidden = !self.state.settings.show_hidden;
                     atlas_core::util::config::save_settings(&self.state.settings);
                     let tab_id = self.state.focused_tile;
+                    if let Some(ts) = self.state.tab_states.get_mut(&tab_id) {
+                        ts.hidden_override = None;
+                    }
                     if let Some(tab_data) = self.tab_data_for(tab_id) {
                         let loc = tab_data.location.clone();
                         let col = tab_data.sort_col.clone();
@@ -1897,7 +1900,7 @@ impl App {
 
         if !recursive {
             self.restore_search_original_entries(tile);
-            let Some((generation, entries, show_files, show_folders)) =
+            let Some((generation, entries, show_files, show_folders, version)) =
                 self.state.tab_states.get_mut(&tile).map(|ts| {
                     ts.search.generation = ts.search.generation.wrapping_add(1);
                     ts.search.status = atlas_model::tab::SearchStatus::Searching;
@@ -1907,6 +1910,7 @@ impl App {
                         ts.entries.clone(),
                         ts.show_files,
                         ts.show_folders,
+                        ts.entries_version,
                     )
                 })
             else {
@@ -1921,6 +1925,7 @@ impl App {
                     show_folders,
                 );
                 let _ = tx.send(atlas_model::app_state::BgResult::FolderFilterResults {
+                    source: (version, show_files, show_folders),
                     tab: tile,
                     gen: generation,
                     query,

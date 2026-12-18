@@ -73,6 +73,40 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "manual warm directory benchmark"]
+async fn rc_listing_benchmark() {
+    use std::time::Instant;
+    let path = std::env::current_exe().unwrap().parent().unwrap().to_owned();
+    let mut state = atlas_model::tab::TabState::default();
+    for _ in 0..8 {
+        state.begin_navigation();
+        let start = Instant::now();
+        let enabled = std::env::var_os("FLDR_BENCH_HEADER").is_some();
+        let mut entries = list_dir(&path, enabled, SortColumn::Name, SortDir::Asc, FolderOrder::FoldersFirst).await.unwrap();
+        if enabled { state.partition_hidden(&mut entries, false); }
+        state.set_entries(entries.into());
+        let listed = start.elapsed();
+        if enabled { std::hint::black_box(state.folder_summary()); }
+        let count = state.visible_indices().len();
+        let first = start.elapsed();
+        state.filter = "rs".into();
+        std::hint::black_box(state.visible_indices());
+        let filtered = start.elapsed();
+        for _ in 0..1000 {
+            if enabled { std::hint::black_box(state.folder_summary()); }
+            std::hint::black_box(state.visible_indices());
+        }
+        let cached = start.elapsed();
+        state.filter.clear();
+        state.set_category(Some(8));
+        std::hint::black_box(state.visible_indices());
+        println!("rows={count} list={listed:?} first={first:?} filter={:?} cached1000={:?} category={:?}", filtered-first, cached-filtered, start.elapsed()-cached);
+    }
+    std::thread::sleep(std::time::Duration::from_secs(4));
+}
+
 pub async fn list_dir(
     path: &Path,
     show_hidden: bool,
@@ -692,6 +726,53 @@ mod tests {
         sort_entries(&mut entries, &SortColumn::Name, &SortDir::Asc, false);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["alpha", "midway", "zeta"]);
+    }
+
+    #[tokio::test]
+    async fn rc2_overlapping_local_requests_and_delayed_offline_provider() {
+        use atlas_model::{location::Location, tab::TabState};
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join("old.txt"), b"old").unwrap();
+        std::fs::write(b.path().join("new.png"), b"new").unwrap();
+        let old = Location::Directory(a.path().into());
+        let current = Location::Directory(b.path().into());
+        let offline = Location::Directory(r"\\offline\share".into());
+        let mut pane = TabState::default();
+        let mut split = TabState::default();
+        split.last_nav_op_id = 9;
+        split.listing_origin = Some((9, old.clone()));
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let path = a.path().to_owned();
+        let delayed = tokio::spawn(async move {
+            let rows = list_dir(&path, false, SortColumn::Name, SortDir::Asc, true).await.unwrap();
+            gate.await.unwrap();
+            rows
+        });
+        pane.last_nav_op_id = 1;
+        pane.listing_origin = Some((1, old.clone()));
+        tokio::task::yield_now().await;
+        pane.begin_navigation();
+        pane.last_nav_op_id = 2;
+        pane.listing_origin = Some((2, offline.clone()));
+        // Hold an unavailable provider's completion until local enumeration finishes.
+        let (fail, unavailable) = tokio::sync::oneshot::channel();
+        pane.begin_navigation();
+        pane.last_nav_op_id = 3;
+        pane.listing_origin = Some((3, current.clone()));
+        let rows = list_dir(b.path(), false, SortColumn::Name, SortDir::Asc, true).await.unwrap();
+        assert!(pane.accepts_listing(3, &current));
+        pane.set_entries(rows.into());
+        release.send(()).unwrap();
+        fail.send((2, std::io::ErrorKind::TimedOut)).unwrap();
+        let stale = delayed.await.unwrap();
+        assert!(!pane.accepts_listing(1, &current));
+        assert!(!pane.accepts_listing(unavailable.await.unwrap().0, &current));
+        assert!(split.accepts_listing(9, &old));
+        split.set_entries(stale.into());
+        pane.selection.selected.insert(0);
+        assert_eq!(pane.selected_entries(&atlas_model::settings::ViewMode::Details)[0].path(), b.path().join("new.png"));
+        assert_eq!(split.entries[0].path(), a.path().join("old.txt"));
     }
 
     #[tokio::test]
