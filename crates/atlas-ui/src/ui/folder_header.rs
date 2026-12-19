@@ -49,6 +49,14 @@ impl App {
             Location::Remote { path, .. } => (path.rsplit('/').next().filter(|v| !v.is_empty()).unwrap_or("/").into(), None),
             _ => return None,
         };
+        let folder_icon = match &data.location {
+            Location::Directory(path) => {
+                let reference = App::file_icon_ref_for_path(path.clone(), true);
+                self.maybe_request_file_icon(&reference);
+                Some(reference)
+            }
+            _ => None,
+        };
         let ts = self.state.tab_states.get_mut(&pane)?;
         if ts.load_state != LoadState::Loaded || (ts.search.active && ts.search.recursive) { return None; }
         if ts.entries.len() + ts.omitted.len() >= 4096 && !ts.summary_ready() {
@@ -66,6 +74,7 @@ impl App {
             return None;
         }
         let summary = ts.folder_summary();
+        drop(folder_icon);
         Some(self.folder_strip(pane, name, size, summary, cx))
     }
 
@@ -81,20 +90,30 @@ impl App {
         let total: usize = summary.counts.iter().sum();
         let dirs = summary.counts[0];
         let files = total - dirs;
-        let detail = format!("{dirs} folder{} · {files} file{}{}",
-            if dirs == 1 { "" } else { "s" }, if files == 1 { "" } else { "s" },
-            size.map_or_else(String::new, |v| format!(" · {v}")));
+        let hidden = summary.hidden_files + summary.hidden_dirs;
+        let size_detail = match size {
+            Some(v) => format!(" \u{00b7} {v} total"),
+            None if !network && summary.unknown_file_sizes == 0 =>
+                format!(" \u{00b7} {} in files",
+                    atlas_core::util::display::format_size(summary.direct_file_bytes)),
+            _ => String::new(),
+        };
+        let detail = format!("{dirs} folder{} \u{00b7} {files} file{}{}{}",
+            if dirs == 1 { "" } else { "s" },
+            if files == 1 { "" } else { "s" },
+            if hidden > 0 { format!(" \u{00b7} {hidden} hidden") } else { String::new() },
+            size_detail);
         let windows = is_windows_theme(&self.state.profiles.active().theme);
-        let mut controls = h_flex().id(("folder-categories", pane.0)).gap_1()
+        let mut controls = h_flex().id(("folder-categories", pane.0)).gap_2()
             .flex_none().whitespace_nowrap();
-        let mut bar = h_flex().w_full().flex_none().h(px(2.)).bg(border);
+        let mut bar = h_flex().w_full().flex_none().h(px(3.)).gap(px(3.));
         for (id, (label, color)) in CATEGORIES.into_iter().enumerate() {
             let count = summary.counts[id];
             if count == 0 { continue; }
             let tint = gpui::rgb_to_hsla(rgb(color));
-            bar = bar.child(div().flex_none().h_full().w(relative(count as f32 / total as f32)).bg(tint));
+            bar = bar.child(div().h_full().flex_grow(count as f32).flex_basis(px(0.)).min_w_0().rounded_full().bg(tint));
             controls = controls.child(h_flex().id(SharedString::from(format!("category-{}-{id}", pane.0)))
-                .flex_none().gap_1().px_2().h(px(24.)).rounded_md().border_1()
+                .flex_none().gap_2().px_3().h(px(28.)).rounded_full().border_1()
                 .border_color(if active == Some(id) { tint } else { border })
                 .when(active == Some(id), |el| el.bg(tint.opacity(0.16)))
                 .cursor_pointer().hover(move |el| el.bg(tint.opacity(0.2)))
@@ -106,14 +125,20 @@ impl App {
                 })));
         }
         let hidden = summary.hidden_files + summary.hidden_dirs;
-        let row = h_flex().h(px(42.)).w_full().min_w_0().overflow_hidden().gap_2().px_2()
+        let row = h_flex().h(px(44.)).w_full().min_w_0().overflow_hidden().gap_3().px_3()
             .text_xs().text_color(fg).whitespace_nowrap()
-            .child(theme_icon(AtlasIcon::Folder, 18., fg, windows))
-            .child(v_flex().flex_1().min_w(px(115.)).overflow_hidden()
-                .child(div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+            .child(match self.tab_data_for(pane).map(|d| &d.location) {
+                Some(Location::Directory(path)) => {
+                    let reference = App::file_icon_ref_for_path(path.clone(), true);
+                    self.file_icon(&reference).element(32., fg).into_any_element()
+                }
+                _ => theme_icon(AtlasIcon::Folder, 32., fg, windows).into_any_element(),
+            })
+            .child(v_flex().flex_1().min_w(px(230.)).overflow_hidden()
+                .child(div().truncate().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
                 .child(div().truncate().text_color(muted).child(detail)))
             .when(active.is_some(), |el| el.child(div().id(("category-all", pane.0)).flex_none()
-                .cursor_pointer().rounded_md().px_1().bg(accent).text_color(t.accent_foreground)
+                .cursor_pointer().rounded_full().px_2().bg(accent).text_color(t.accent_foreground)
                 .child(format!("{} ×", active.map_or("All", |id| CATEGORIES[id].0)))
                 .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Show all categories").build(window, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| {
@@ -121,9 +146,9 @@ impl App {
                     app.header_click(pane, op, active, cx);
                 }))))
             .when(hidden > 0, |el| el.child(h_flex().id(("folder-hidden", pane.0)).flex_none()
-                .cursor_pointer().gap_1().rounded_md().px_1().h(px(24.))
+                .cursor_pointer().gap_1().rounded_full().px_2().h(px(28.))
                 .when(showing, |el| el.bg(fg.opacity(0.12)))
-                .child(theme_icon(AtlasIcon::Eye, 14., fg, windows)).child(hidden.to_string())
+                .child(theme_icon(AtlasIcon::Eye, 16., fg, windows))
                 .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(format!(
                     "{} hidden files · {} hidden folders · System items excluded",
                     summary.hidden_files, summary.hidden_dirs)).build(window, cx))
@@ -132,7 +157,7 @@ impl App {
                     app.header_click(pane, op, None, cx);
                 }))))
             .child(CategoryStrip { pane, controls: controls.into_any_element() });
-        v_flex().flex_none().h(px(44.)).w_full().min_w_0().bg(fg.opacity(0.035))
+        v_flex().flex_none().w_full().min_w_0().px_2().py_1().gap_1().bg(fg.opacity(0.025))
             .child(row).child(bar).into_any_element()
     }
 

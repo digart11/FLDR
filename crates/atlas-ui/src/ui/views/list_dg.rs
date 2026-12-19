@@ -1045,6 +1045,7 @@ impl App {
                 PANE_CRUMBS_TIMINGS,
                 crumb_strip,
             ))
+        .children(self.directory_header(pane_id, cx))
             .children(parent_entry)
             .child(
                 v_flex()
@@ -1327,6 +1328,7 @@ impl App {
             PANE_CRUMBS_TIMINGS,
             crumb_strip,
         ))
+        .children(self.directory_header(pane_id, cx))
         .children(parent_entry)
         .child(timed_layout_region(
             "pane.viewport",

@@ -163,7 +163,7 @@ impl App {
                     app.network_drop(pane_id, drag, cx);
                 }))
             })
-            .children(self.directory_header(pane_id, cx))
+
             .child(div().flex_1().min_h_0().w_full().child(content))
             .child(div().flex_none().h(reserve)).into_any_element()
     }
@@ -578,6 +578,7 @@ impl App {
             PANE_CRUMBS_TIMINGS,
             crumb_strip,
         ))
+        .children(self.directory_header(pane_id, cx))
         .child(timed_layout_region(
             "pane.details_header",
             PANE_DETAILS_HEADER_TIMINGS,

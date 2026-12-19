@@ -1701,6 +1701,7 @@ impl App {
             el.on_prepaint_child(zone_recorder(pane_id, &zone_view))
         })
         .child(crumb_strip)
+        .children(self.directory_header(pane_id, cx))
         .child(keyboard_layer)
         .into_any_element()
     }

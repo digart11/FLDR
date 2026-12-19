@@ -443,6 +443,8 @@ pub struct FolderSummary {
     pub counts: [usize; 9],
     pub hidden_files: usize,
     pub hidden_dirs: usize,
+    pub direct_file_bytes: u64,
+    pub unknown_file_sizes: usize,
 }
 
 pub fn category(name: &str, directory: bool) -> usize {
@@ -465,6 +467,14 @@ impl FolderSummary {
         let mut summary = Self::default();
         for e in entries.iter().chain(omitted) {
             summary.add(&e.name, e.kind() == FileKind::Dir, e.is_hidden() && !e.is_system());
+            if e.kind() != FileKind::Dir {
+                match e.size() {
+                    Some(bytes) => {
+                        summary.direct_file_bytes = summary.direct_file_bytes.saturating_add(bytes);
+                    }
+                    None => summary.unknown_file_sizes += 1,
+                }
+            }
         }
         summary
     }

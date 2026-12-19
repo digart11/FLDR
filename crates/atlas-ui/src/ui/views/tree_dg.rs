@@ -1413,6 +1413,7 @@ impl App {
             pane_id,
         )
         .child(crumb_strip)
+        .children(self.directory_header(pane_id, cx))
         .child(self.transition_viewport(pane_id, body))
         .into_any_element()
     }
