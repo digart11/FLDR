@@ -26,12 +26,28 @@ pub(crate) struct Request {
 
 impl Request {
     pub fn parse(args: &[PathBuf]) -> Option<Self> {
-        let [flag, path] = args else { return None };
-        let select = flag == Path::new("--select");
-        if !select && flag != Path::new("--open-folder") {
-            return None;
-        }
-        Self::new(std::path::absolute(path).ok()?, select)
+        // Windows removes the quotes in /select,"C:\some file". Split only
+        // the switch prefix, never commas or whitespace inside the filename.
+        let path = match args {
+            [flag, path] if flag == Path::new("--open-folder") => {
+                return Self::new(std::path::absolute(path).ok()?, false);
+            }
+            [flag, path] if flag == Path::new("--select")
+                || flag.as_os_str().eq_ignore_ascii_case("/select")
+                || flag.as_os_str().eq_ignore_ascii_case("/select,") => path.clone(),
+            [arg] => {
+                let raw = arg.as_os_str();
+                let prefix = b"/select,";
+                if !raw.as_encoded_bytes().get(..prefix.len())?.eq_ignore_ascii_case(prefix) {
+                    return None;
+                }
+                // The prefix is ASCII. Preserve the original UTF-16 suffix.
+                OsString::from_wide(&raw.encode_wide().skip(prefix.len()).collect::<Vec<_>>()).into()
+            }
+            _ => return None,
+        };
+        if path.as_os_str().is_empty() { return None; }
+        Self::new(std::path::absolute(path).ok()?, true)
     }
 
     fn new(path: PathBuf, select: bool) -> Option<Self> {
@@ -54,11 +70,12 @@ impl Request {
     }
 
     pub fn forward(&self, runtime: &Handle) -> bool {
-        runtime.block_on(async { matches!(timeout(WAIT, self.send()).await, Ok(Ok(1))) })
+        let Ok(name) = folder_pipe_name() else { return false };
+        runtime.block_on(async { matches!(timeout(WAIT, self.send(&name)).await, Ok(Ok(1))) })
     }
 
-    async fn send(&self) -> io::Result<u8> {
-        let mut client = ClientOptions::new().open(folder_pipe_name()?)?;
+    async fn send(&self, name: &str) -> io::Result<u8> {
+        let mut client = ClientOptions::new().open(name)?;
         if !verify_folder_peer(&client, true) {
             return Ok(0);
         }
@@ -115,7 +132,6 @@ impl Request {
                     if app.vault.is_some()
                         || app.waiting_for_moved_tab
                         || app.close_after_tab_transfer
-                        || self.selection.is_some() && app.pending_select.is_some()
                     {
                         return false;
                     }
@@ -124,14 +140,14 @@ impl Request {
                         .tab_data_for(current)
                         .and_then(|tab| tab.location.fs_dir())
                         == Some(&self.folder);
-                    if !same || self.selection.is_some() {
-                        app.new_tab_with_path(current, self.folder);
-                        let id = app.state.focused_tile;
-                        if id == current {
+                    if let Some(path) = self.selection {
+                        if !app.open_reveal(self.folder, path, cx) {
                             return false;
                         }
-                        if let Some(path) = self.selection {
-                            app.pending_select = Some((id, path));
+                    } else if !same {
+                        app.new_tab_with_path(current, self.folder);
+                        if app.state.focused_tile == current {
+                            return false;
                         }
                     }
                     window.activate();
@@ -143,21 +159,26 @@ impl Request {
     }
 }
 
-pub(crate) fn listen(runtime: &Handle, cx: &mut GpuiApp) {
-    let Ok(name) = folder_pipe_name() else { return };
-    let (tx, rx) = flume::bounded::<(Request, tokio::sync::oneshot::Sender<bool>)>(1);
+type Handoff = (Request, tokio::sync::oneshot::Sender<bool>);
+
+fn start_listener(runtime: &Handle, name: String) -> io::Result<flume::Receiver<Handoff>> {
+    let (tx, rx) = flume::bounded::<Handoff>(1);
+    let mut options = ServerOptions::new();
+    options.first_pipe_instance(true).reject_remote_clients(true);
+    let mut listener = {
+        let _guard = runtime.enter();
+        options.create(&name)?
+    };
+    options.first_pipe_instance(false);
     runtime.spawn(async move {
-        let mut options = ServerOptions::new();
-        options
-            .first_pipe_instance(true)
-            .reject_remote_clients(true);
-        let Ok(mut server) = options.create(&name) else {
-            return;
-        };
         loop {
-            if server.connect().await.is_err() {
+            if listener.connect().await.is_err() {
                 break;
             }
+            // Keep the name owned and a fresh instance listening while the
+            // connected stream is in use. Its buffered EOF belongs to one peer.
+            let Ok(next) = options.create(&name) else { break };
+            let mut server = std::mem::replace(&mut listener, next);
             let _ = timeout(WAIT, async {
                 if let Ok(Some(request)) = Request::read(&mut server).await {
                     let (reply, accepted) = tokio::sync::oneshot::channel();
@@ -169,11 +190,13 @@ pub(crate) fn listen(runtime: &Handle, cx: &mut GpuiApp) {
                 }
             })
             .await;
-            if server.disconnect().is_err() {
-                break;
-            }
         }
     });
+    Ok(rx)
+}
+
+pub(crate) fn listen(runtime: &Handle, cx: &mut GpuiApp) {
+    let Ok(rx) = folder_pipe_name().and_then(|name| start_listener(runtime, name)) else { return };
     cx.spawn(async move |cx| {
         while let Ok((request, reply)) = rx.recv_async().await {
             if !reply.is_closed() {
@@ -182,4 +205,58 @@ pub(crate) fn listen(runtime: &Handle, cx: &mut GpuiApp) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_switches_preserve_the_entire_target() {
+        let file = PathBuf::from(r"C:\Folder Name\中文 🗂, 50% & #.zip");
+        for args in [
+            vec!["--select".into(), file.clone()],
+            vec!["/select,".into(), file.clone()],
+            vec!["/SELECT".into(), file.clone()],
+            vec![format!("/SeLeCt,{}", file.display()).into()],
+        ] {
+            let request = Request::parse(&args).unwrap();
+            assert_eq!(request.folder, file.parent().unwrap());
+            assert_eq!(request.selection.as_ref(), Some(&file));
+        }
+        let mut arg = OsString::from("/select,");
+        let mut raw = OsString::from(r"C:\test\");
+        raw.push(OsString::from_wide(&[0xd800, 65]));
+        arg.push(&raw);
+        assert_eq!(Request::parse(&[arg.into()]).unwrap().selection, Some(PathBuf::from(raw)));
+    }
+
+    #[tokio::test]
+    async fn reveal_pipe_forwards_successive_requests_without_losing_the_item() {
+        let name = format!(r"\\.\pipe\FLDR.RevealTest.{}", std::process::id());
+        let rx = start_listener(&Handle::current(), name.clone()).unwrap();
+        for arg in [r"/select,C:\folder\猫, # 1.txt", r"/select,C:\folder\second.txt", r"/select,C:\other\a.zip"] {
+            let request = Request::parse(&[arg.into()]).unwrap();
+            let receive = async {
+                let (received, reply) = rx.recv_async().await.unwrap();
+                assert_eq!(received.folder, request.folder);
+                assert_eq!(received.selection, request.selection);
+                reply.send(true).unwrap();
+            };
+            let result = timeout(WAIT, async { tokio::join!(request.send(&name), receive) }).await.unwrap();
+            assert_eq!(result.0.unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn reveal_never_infers_an_item_from_a_folder_verb() {
+        let request = Request::parse(&["--open-folder".into(), r"C:\Downloads\.".into()]).unwrap();
+        assert_eq!(request.folder, Path::new(r"C:\Downloads"));
+        assert_eq!(request.selection, None);
+        assert!(Request::parse(&["/select,".into()]).is_none());
+        assert!(Request::parse(&["--select".into(), "".into()]).is_none());
+        assert!(Request::parse(&["--select".into(), r"C:\".into()]).is_none());
+        assert!(Request::parse(&[r"C:\Downloads".into()]).is_none());
+        assert!(Request::parse(&["--select".into(), "a".into(), "b".into()]).is_none());
+    }
 }

@@ -115,7 +115,7 @@ impl App {
             .state
             .tab_states
             .get(&pane_id)
-            .is_some_and(|ts| ts.selection.scroll_to_selected);
+            .is_some_and(|ts| ts.selection.scroll_to_selected && !ts.reveal_after_layout);
         if should_scroll_selected
             && self.scroll_keyboard_selection(pane_id)
         {
@@ -155,6 +155,31 @@ impl App {
             ViewMode::Tree => self.render_tree_view_dg(pane_id, window, cx),
             ViewMode::Details => self.render_details_view_dg(pane_id, window, cx),
         };
+        // A new pane has no measurements yet. A late folder summary also
+        // changes the viewport (and the number of rows per List column).
+        if let Some(state) = self.state.tab_states.get_mut(&pane_id).filter(|state|
+            state.reveal_after_layout && state.pending_summary.is_none()) {
+            state.reveal_after_layout = false;
+            let view = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = view.update(cx, |app, cx| {
+                    if !app.state.tab_states.get(&pane_id).is_some_and(|s| s.selection.scroll_to_selected) {
+                        return;
+                    }
+                    let applied = if app.tab_data_for(pane_id).is_some_and(|tab| tab.view_mode == ViewMode::List) {
+                        app.scroll_selected_into_view(pane_id, gpui::ScrollStrategy::Center)
+                    } else {
+                        app.scroll_keyboard_selection(pane_id)
+                    };
+                    if applied {
+                        if let Some(state) = app.state.tab_states.get_mut(&pane_id) {
+                            state.selection.scroll_to_selected = false;
+                        }
+                    }
+                    app.notify_pane(pane_id, cx);
+                });
+            });
+        }
         let width = self.state.tab_states.get(&pane_id).map_or(640., |s| s.last_pane_width);
         let reserve = crate::ui::status_layout::clearance(width, window, self.state.focused_tile == pane_id);
         v_flex().size_full().min_h_0()

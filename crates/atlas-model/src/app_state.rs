@@ -45,6 +45,7 @@ pub enum BgResult {
     TabWatcherReleased { tab: TabId, operation: u64 },
     VolumeSnapshot(Vec<(PathBuf, u32)>),
     StartupFileParent { tab: TabId, op_id: u64, path: PathBuf },
+    RevealEntry { tab: TabId, op_id: u64, path: PathBuf, entry: Option<FileEntry> },
     FolderCompared { generation: u64, result: crate::folder_compare::Comparison },
     PreviewDelayElapsed { tab: TabId, request: crate::preview_cache::PreviewRequest, generation: u64 },
     DirListTiming { tab: crate::pane::TabId, op_id: u64, elapsed: std::time::Duration },

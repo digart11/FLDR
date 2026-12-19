@@ -490,6 +490,9 @@ impl FolderSummary {
 #[derive(Clone)]
 pub struct TabState {
     pub listing_origin: Option<(u64, Location)>,
+    /// External file selection belongs to this tab across preview and refresh operations.
+    pub pending_reveal: Option<std::path::PathBuf>,
+    pub reveal_after_layout: bool,
     pub category: Option<usize>,
     pub hidden_override: Option<bool>,
     pub collect_hidden: bool,
@@ -582,6 +585,8 @@ impl Default for TabState {
             load_state: LoadState::NotLoaded,
             listing_owner: ListingOwner::default(),
             listing_origin: None,
+            pending_reveal: None,
+            reveal_after_layout: false,
             category: None,
             hidden_override: None,
             collect_hidden: false,
@@ -990,6 +995,8 @@ impl TabState {
         // A disconnected provider can return before assigning a new operation.
         self.last_nav_op_id = 0;
         self.listing_origin = None;
+        self.pending_reveal = None;
+        self.reveal_after_layout = false;
         self.pending_summary = None;
         self.category = None;
         self.hidden_override = None;

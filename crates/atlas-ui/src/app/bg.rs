@@ -708,6 +708,27 @@ impl App {
         let mut results = results.into_iter().peekable();
         let mut refresh_after_drain = std::collections::HashSet::new();
         while let Some(mut result) = results.next() {
+            // A file can land before the existing watcher delivers its update.
+            // Feed a verified cache miss through the normal delta path once.
+            let mut checked_reveal = None;
+            if let BgResult::RevealEntry { tab, op_id, path, entry } = result {
+                if !self.listing_current(tab, op_id) || !self.state.tab_states.get(&tab)
+                    .is_some_and(|state| state.pending_reveal.as_ref() == Some(&path)) {
+                    continue;
+                }
+                info.notify_panes.push(tab);
+                let Some(entry) = entry.filter(|entry| !entry.is_hidden() && !entry.is_system()
+                    && !self.state.tab_states[&tab].entries.iter().any(|e| e.matches_path(&path))) else {
+                    self.resolve_reveal(tab, false);
+                    continue;
+                };
+                let Some(directory) = path.parent() else { continue };
+                checked_reveal = Some(tab);
+                result = BgResult::FsChanges {
+                    directory: directory.to_owned(),
+                    changes: vec![atlas_model::app_state::FsChange::Upsert(entry)],
+                };
+            }
             if let BgResult::FsChanges { directory, changes } = &mut result {
                 #[cfg(windows)]
                 crate::delete_diagnostics::watcher(directory, changes.len());
@@ -1009,6 +1030,7 @@ impl App {
                             // selection (no preserved path, no pending_select match) →
                             // select the first entry so a folder is never entered "blind".
                             if fresh_navigation
+                                && ts.pending_reveal.is_none()
                                 && ts.selection.selected.is_empty()
                                 && !ts.entries.is_empty()
                             {
@@ -1025,6 +1047,7 @@ impl App {
                             self.spawn_miller_list(tab, location);
                         }
                     }
+                    self.resolve_reveal(tab, true);
                     // Borrow of tab_states released — safe to request icons.
                     if self.state.tab_states.get(&tab).is_some_and(|ts| op_id == ts.last_nav_op_id && ts.search.active && !ts.search.query.is_empty()) {
                         self.refresh_search_in_place(tab);
@@ -1100,6 +1123,7 @@ impl App {
                     self.accept_folder_comparison(generation, result);
                     info.changed = true;
                 }
+                BgResult::RevealEntry { .. } => unreachable!("handled before watcher deltas"),
                 BgResult::StartupFileParent { tab, op_id, path } => {
                     if self.tab_closing.contains_key(&tab) || self.pane_closing.contains_key(&tab) {
                         continue;
@@ -1107,6 +1131,12 @@ impl App {
                     if self.state.tab_states.get(&tab).is_some_and(|ts| ts.last_nav_op_id == op_id) {
                         let folder_views = atlas_core::util::config::folder_view_prefs(self.state.profiles.active());
                         if let Some(Tile::Pane(pane)) = self.state.pane_tree.tiles.get_mut(tab) {
+                            // The explicit startup path was a file. Preserve it before
+                            // replacing the pane's location with its parent directory.
+                            #[cfg(windows)]
+                            if let Some(state) = self.state.tab_states.get_mut(&tab) {
+                                state.pending_reveal = pane.location.fs_dir().map(Path::to_owned);
+                            }
                             let location = Location::Directory(path.clone());
                             pane.location = location.clone();
                             super::nav::apply_folder_view_pref(pane, &folder_views);
@@ -1137,6 +1167,7 @@ impl App {
                         if op_id == ts.last_nav_op_id {
                             ts.network_listing_pending = false;
                             ts.load_state = LoadState::Error(error);
+                            ts.pending_reveal = None;
                             if server {
                                 ts.selection.clear();
                                 ts.set_entries(std::sync::Arc::new([]));
@@ -1193,7 +1224,10 @@ impl App {
                     // changes intact above for Space Lens and thumbnail invalidation.
                     let changes: Vec<_> = changes.into_iter().filter_map(|change|
                         direct_change(&directory, change)).collect();
-                    if changes.is_empty() { continue; }
+                    if changes.is_empty() {
+                        if let Some(tab) = checked_reveal { self.resolve_reveal(tab, false); }
+                        continue;
+                    }
                     let renames = directory_renames(&changes);
                     let show_hidden = self.state.settings.show_hidden;
                     let ids: Vec<_> = self.state.tab_states.keys().copied().collect();
@@ -1255,6 +1289,9 @@ impl App {
                             self.schedule_flat_sort(id, (sort_col, sort_dir, folder_order));
                         }
                         self.file_filter_projections.remove(&id);
+                        if checked_reveal == Some(id) {
+                            self.resolve_reveal(id, false);
+                        }
                         info.notify_panes.push(id);
                     }
                 }

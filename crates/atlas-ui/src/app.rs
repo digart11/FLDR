@@ -29,6 +29,7 @@ mod clipboard_file;
 pub mod ops;
 pub mod pane_ops;
 pub mod profiles;
+mod reveal;
 mod startup;
 pub(crate) mod windowing;
 pub mod theme;

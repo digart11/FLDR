@@ -509,9 +509,12 @@ impl App {
 
     /// Load one Miller column's listing in the background.
     pub(crate) fn spawn_miller_list(&mut self, tile: TileId, location: Location) {
-        if self.state.settings.folder_header && matches!(location, Location::Directory(_)) {
+        if matches!(location, Location::Directory(_)) {
+            // A pending reveal uses the pane listing even without the header.
+            let header = self.state.settings.folder_header;
             if let Some(state) = self.state.tab_states.get_mut(&tile).filter(|state|
-                state.collect_hidden && state.miller.columns.first().is_some_and(|c| c.location == location)) {
+                (state.pending_reveal.is_some() || (header && state.collect_hidden))
+                    && state.miller.columns.first().is_some_and(|c| c.location == location)) {
                 if state.load_state == LoadState::Loaded { state.sync_miller_root(&location); }
                 return;
             }

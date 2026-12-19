@@ -417,12 +417,18 @@ pub fn run(
                 });
                 app::App::new_seeded(handle, app_settings, app_started, initial_paths, seed, window, cx)
             });
-            if let Some(folder) = incoming_tab {
-                view.update(cx, |app, _| app.new_tab_with_path(app.state.focused_tile, folder));
-            }
             #[cfg(windows)]
-            if let Some(path) = selection {
-                view.update(cx, |app, _| app.pending_select = Some((app.state.focused_tile, path)));
+            match (incoming_tab, selection) {
+                (Some(folder), Some(path)) => view.update(cx, |app, cx| {
+                    app.open_reveal(folder, path, cx);
+                }),
+                (Some(folder), None) => view.update(cx, |app, _| {
+                    app.new_tab_with_path(app.state.focused_tile, folder);
+                }),
+                (None, Some(path)) => view.update(cx, |app, _| {
+                    app.request_reveal(app.state.focused_tile, path);
+                }),
+                (None, None) => {}
             }
             #[cfg(feature = "conversion-lab")]
             crate::ui::converter::lab::install(&view, window, cx);
