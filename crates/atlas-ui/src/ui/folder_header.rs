@@ -189,7 +189,8 @@ impl App {
                     app.header_click(pane, op, None, cx);
                 }))))
             .child(CategoryStrip { pane, controls: controls.into_any_element() });
-        v_flex().flex_none().w_full().min_w_0().px_2().py_1().gap_1().bg(fg.opacity(0.025))
+        v_flex().flex_none().w_full().min_w_0().px_2()
+            .pt(px(3.)).gap(px(3.)).pb(px(9.)).bg(fg.opacity(0.025))
             .child(row).child(bar).into_any_element()
     }
 
