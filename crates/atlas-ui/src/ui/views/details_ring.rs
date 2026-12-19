@@ -70,6 +70,7 @@ pub(crate) struct DetailsRowSlot {
     pub size: Option<u64>,
     pub interactive: bool,
     pub path: std::path::PathBuf,
+    pub hidden: bool,
     /// Visible-list index (`start_idx..end_idx`).
     pub row: usize,
     /// Hash of everything that changes the immutable row payload.
@@ -249,6 +250,7 @@ pub(crate) fn details_row_shape_key(
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     entry_idx.hash(&mut h);
+    entry.is_hidden().hash(&mut h);
     entry.name.hash(&mut h);
     entry.size().hash(&mut h);
     entry.modified.hash(&mut h);
@@ -267,14 +269,16 @@ mod tests {
     #[test]
     fn text_cache_identity_tracks_raw_size_date_and_file_kind() {
         use atlas_model::file_entry::{FileEntry, FileEntryData, FileKind};
-        let make = |kind, size, modified| FileEntry::from(FileEntryData {
+        let make_entry = |kind, size, modified, hidden| FileEntry::from(FileEntryData {
             name: "same.txt".into(), path: "same.txt".into(), kind, size, modified,
-            _is_hidden: false, _is_symlink: false, archive_root: None, recycle_info: None,
+            _is_hidden: hidden, _is_symlink: false, archive_root: None, recycle_info: None,
         });
+        let make = |kind, size, modified| make_entry(kind, size, modified, false);
         let font = gpui::font("Test");
         let key = |entry: &FileEntry| details_row_shape_key(0, entry, Some("txt"), &font, gpui::px(14.0));
         let original = make(FileKind::File, Some(1), Some(std::time::UNIX_EPOCH));
         assert_eq!(key(&original), key(&original.clone()));
+        assert_ne!(key(&original), key(&make_entry(FileKind::File, Some(1), original.modified, true)));
         assert_ne!(key(&original), key(&make(FileKind::Symlink, Some(1), original.modified)));
         assert_ne!(key(&original), key(&make(FileKind::File, Some(2), original.modified)));
         assert_ne!(key(&original), key(&make(FileKind::File, None, original.modified)));
@@ -290,6 +294,7 @@ mod tests {
             size: None,
             interactive: true,
             path: Default::default(),
+            hidden: false,
             row,
             shape_key: key,
             selected_at: None,

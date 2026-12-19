@@ -296,3 +296,14 @@ impl App {
 }
 
 pub(crate) mod detail_separators;
+
+fn item_opacity(hidden: bool, dimmed: bool) -> Option<f32> {
+    if dimmed { Some(rename::DIM_OPACITY) } else { hidden.then_some(0.73) }
+}
+
+#[test]
+fn rc2_item_opacity() {
+    assert_eq!(item_opacity(false, false), None);
+    assert_eq!(item_opacity(true, false), Some(0.73));
+    assert_eq!(item_opacity(true, true), Some(rename::DIM_OPACITY));
+}

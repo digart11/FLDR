@@ -670,6 +670,11 @@ impl App {
         #[cfg(windows)]
         let sequence = crate::dnd::windows::ole_clipboard::sequence();
         #[cfg(windows)]
+        if crate::dnd::windows::ole_clipboard::virtual_files_only() {
+            self.paste_virtual_files(dest, sequence);
+            return;
+        }
+        #[cfg(windows)]
         let source = {
             if let Some(clip) = self.state.ops.clipboard.as_ref().filter(|clip|
                 sequence != 0 && clip.system_sequence == Some(sequence))
@@ -776,7 +781,10 @@ impl App {
             return;
         };
         #[cfg(windows)]
-        if sequence != crate::dnd::windows::ole_clipboard::sequence() { return; }
+        if sequence != crate::dnd::windows::ole_clipboard::sequence() {
+            self.toast_error(rust_i18n::t!("clipboard_unavailable").into_owned());
+            return;
+        }
         #[cfg(feature = "provider-host")]
         if self.try_remote_upload(&paths, &dest, is_cut) {
             return;

@@ -334,7 +334,7 @@ struct RawCellData {
     hovered: bool,
     blinking: bool,
     editing: bool,
-    dimmed: bool,
+    content_opacity: Option<f32>,
     show_cell_check: bool,
     icon: FileIcon,
     folder_size: Option<String>,
@@ -366,7 +366,7 @@ pub struct GridDgPreparedCell {
     pub hovered: bool,
     pub blinking: bool,
     pub editing: bool,
-    pub dimmed: bool,
+    pub content_opacity: Option<f32>,
 }
 
 pub struct GridDgPrepaint {
@@ -598,7 +598,7 @@ impl Element for GridDgElement {
                     hovered,
                     blinking,
                     editing,
-                    dimmed,
+                    content_opacity: super::item_opacity(entry.is_hidden(), dimmed),
                     show_cell_check,
                     folder_size: crate::ui::grid_presentation::folder_label(&entry.kind(), entry.is_symlink(),
                         folder_icon_side(cell_w, cell_h - GRID_LABEL_H * zoom_scale, &icon), zoom_scale,
@@ -763,7 +763,7 @@ impl Element for GridDgElement {
                 hovered: raw.hovered,
                 blinking: raw.blinking,
                 editing: raw.editing,
-                dimmed: raw.dimmed,
+                content_opacity: raw.content_opacity,
             });
         }
 
@@ -894,7 +894,7 @@ impl Element for GridDgElement {
 
                     // Dimming when another item is being renamed
                     window.with_element_opacity(
-                        cell.dimmed.then_some(crate::ui::views::rename::DIM_OPACITY),
+                        cell.content_opacity,
                         |window| {
                             // 2. Shared checkbox for selected items during multi-selection.
                             if let Some(check_slot) = cell.slots.check_slot {

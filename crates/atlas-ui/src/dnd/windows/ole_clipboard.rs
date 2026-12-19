@@ -277,6 +277,67 @@ pub(crate) fn offers_files() -> bool {
         || available(super::clipboard_formats::cf_file_descriptor_w())
 }
 
+// Explorer may advertise descriptors alongside real paths. Keep path transfers
+// on the normal route, including conflict handling and external copy managers.
+pub(crate) fn virtual_files_only() -> bool {
+    use_virtual_files(has_file_format(), available)
+}
+
+fn use_virtual_files(has_paths: bool, offers: impl FnOnce(u16) -> bool) -> bool {
+    !has_paths && offers(super::clipboard_formats::cf_file_descriptor_w())
+}
+
+#[test]
+fn rc2_virtual_paste_routing() {
+    let descriptor = super::clipboard_formats::cf_file_descriptor_w();
+    assert_ne!(descriptor, 0);
+    assert!(use_virtual_files(false, |id| id == descriptor));
+    assert!(!use_virtual_files(true, |_| panic!("path paste must take priority")));
+    assert!(!use_virtual_files(false, |_| false));
+}
+
+pub(crate) fn paste_virtual_files(dest: &Path, expected: u32) -> windows::core::Result<()> {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    struct Sta;
+    impl Drop for Sta {
+        fn drop(&mut self) { unsafe { OleUninitialize() } }
+    }
+    unsafe { OleInitialize(None)?; }
+    let _sta = Sta;
+    let data = unsafe { OleGetClipboard()? };
+    drop_virtual_files(dest, expected, &data)
+}
+
+fn drop_virtual_files(dest: &Path, expected: u32, data: &IDataObject) -> windows::core::Result<()> {
+    use windows::core::{Error, HSTRING};
+    use windows::Win32::{
+        Foundation::{DV_E_FORMATETC, POINTL},
+        System::{Ole::IDropTarget, SystemServices::{MK_CONTROL, MK_LBUTTON}},
+        UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName},
+    };
+    let current = || expected != 0 && sequence() == expected && virtual_files_only();
+    if !current() { return Err(Error::from(DV_E_FORMATETC)); }
+    unsafe {
+        let preferred = read_u32_format(data, cf_preferred_drop_effect()).unwrap_or(DROPEFFECT_COPY.0);
+        if preferred & DROPEFFECT_COPY.0 == 0 { return Err(Error::from(DV_E_FORMATETC)); }
+        let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dest.as_os_str()), None)?;
+        let target: IDropTarget = folder.BindToHandler(None, &BHID_SFUIObject)?;
+        let mut effect = DROPEFFECT_COPY;
+        let point = POINTL::default();
+        target.DragEnter(data, MK_LBUTTON | MK_CONTROL, point, &mut effect)?;
+        if !effect.contains(DROPEFFECT_COPY) || !current() {
+            let _ = target.DragLeave();
+            return Err(Error::from(DV_E_FORMATETC));
+        }
+        // The Shell owns indexed FileContents streams, names and conflicts.
+        // Never retry a Drop or acknowledge a move on the source.
+        effect = DROPEFFECT_COPY;
+        target.Drop(data, MK_CONTROL, point, &mut effect)?;
+        if !effect.contains(DROPEFFECT_COPY) { return Err(Error::from(DV_E_FORMATETC)); }
+        Ok(())
+    }
+}
+
 pub(crate) fn offers_image() -> bool {
     use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5};
     [cf_png(), CF_DIBV5.0, CF_DIB.0, CF_BITMAP.0].into_iter().any(available)

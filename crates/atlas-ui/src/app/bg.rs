@@ -1559,6 +1559,14 @@ impl App {
                     }
                 }
                 #[cfg(windows)]
+                BgResult::VirtualPaste { dest, result } => {
+                    // Even a failed Shell drop can have published some items.
+                    self.invalidate_folder_stats(Some(&dest));
+                    refresh_after_drain.extend(self.affected_tabs_for_path(&dest));
+                    if let Err(e) = result { self.toast_error(e); }
+                    info.notify_all = true;
+                }
+                #[cfg(windows)]
                 BgResult::ClipboardFile { tab, result } => {
                     match result {
                         Ok(path) => {

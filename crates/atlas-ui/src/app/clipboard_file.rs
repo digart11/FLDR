@@ -29,6 +29,21 @@ impl App {
             && clip::has_file_format()
     }
 
+    pub(super) fn paste_virtual_files(&mut self, dest: PathBuf, sequence: u32) {
+        if !public_path(&dest) || sequence == 0 {
+            self.toast_error(rust_i18n::t!("clipboard_unavailable").into_owned());
+            return;
+        }
+        let tx = self.tx.clone();
+        // A fresh STA keeps Shell dialogs and remote stream reads off the UI thread.
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
+            let result = clip::paste_virtual_files(&dest, sequence).map_err(|e| e.to_string());
+            let _ = tx.send(BgResult::VirtualPaste { dest, result });
+        }) {
+            self.toast_error(e.to_string());
+        }
+    }
+
     pub(super) fn paste_content(&mut self, dest: PathBuf, sequence: u32) {
         let tab = self.state.focused_tile;
         let unsupported = rust_i18n::t!("clipboard_unavailable").into_owned();

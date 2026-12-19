@@ -600,6 +600,7 @@ impl Element for DetailsBodyElement {
                         size: entry.size(),
                         interactive: true,
                         path: entry.path(),
+                        hidden: entry.is_hidden(),
                         row: row_i,
                         shape_key,
                         selected: b.selected,
@@ -891,205 +892,207 @@ impl Element for DetailsBodyElement {
                             ));
                         }
 
-                        // 2. Icons
-                        if sel && prepaint.show_checkboxes {
-                            let icon_center_x =
-                                f32::from(origin_x) + row_pad_x + row_icon_size * 0.5;
-                            let icon_center_y = f32::from(y) + row_h * 0.5;
-                            selection_checkbox::paint_animated(
-                                window,
-                                cx,
-                                point(px(icon_center_x), px(icon_center_y)),
-                                15.0 * zoom_scale,
-                                row.selected_at,
-                            );
-                        } else if let Some(tex) = &row.icon_tex {
-                            let _ = window.paint_image(
-                                Bounds {
-                                    origin: point(
-                                        origin_x + px(row_pad_x),
-                                        y + px((row_h - row_icon_size) * 0.5),
-                                    ),
-                                    size: size(px(row_icon_size), px(row_icon_size)),
-                                },
-                                Bounds {
-                                    origin: point(
-                                        origin_x + px(row_pad_x),
-                                        y + px((row_h - row_icon_size) * 0.5),
-                                    ),
-                                    size: size(px(row_icon_size), px(row_icon_size)),
-                                },
-                                Corners::default(),
-                                tex.clone(),
-                                0,
-                                false,
-                            );
-                        } else if let Some(path) = row.fallback_icon_path {
-                            let _ = window.paint_svg(
-                                Bounds {
-                                    origin: point(
-                                        origin_x + px(row_pad_x),
-                                        y + px((row_h - row_icon_size) * 0.5),
-                                    ),
-                                    size: size(px(row_icon_size), px(row_icon_size)),
-                                },
-                                SharedString::from(path),
-                                None,
-                                Default::default(),
-                                muted,
-                                cx,
-                            );
-                        }
-
-                        #[cfg(windows)]
-                        let overlay = (row.interactive && batch_edit.is_none())
-                            .then(|| app.upgrade().and_then(|app| app.read(cx).shell_overlay(&row.path))).flatten();
-                        #[cfg(windows)]
-                        if !(sel && prepaint.show_checkboxes) {
-                            if let Some(overlay) = &overlay {
-                                overlay.paint_shortcut(
+                        window.with_element_opacity(super::item_opacity(row.hidden && !row.dimmed, false), |window| {
+                            // 2. Icons
+                            if sel && prepaint.show_checkboxes {
+                                let icon_center_x =
+                                    f32::from(origin_x) + row_pad_x + row_icon_size * 0.5;
+                                let icon_center_y = f32::from(y) + row_h * 0.5;
+                                selection_checkbox::paint_animated(
+                                    window,
+                                    cx,
+                                    point(px(icon_center_x), px(icon_center_y)),
+                                    15.0 * zoom_scale,
+                                    row.selected_at,
+                                );
+                            } else if let Some(tex) = &row.icon_tex {
+                                let _ = window.paint_image(
                                     Bounds {
-                                        origin: point(origin_x + px(row_pad_x), y + px((row_h - row_icon_size) * 0.5)),
+                                        origin: point(
+                                            origin_x + px(row_pad_x),
+                                            y + px((row_h - row_icon_size) * 0.5),
+                                        ),
                                         size: size(px(row_icon_size), px(row_icon_size)),
                                     },
-                                    zoom_scale,
-                                    window,
-                                );
-                            }
-                        }
-
-                        // 3. Name text
-                        if paint_names {
-                            let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
-                            let name_x = origin_x + px(prepaint.layout.name_x);
-                            let name_color = if sel { accent_fg } else { fg };
-                            let name_bounds = Bounds { origin: point(name_x, y), size: size(px(name_width), px(row_h)) };
-                            let name_width = if compare_rows && batch_edit.is_none() && row.interactive {
-                                name_width - f32::from(crate::ui::folder_compare::paint_badge(
-                                    &app, self.pane_id, &row.path, name_bounds, zoom_scale, window, cx,
-                                ))
-                            } else { name_width };
-                            if let Some(edit) = batch_edit {
-                                super::batch_row::paint_row_edit(
-                                    &edit,
-                                    window,
-                                    cx,
-                                    &self.font,
-                                    self.font_size,
                                     Bounds {
-                                        origin: point(name_x, y),
-                                        size: size(px(name_width), px(row_h)),
+                                        origin: point(
+                                            origin_x + px(row_pad_x),
+                                            y + px((row_h - row_icon_size) * 0.5),
+                                        ),
+                                        size: size(px(row_icon_size), px(row_icon_size)),
                                     },
-                                    text_y,
-                                    row_h,
-                                    zoom_scale,
-                                    fg,
-                                    danger,
+                                    Corners::default(),
+                                    tex.clone(),
+                                    0,
+                                    false,
                                 );
-                            } else {
-                                #[cfg(windows)]
-                                let (name_x, name_width) = {
-                                    let bounds = Bounds { origin: name_bounds.origin, size: size(px(name_width), px(row_h)) };
-                                    let offset = overlay.as_ref().map_or(px(0.0), |overlay| overlay.paint_name_indicator(bounds, window));
-                                    (name_x + offset, name_width - f32::from(offset))
-                                };
-                                if row.text.name_s.width() > px(name_width) {
-                                    truncated_names += 1;
-                                }
-                                let _ = row.text.name_s.paint_mono_truncated(
-                                    point(name_x, text_y),
-                                    px(row_h),
-                                    px(name_width),
-                                    &prepaint.ellipsis,
-                                    name_color,
-                                    window,
+                            } else if let Some(path) = row.fallback_icon_path {
+                                let _ = window.paint_svg(
+                                    Bounds {
+                                        origin: point(
+                                            origin_x + px(row_pad_x),
+                                            y + px((row_h - row_icon_size) * 0.5),
+                                        ),
+                                        size: size(px(row_icon_size), px(row_icon_size)),
+                                    },
+                                    SharedString::from(path),
+                                    None,
+                                    Default::default(),
+                                    muted,
                                     cx,
                                 );
-                                let offset = f32::from(row.text.name_s.width()) + 12.0 * zoom_scale;
-                                let available = name_width - offset;
-                                if target_alpha > 0.0 && available > 24.0 * zoom_scale {
-                                    if let Some(target) = &row.text.target_s {
-                                        let _ = target.paint_mono_truncated(point(name_x + px(offset), text_y), px(row_h), px(available),
-                                            &prepaint.ellipsis, fg.opacity(target_alpha), window, cx);
-                                    }
-                                }
                             }
-                        }
 
-                        // 4. Meta text
-                        if prepaint.content_lod.paints_metadata() {
-                            let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
-                            let base_meta_color = if sel { accent_fg } else { muted };
-
-                            let metas = row
-                                .text
-                                .meta_cols
-                                .iter()
-                                .filter(|m| self.dragging != Some(m.column))
-                                .chain(
-                                    row.text
-                                        .meta_cols
-                                        .iter()
-                                        .filter(|m| self.dragging == Some(m.column)),
-                                );
-                            for meta in metas {
-                                let Some(layout_col) = prepaint
-                                    .layout
-                                    .columns
-                                    .iter()
-                                    .find(|col| col.column == meta.column)
-                                else {
-                                    continue;
-                                };
-                                if layout_col.x >= f32::from(bounds.size.width) {
-                                    continue;
-                                }
-                                let col_x = origin_x + px(layout_col.x);
-                                let mut col_w = layout_col.w;
-                                let remaining_w =
-                                    (f32::from(bounds.size.width) - layout_col.x).max(0.0);
-                                col_w = col_w.min(remaining_w);
-                                let padding = cell_pad.min(col_w);
-                                let available_width = (col_w - padding).max(0.0);
-                                let text_x = col_x + px(padding);
-                                let is_dragging = self.dragging == Some(meta.column);
-                                if is_dragging {
-                                    let cell = Bounds {
-                                        origin: point(col_x, y),
-                                        size: size(px(col_w), px(row_h)),
-                                    };
-                                    if self.colors.glass {
-                                        if !row.selected {
-                                            window.paint_quad(gpui::fill(cell, fg.opacity(0.05)));
-                                        }
-                                    } else {
-                                        window.paint_quad(gpui::fill(
-                                            cell,
-                                            if row.selected { floating_bg.blend(&selection_bg) } else { floating_bg },
-                                        ));
-                                        if !row.selected {
-                                            window.paint_quad(gpui::fill(cell, accent.opacity(0.08)));
-                                        }
-                                    }
-                                }
-                                if meta.line.width() > px(available_width) {
-                                    truncated_meta += 1;
-                                }
-                                if available_width > 15.0 * zoom_scale {
-                                    painted_meta_cells += 1;
-                                    let meta_color = base_meta_color;
-                                    let _ = meta.line.paint_mono_truncated(
-                                        point(text_x, text_y),
-                                        px(row_h),
-                                        px(available_width),
-                                        &prepaint.ellipsis,
-                                        meta_color,
+                            #[cfg(windows)]
+                            let overlay = (row.interactive && batch_edit.is_none())
+                                .then(|| app.upgrade().and_then(|app| app.read(cx).shell_overlay(&row.path))).flatten();
+                            #[cfg(windows)]
+                            if !(sel && prepaint.show_checkboxes) {
+                                if let Some(overlay) = &overlay {
+                                    overlay.paint_shortcut(
+                                        Bounds {
+                                            origin: point(origin_x + px(row_pad_x), y + px((row_h - row_icon_size) * 0.5)),
+                                            size: size(px(row_icon_size), px(row_icon_size)),
+                                        },
+                                        zoom_scale,
                                         window,
-                                        cx,
                                     );
                                 }
                             }
-                        }
+
+                            // 3. Name text
+                            if paint_names {
+                                let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
+                                let name_x = origin_x + px(prepaint.layout.name_x);
+                                let name_color = if sel { accent_fg } else { fg };
+                                let name_bounds = Bounds { origin: point(name_x, y), size: size(px(name_width), px(row_h)) };
+                                let name_width = if compare_rows && batch_edit.is_none() && row.interactive {
+                                    name_width - f32::from(crate::ui::folder_compare::paint_badge(
+                                        &app, self.pane_id, &row.path, name_bounds, zoom_scale, window, cx,
+                                    ))
+                                } else { name_width };
+                                if let Some(edit) = batch_edit {
+                                    super::batch_row::paint_row_edit(
+                                        &edit,
+                                        window,
+                                        cx,
+                                        &self.font,
+                                        self.font_size,
+                                        Bounds {
+                                            origin: point(name_x, y),
+                                            size: size(px(name_width), px(row_h)),
+                                        },
+                                        text_y,
+                                        row_h,
+                                        zoom_scale,
+                                        fg,
+                                        danger,
+                                    );
+                                } else {
+                                    #[cfg(windows)]
+                                    let (name_x, name_width) = {
+                                        let bounds = Bounds { origin: name_bounds.origin, size: size(px(name_width), px(row_h)) };
+                                        let offset = overlay.as_ref().map_or(px(0.0), |overlay| overlay.paint_name_indicator(bounds, window));
+                                        (name_x + offset, name_width - f32::from(offset))
+                                    };
+                                    if row.text.name_s.width() > px(name_width) {
+                                        truncated_names += 1;
+                                    }
+                                    let _ = row.text.name_s.paint_mono_truncated(
+                                        point(name_x, text_y),
+                                        px(row_h),
+                                        px(name_width),
+                                        &prepaint.ellipsis,
+                                        name_color,
+                                        window,
+                                        cx,
+                                    );
+                                    let offset = f32::from(row.text.name_s.width()) + 12.0 * zoom_scale;
+                                    let available = name_width - offset;
+                                    if target_alpha > 0.0 && available > 24.0 * zoom_scale {
+                                        if let Some(target) = &row.text.target_s {
+                                            let _ = target.paint_mono_truncated(point(name_x + px(offset), text_y), px(row_h), px(available),
+                                                &prepaint.ellipsis, fg.opacity(target_alpha), window, cx);
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 4. Meta text
+                            if prepaint.content_lod.paints_metadata() {
+                                let text_y = y + px(ROW_TEXT_Y_NUDGE * zoom_scale);
+                                let base_meta_color = if sel { accent_fg } else { muted };
+
+                                let metas = row
+                                    .text
+                                    .meta_cols
+                                    .iter()
+                                    .filter(|m| self.dragging != Some(m.column))
+                                    .chain(
+                                        row.text
+                                            .meta_cols
+                                            .iter()
+                                            .filter(|m| self.dragging == Some(m.column)),
+                                    );
+                                for meta in metas {
+                                    let Some(layout_col) = prepaint
+                                        .layout
+                                        .columns
+                                        .iter()
+                                        .find(|col| col.column == meta.column)
+                                    else {
+                                        continue;
+                                    };
+                                    if layout_col.x >= f32::from(bounds.size.width) {
+                                        continue;
+                                    }
+                                    let col_x = origin_x + px(layout_col.x);
+                                    let mut col_w = layout_col.w;
+                                    let remaining_w =
+                                        (f32::from(bounds.size.width) - layout_col.x).max(0.0);
+                                    col_w = col_w.min(remaining_w);
+                                    let padding = cell_pad.min(col_w);
+                                    let available_width = (col_w - padding).max(0.0);
+                                    let text_x = col_x + px(padding);
+                                    let is_dragging = self.dragging == Some(meta.column);
+                                    if is_dragging {
+                                        let cell = Bounds {
+                                            origin: point(col_x, y),
+                                            size: size(px(col_w), px(row_h)),
+                                        };
+                                        if self.colors.glass {
+                                            if !row.selected {
+                                                window.paint_quad(gpui::fill(cell, fg.opacity(0.05)));
+                                            }
+                                        } else {
+                                            window.paint_quad(gpui::fill(
+                                                cell,
+                                                if row.selected { floating_bg.blend(&selection_bg) } else { floating_bg },
+                                            ));
+                                            if !row.selected {
+                                                window.paint_quad(gpui::fill(cell, accent.opacity(0.08)));
+                                            }
+                                        }
+                                    }
+                                    if meta.line.width() > px(available_width) {
+                                        truncated_meta += 1;
+                                    }
+                                    if available_width > 15.0 * zoom_scale {
+                                        painted_meta_cells += 1;
+                                        let meta_color = base_meta_color;
+                                        let _ = meta.line.paint_mono_truncated(
+                                            point(text_x, text_y),
+                                            px(row_h),
+                                            px(available_width),
+                                            &prepaint.ellipsis,
+                                            meta_color,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }
+                        });
                     });
                 });
             }

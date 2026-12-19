@@ -250,7 +250,7 @@ struct RawCellData {
     hovered: bool,
     blinking: bool,
     editing: bool,
-    dimmed: bool,
+    content_opacity: Option<f32>,
     show_cell_check: bool,
     icon: FileIcon,
 }
@@ -276,7 +276,7 @@ pub struct ListDgPreparedCell {
     pub hovered: bool,
     pub blinking: bool,
     pub editing: bool,
-    pub dimmed: bool,
+    pub content_opacity: Option<f32>,
 }
 
 pub struct ListDgPrepaint {
@@ -512,7 +512,7 @@ impl Element for ListDgElement {
                     hovered,
                     blinking,
                     editing,
-                    dimmed,
+                    content_opacity: super::item_opacity(entry.is_hidden(), dimmed),
                     show_cell_check,
                     icon,
                 });
@@ -648,7 +648,7 @@ impl Element for ListDgElement {
                 hovered: raw.hovered,
                 blinking: raw.blinking,
                 editing: raw.editing,
-                dimmed: raw.dimmed,
+                content_opacity: raw.content_opacity,
             });
         }
 
@@ -766,7 +766,7 @@ impl Element for ListDgElement {
 
                     // Dimming when another item is being renamed
                     window.with_element_opacity(
-                        cell.dimmed.then_some(crate::ui::views::rename::DIM_OPACITY),
+                        cell.content_opacity,
                         |window| {
                             // 2/3. Icon slot: during a multi-selection the shared
                             // checkbox takes the icon's place on selected items

@@ -1003,7 +1003,7 @@ impl Element for MillerDgElement {
 
                         // Dimming during rename
                         window.with_element_opacity(
-                            row.dimmed.then_some(crate::ui::views::rename::DIM_OPACITY),
+                            super::item_opacity(row.entry.is_hidden(), row.dimmed),
                             |window| {
                                 // Checkbox slot
                                 // File / folder icon slot

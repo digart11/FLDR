@@ -21,6 +21,8 @@ pub enum FsChange {
 
 pub enum BgResult {
     #[cfg(windows)]
+    VirtualPaste { dest: PathBuf, result: Result<(), String> },
+    #[cfg(windows)]
     ClipboardFile { tab: TabId, result: Result<PathBuf, String> },
     FolderSizeUpdate { tab: TabId, generation: u64, report: crate::folder_size::SizeReport },
     FolderStatsIndexed(Vec<crate::folder_stats::DirectoryStats>),

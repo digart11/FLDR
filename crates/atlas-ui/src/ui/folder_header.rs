@@ -10,6 +10,55 @@ const CATEGORIES: [(&str, u32); 9] = [
     ("Code", 0x6caf48), ("Executables", 0xdc5c55), ("Other", 0x8996a7),
 ];
 
+fn hidden_tooltip(summary: &FolderSummary) -> String {
+    let mut parts = Vec::with_capacity(3);
+    for (n, label) in [(summary.hidden_files, "file"), (summary.hidden_dirs, "folder")] {
+        if n > 0 { parts.push(format!("{n} hidden {label}{}", if n == 1 { "" } else { "s" })); }
+    }
+    parts.push("System items excluded".into());
+    parts.join(" · ")
+}
+
+fn folder_detail(summary: &FolderSummary, cached: Option<u64>, network: bool) -> String {
+    let dirs = summary.counts[0];
+    let files = summary.counts[1..].iter().sum::<usize>();
+    let hidden = summary.hidden_files + summary.hidden_dirs;
+    if dirs + files == 0 { return "Empty folder".into(); }
+    let mut parts = Vec::with_capacity(4);
+    for (n, label) in [(dirs, "folder"), (files, "file")] {
+        if n > 0 { parts.push(format!("{n} {label}{}", if n == 1 { "" } else { "s" })); }
+    }
+    if hidden > 0 { parts.push(format!("{hidden} hidden")); }
+    let (bytes, label) = match cached {
+        Some(bytes) => (bytes, "total"),
+        None if !network && summary.unknown_file_sizes == 0 => (summary.direct_file_bytes, "in files"),
+        None => (0, ""),
+    };
+    if bytes > 0 {
+        parts.push(format!("{} {label}", atlas_core::util::display::format_size(bytes)));
+    }
+    parts.join(" · ")
+}
+
+#[test]
+fn rc2_folder_detail() {
+    let mut s = FolderSummary::default();
+    assert_eq!(folder_detail(&s, Some(0), false), "Empty folder");
+    s.counts[0] = 14;
+    s.hidden_dirs = 1;
+    assert_eq!(hidden_tooltip(&s), "1 hidden folder · System items excluded");
+    assert_eq!(folder_detail(&s, None, false), "14 folders · 1 hidden");
+    s = FolderSummary::default();
+    s.counts[8] = 1;
+    assert_eq!(folder_detail(&s, None, false), "1 file");
+    s.direct_file_bytes = 7;
+    assert_eq!(folder_detail(&s, None, false), "1 file · 7 B in files");
+    assert_eq!(folder_detail(&s, None, true), "1 file");
+    s.unknown_file_sizes = 1;
+    assert_eq!(folder_detail(&s, None, false), "1 file");
+    assert_eq!(folder_detail(&s, Some(9), false), "1 file · 9 B total");
+}
+
 impl App {
     pub(crate) fn set_folder_header(&mut self, enabled: bool) {
         self.state.settings.folder_header = enabled;
@@ -40,7 +89,7 @@ impl App {
             Location::Directory(path) => {
                 let size = match self.context_info.stats.cell(path, std::time::Instant::now()) {
                     atlas_model::folder_stats::SizeCell::Exact(bytes) =>
-                        Some(atlas_core::util::display::format_size(bytes)),
+                        Some(bytes),
                     _ => None,
                 };
                 (path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), size)
@@ -78,7 +127,7 @@ impl App {
         Some(self.folder_strip(pane, name, size, summary, cx))
     }
 
-    pub(crate) fn folder_strip(&self, pane: TabId, name: String, size: Option<String>,
+    pub(crate) fn folder_strip(&self, pane: TabId, name: String, size: Option<u64>,
         summary: FolderSummary, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let (fg, muted, accent, border) = (t.foreground, t.muted_foreground, t.accent, t.border);
@@ -87,22 +136,7 @@ impl App {
         let active = ts.category;
         let network = self.tab_data_for(pane).is_some_and(|d| matches!(d.location, Location::Network(..)));
         let showing = ts.hidden_override.unwrap_or(network || self.state.settings.show_hidden);
-        let total: usize = summary.counts.iter().sum();
-        let dirs = summary.counts[0];
-        let files = total - dirs;
-        let hidden = summary.hidden_files + summary.hidden_dirs;
-        let size_detail = match size {
-            Some(v) => format!(" \u{00b7} {v} total"),
-            None if !network && summary.unknown_file_sizes == 0 =>
-                format!(" \u{00b7} {} in files",
-                    atlas_core::util::display::format_size(summary.direct_file_bytes)),
-            _ => String::new(),
-        };
-        let detail = format!("{dirs} folder{} \u{00b7} {files} file{}{}{}",
-            if dirs == 1 { "" } else { "s" },
-            if files == 1 { "" } else { "s" },
-            if hidden > 0 { format!(" \u{00b7} {hidden} hidden") } else { String::new() },
-            size_detail);
+        let detail = folder_detail(&summary, size, network);
         let windows = is_windows_theme(&self.state.profiles.active().theme);
         let mut controls = h_flex().id(("folder-categories", pane.0)).gap_2()
             .flex_none().whitespace_nowrap();
@@ -149,9 +183,7 @@ impl App {
                 .cursor_pointer().gap_1().rounded_full().px_2().h(px(28.))
                 .when(showing, |el| el.bg(fg.opacity(0.12)))
                 .child(theme_icon(AtlasIcon::Eye, 16., fg, windows))
-                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(format!(
-                    "{} hidden files · {} hidden folders · System items excluded",
-                    summary.hidden_files, summary.hidden_dirs)).build(window, cx))
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hidden_tooltip(&summary)).build(window, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| {
                     cx.stop_propagation();
                     app.header_click(pane, op, None, cx);
