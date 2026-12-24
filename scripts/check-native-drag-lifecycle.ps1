@@ -1,25 +1,25 @@
-param([string]$TargetDir = 'C:/Build/FileOP-native-tests')
+param([string]$TargetDir = (Join-Path ([IO.Path]::GetTempPath()) 'FLDR-native-tests'))
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $sourceRoot = $projectRoot.Replace('\', '/')
 $fixtureDir = Join-Path ([System.IO.Path]::GetTempPath()) ('FileOP-native-drag-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixtureDir | Out-Null
 
-# Test only the production COM/bitmap modules. No Atlas executable or GPUI link.
+# Test only the production COM/bitmap modules. No FLDR executable or GPUI link.
 # The two model/normalization stubs are unused by these local C:\ fixture paths.
 @"
 #![allow(dead_code)]
-extern crate self as atlas_model;
-extern crate self as atlas_core;
+extern crate self as fldr_model;
+extern crate self as fldr_core;
 pub mod app_state { pub enum BgResult { ClipboardPerformed { effect:u32, sequence:u32, paths:Vec<std::path::PathBuf> } } }
 pub mod fs { pub mod paths {
     pub fn wsl_unc_parts(_: &std::path::Path) -> Option<(String, String)> { None }
     pub fn normalize_wsl_unc_paths(paths:Vec<std::path::PathBuf>)->Vec<std::path::PathBuf> { paths }
 } }
 mod dnd { pub mod windows {
-#[path = "$sourceRoot/crates/atlas-ui/src/dnd/windows/clipboard_formats.rs"] pub mod clipboard_formats;
-#[path = "$sourceRoot/crates/atlas-ui/src/dnd/windows/data_object.rs"] pub mod data_object;
-#[path = "$sourceRoot/crates/atlas-ui/src/dnd/windows/drag_image.rs"] pub mod drag_image;
+#[path = "$sourceRoot/crates/fldr-ui/src/dnd/windows/clipboard_formats.rs"] pub mod clipboard_formats;
+#[path = "$sourceRoot/crates/fldr-ui/src/dnd/windows/data_object.rs"] pub mod data_object;
+#[path = "$sourceRoot/crates/fldr-ui/src/dnd/windows/drag_image.rs"] pub mod drag_image;
 } }
 "@ | Set-Content -LiteralPath (Join-Path $fixtureDir 'lib.rs') -Encoding utf8
 @'

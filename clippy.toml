@@ -1,4 +1,4 @@
-# Clippy configuration for Atlas.
+# Clippy configuration for FLDR.
 #
 # Synchronous filesystem calls are banned in app code because blocking I/O on
 # the GPUI foreground thread stalls rendering. Use `tokio::fs` or

@@ -22,4 +22,4 @@ and legal/dependency-inventory.json. Notable components:
 - All Rust crates in Cargo.lock .................. see legal/THIRD-PARTY-NOTICES.txt
 
 The Atlas name, logo and the original artwork in extensions/*/icon.png and
-crates/atlas-ui/assets/illustrations are not licensed under the AGPL.
+crates/fldr-ui/assets/illustrations are not licensed under the AGPL.

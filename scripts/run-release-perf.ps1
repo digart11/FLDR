@@ -27,13 +27,13 @@ Set-Location $root
 
 # Keep this diagnostic path on the supported stable LLVM toolchain. Cargo still
 # parallelizes crate builds normally; release-perf's 16 codegen units let LLVM
-# work on the large atlas-ui crate in parallel without nightly Rust flags.
+# work on the large fldr-ui crate in parallel without nightly Rust flags.
 Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 
-$env:ATLAS_PERF = "1"
-$env:ATLAS_PERF_EVENTS = if ($NoEvents) { "0" } else { "1" }
-$env:ATLAS_PERF_MS = $ThresholdMs.ToString(
+$env:FLDR_PERF = "1"
+$env:FLDR_PERF_EVENTS = if ($NoEvents) { "0" } else { "1" }
+$env:FLDR_PERF_MS = $ThresholdMs.ToString(
     [System.Globalization.CultureInfo]::InvariantCulture
 )
 if ($NoGpuiFrames) {
@@ -41,51 +41,51 @@ if ($NoGpuiFrames) {
 } else {
     # GPUI's fork emits one [gpui-frame] line per Window::draw, including
     # render/layout/prepaint/paint CPU timings. GPU submission/presentation is
-    # separate; these numbers capture CPU work outside Atlas spans.
+    # separate; these numbers capture CPU work outside FLDR spans.
     $env:GPUI_FRAME_LOG = "0"
 }
 if (-not $env:RUST_LOG) {
     $env:RUST_LOG = "info"
 }
 if ($SkipSidebar) {
-    $env:ATLAS_PERF_SKIP_SIDEBAR = "1"
+    $env:FLDR_PERF_SKIP_SIDEBAR = "1"
 } else {
-    Remove-Item Env:ATLAS_PERF_SKIP_SIDEBAR -ErrorAction SilentlyContinue
+    $env:FLDR_PERF_SKIP_SIDEBAR = "0"
 }
 if ($SkipOverlays) {
-    $env:ATLAS_PERF_SKIP_OVERLAYS = "1"
+    $env:FLDR_PERF_SKIP_OVERLAYS = "1"
 } else {
-    Remove-Item Env:ATLAS_PERF_SKIP_OVERLAYS -ErrorAction SilentlyContinue
+    $env:FLDR_PERF_SKIP_OVERLAYS = "0"
 }
 if ($SkipInspector) {
-    $env:ATLAS_PERF_SKIP_INSPECTOR = "1"
+    $env:FLDR_PERF_SKIP_INSPECTOR = "1"
 } else {
-    Remove-Item Env:ATLAS_PERF_SKIP_INSPECTOR -ErrorAction SilentlyContinue
+    $env:FLDR_PERF_SKIP_INSPECTOR = "0"
 }
 
 $profile = if ($Exact) { "release" } else { "release-perf" }
 $searchExe = Join-Path $root "target\$profile\fldr-search-service.exe"
 
-function Close-WorkspaceAtlas {
-    $atlasExe = [System.IO.Path]::GetFullPath((Join-Path $root "target\$profile\FLDR.exe"))
+function Close-WorkspaceFLDR {
+    $fldrExe = [System.IO.Path]::GetFullPath((Join-Path $root "target\$profile\FLDR.exe"))
     foreach ($process in Get-Process -Name FLDR -ErrorAction SilentlyContinue) {
-        if (-not $process.Path -or -not $process.Path.Equals($atlasExe, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if (-not $process.Path -or -not $process.Path.Equals($fldrExe, [System.StringComparison]::OrdinalIgnoreCase)) {
             continue
         }
         $process.Refresh()
         if ($process.MainWindowHandle -eq [IntPtr]::Zero) {
-            Write-Host "Stopping background Atlas before rebuild: $atlasExe (PID $($process.Id))"
+            Write-Host "Stopping background FLDR before rebuild: $fldrExe (PID $($process.Id))"
             Stop-Process -Id $process.Id -Force -ErrorAction Stop
             if (-not $process.WaitForExit(5000)) {
-                throw "Background Atlas at $atlasExe is still exiting; retry the build."
+                throw "Background FLDR at $fldrExe is still exiting; retry the build."
             }
             continue
         }
-        Write-Host "Closing Atlas before rebuild: $atlasExe (PID $($process.Id))"
+        Write-Host "Closing FLDR before rebuild: $fldrExe (PID $($process.Id))"
         # Let the normal close handler save the workspace. Never force-close
         # an interactive instance or touch an app from another checkout.
         if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(5000)) {
-            throw "Close Atlas at $atlasExe before rebuilding; its executable is still in use."
+            throw "Close FLDR at $fldrExe before rebuilding; its executable is still in use."
         }
     }
 }
@@ -131,18 +131,18 @@ function Stop-WorkspaceBuildProcesses {
 }
 
 # Windows locks running executables: release workspace processes before rebuild.
-Close-WorkspaceAtlas
+Close-WorkspaceFLDR
 Stop-WorkspaceSearchConsole -OnlyExecutable $searchExe
 Stop-WorkspaceBuildProcesses
 
-Write-Host "Search:    cargo +1.97.1 build --locked --profile $profile -p atlas-search-service"
-& cargo +1.97.1 build --locked --profile $profile -p atlas-search-service
+Write-Host "Search:    cargo +1.97.1 build --locked --profile $profile -p fldr-search-service"
+& cargo +1.97.1 build --locked --profile $profile -p fldr-search-service
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 if (-not $Lean) {
-    Write-Host "Cloud:     cargo +1.97.1 build --locked --profile $profile -p atlas-cloud-extension"
-    & cargo +1.97.1 build --locked --profile $profile -p atlas-cloud-extension
+    Write-Host "Cloud:     cargo +1.97.1 build --locked --profile $profile -p fldr-cloud-extension"
+    & cargo +1.97.1 build --locked --profile $profile -p fldr-cloud-extension
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -174,20 +174,20 @@ if ($cargoFlags) {
 Write-Host "Compiler:  stable LLVM 1.97.1"
 Write-Host "Linker:    rust-lld.exe"
 Write-Host "Profile:   $profile"
-Write-Host "Perf logs: enabled (events=$(-not $NoEvents), threshold_ms=$env:ATLAS_PERF_MS)"
+Write-Host "Perf logs: enabled (events=$(-not $NoEvents), threshold_ms=$env:FLDR_PERF_MS)"
 Write-Host "GPUI frames: $(-not $NoGpuiFrames)"
 Write-Host "Isolation: sidebar=$SkipSidebar overlays=$SkipOverlays inspector=$SkipInspector"
-Write-Host "Atlas:     cargo $($buildCommand -join ' ')"
+Write-Host "FLDR:     cargo $($buildCommand -join ' ')"
 
-# Build the main Atlas binary with live console output so the user sees progress.
+# Build the main FLDR binary with live console output so the user sees progress.
 & cargo @buildCommand
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-$atlasExe = [System.IO.Path]::GetFullPath((Join-Path $root "target\$profile\FLDR.exe"))
+$fldrExe = [System.IO.Path]::GetFullPath((Join-Path $root "target\$profile\FLDR.exe"))
 if ($BuildOnly) {
-    Write-Host "Built:     $atlasExe"
+    Write-Host "Built:     $fldrExe"
     exit 0
 }
 
@@ -201,8 +201,8 @@ try {
         $previousErrorAction = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            Write-Host "Running:   $atlasExe $(if ($appArgs) { $appArgs -join ' ' })"
-            & $atlasExe @appArgs
+            Write-Host "Running:   $fldrExe $(if ($appArgs) { $appArgs -join ' ' })"
+            & $fldrExe @appArgs
             $cargoExit = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $previousErrorAction
@@ -227,26 +227,26 @@ try {
         $stdoutPath = "$resolvedLogPath.$captureId.stdout.tmp"
         $stderrPath = "$resolvedLogPath.$captureId.stderr.tmp"
         $gpuiFrameLog = if ($env:GPUI_FRAME_LOG) { $env:GPUI_FRAME_LOG } else { "unset" }
-        $skipSidebarValue = if ($env:ATLAS_PERF_SKIP_SIDEBAR) { $env:ATLAS_PERF_SKIP_SIDEBAR } else { "0" }
-        $skipOverlaysValue = if ($env:ATLAS_PERF_SKIP_OVERLAYS) { $env:ATLAS_PERF_SKIP_OVERLAYS } else { "0" }
-        $skipInspectorValue = if ($env:ATLAS_PERF_SKIP_INSPECTOR) { $env:ATLAS_PERF_SKIP_INSPECTOR } else { "0" }
+        $skipSidebarValue = if ($env:FLDR_PERF_SKIP_SIDEBAR) { $env:FLDR_PERF_SKIP_SIDEBAR } else { "0" }
+        $skipOverlaysValue = if ($env:FLDR_PERF_SKIP_OVERLAYS) { $env:FLDR_PERF_SKIP_OVERLAYS } else { "0" }
+        $skipInspectorValue = if ($env:FLDR_PERF_SKIP_INSPECTOR) { $env:FLDR_PERF_SKIP_INSPECTOR } else { "0" }
         $header = @(
-            "# Atlas release-perf"
-            "# ATLAS_PERF=$env:ATLAS_PERF ATLAS_PERF_EVENTS=$env:ATLAS_PERF_EVENTS ATLAS_PERF_MS=$env:ATLAS_PERF_MS"
+            "# FLDR release-perf"
+            "# FLDR_PERF=$env:FLDR_PERF FLDR_PERF_EVENTS=$env:FLDR_PERF_EVENTS FLDR_PERF_MS=$env:FLDR_PERF_MS"
             "# GPUI_FRAME_LOG=$gpuiFrameLog RUST_LOG=$env:RUST_LOG"
-            "# ATLAS_PERF_SKIP_SIDEBAR=$skipSidebarValue ATLAS_PERF_SKIP_OVERLAYS=$skipOverlaysValue ATLAS_PERF_SKIP_INSPECTOR=$skipInspectorValue"
-            "# FLDR_CONFIG_DIR=$env:FLDR_CONFIG_DIR ATLAS_PERF_AUTOMATE_SPLITS=$env:ATLAS_PERF_AUTOMATE_SPLITS ATLAS_PERF_SPLIT_COUNT=$env:ATLAS_PERF_SPLIT_COUNT ATLAS_PERF_SPLIT_INTERVAL_MS=$env:ATLAS_PERF_SPLIT_INTERVAL_MS"
+            "# FLDR_PERF_SKIP_SIDEBAR=$skipSidebarValue FLDR_PERF_SKIP_OVERLAYS=$skipOverlaysValue FLDR_PERF_SKIP_INSPECTOR=$skipInspectorValue"
+            "# FLDR_CONFIG_DIR=$env:FLDR_CONFIG_DIR FLDR_PERF_AUTOMATE_SPLITS=$env:FLDR_PERF_AUTOMATE_SPLITS FLDR_PERF_SPLIT_COUNT=$env:FLDR_PERF_SPLIT_COUNT FLDR_PERF_SPLIT_INTERVAL_MS=$env:FLDR_PERF_SPLIT_INTERVAL_MS"
             ""
         ) -join "`n"
         [System.IO.File]::WriteAllText($resolvedLogPath, $header, $utf8NoBom)
 
-        Write-Host "Atlas:     $atlasExe $(if ($appArgs) { $appArgs -join ' ' })"
+        Write-Host "FLDR:     $fldrExe $(if ($appArgs) { $appArgs -join ' ' })"
         Write-Host "Capturing: $resolvedLogPath"
-        Write-Host "Tip:       Close Atlas window or press Ctrl+C in this terminal to finish capture cleanly."
+        Write-Host "Tip:       Close FLDR window or press Ctrl+C in this terminal to finish capture cleanly."
 
         $captureMerged = $false
         try {
-            $cargoExit = Invoke-PerfCapture -FilePath $atlasExe `
+            $cargoExit = Invoke-PerfCapture -FilePath $fldrExe `
                 -Arguments $appArgs `
                 -WorkingDirectory $root `
                 -StdoutPath $stdoutPath `

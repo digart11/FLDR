@@ -92,7 +92,7 @@ def closure(metadata: dict, roots: set[str], kinds: set[str | None]) -> set[str]
 def generate() -> tuple[dict[Path, str], dict]:
     default = cargo_metadata()
     audit = cargo_metadata(all_features=True)
-    release_roots = {p["id"] for p in default["packages"] if p["name"] in {"atlas"}}
+    release_roots = {p["id"] for p in default["packages"] if p["name"] == "fldr"}
     runtime = closure(default, release_roots, {None})
     build = closure(default, release_roots, {None, "build"})
     documents: dict[str, str] = {}

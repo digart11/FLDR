@@ -8,14 +8,12 @@ build*.txt
 *.orig
 *.rej
 # Local vendored-binary scratch; keep the embedded UnRAR binary tracked.
-crates/atlas-core/vendor/unrar-bin/*
-!crates/atlas-core/vendor/unrar-bin/UnRAR.exe
+crates/fldr-core/vendor/unrar-bin/*
+!crates/fldr-core/vendor/unrar-bin/UnRAR.exe
 .env
 
 # Local logs and stray Windows device-name files
 *.log
-atlas_err.log
-atlas_out.log
 perf-logs/
 perf-details-element.summary.txt
 nul
@@ -83,7 +81,6 @@ leaks*.json
 /Releases/
 /fileop_icon.png
 /.env.example
-/scripts/migrate-fldr-shortcuts.ps1
 /scripts/update-fileop-icon.ps1
 /.github/workflows/ci.yml
 *.psd

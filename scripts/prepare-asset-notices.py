@@ -36,7 +36,7 @@ def main():
     ofl = fetch(ofl_url)
     # Attach each font's actual copyright/RFN header to the unchanged OFL body.
     body = ofl[ofl.index("SIL OPEN FONT LICENSE Version 1.1"):]
-    fonts = list((ROOT / "crates/atlas-ui/assets/fonts").rglob("*.ttf"))
+    fonts = list((ROOT / "crates/fldr-ui/assets/fonts").rglob("*.ttf"))
     for path in fonts:
         with TTFont(path) as font:
             name = font["name"].getDebugName(1) or path.stem
@@ -47,12 +47,12 @@ def main():
               {path.stem+"-OFL.txt": copyright+"\n\n"+body}, [path])
     phosphor_url = "https://raw.githubusercontent.com/phosphor-icons/core/main/LICENSE"
     asset("Phosphor Icons", "Bundled SVG snapshot", "MIT", phosphor_url, "desktop-artwork",
-          {"Phosphor-LICENSE.txt":fetch(phosphor_url)}, list((ROOT/"crates/atlas-ui/assets/icons/ph").glob("*.svg")))
+          {"Phosphor-LICENSE.txt":fetch(phosphor_url)}, list((ROOT/"crates/fldr-ui/assets/icons/ph").glob("*.svg")))
     lucide = DIRECTORY/"Lucide-LICENSE.txt"
     asset("Lucide icon artwork", "Bundled GPUI Component SVG snapshot", "ISC", "https://github.com/lucide-icons/lucide", "desktop-component-artwork",
           {"Lucide-LICENSE.txt":lucide.read_text(encoding="utf-8")}, list((ROOT/"vendor/gpui-component-fork/crates/assets/assets/icons").glob("*.svg")))
     asset("UnRAR for Windows", "7.20 x64", "LicenseRef-UnRAR", "https://www.rarlab.com/rar_add.htm", "windows-bundled-tool",
-          {"UnRAR-NOTICE.txt":"UnRAR 7.20 x64 freeware\nCopyright (c) 1993-2026 Alexander Roshal\nThe unmodified UnRAR command-line executable is distributed for archive reading/extraction.\nPublisher: RARLAB — https://www.rarlab.com/\nUnRAR components and licensing: https://www.rarlab.com/rar_add.htm\nRAR/WinRAR EULA (including the UnRAR distribution exception): https://www.rarlab.com/license.htm\nDo not apply Atlas's software license to this executable."}, [ROOT/"crates/atlas-core/vendor/unrar-bin/UnRAR.exe"])
+          {"UnRAR-NOTICE.txt":"UnRAR 7.20 x64 freeware\nCopyright (c) 1993-2026 Alexander Roshal\nThe unmodified UnRAR command-line executable is distributed for archive reading/extraction.\nPublisher: RARLAB — https://www.rarlab.com/\nUnRAR components and licensing: https://www.rarlab.com/rar_add.htm\nRAR/WinRAR EULA (including the UnRAR distribution exception): https://www.rarlab.com/license.htm\nDo not apply Atlas's software license to this executable."}, [ROOT/"crates/fldr-core/vendor/unrar-bin/UnRAR.exe"])
     asset("rclone", "1.74.4", "MIT", "https://github.com/rclone/rclone/tree/v1.74.4", "optional-cloud-tool",
           {"rclone-COPYING.txt":fetch("https://raw.githubusercontent.com/rclone/rclone/v1.74.4/COPYING")})
     asset("WinFsp", "2.1", "GPL-3.0-only WITH LicenseRef-WinFsp-FLOSS-exception", "https://github.com/winfsp/winfsp/tree/v2.1", "separately-installed-optional-driver",

@@ -17,7 +17,7 @@ class FramePhasesTests(unittest.TestCase):
             "[gpui-phases] root_request_other=3.000ms layout_solve=5.000ms "
             "prepaint_other=6.000ms hit_test=1.000ms paint=4.500ms a11y_finish=0.500ms "
             "layout_measure=2.000ms layout_solve_ex_measure=3.000ms solve_calls=1 measure_calls=4",
-            "[atlas-perf] frame_summary details.element.prepaint_ms=6.00 details.ring.sync_ms=2.00",
+            "[fldr-perf] frame_summary details.element.prepaint_ms=6.00 details.ring.sync_ms=2.00",
         ])
         self.assertEqual(result["draws_with_phase_split"], 1)
         self.assertEqual(result["worst_draws"][0]["phase_sum_ms"], 20)

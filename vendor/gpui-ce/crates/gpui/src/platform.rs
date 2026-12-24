@@ -908,6 +908,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// The default implementation does nothing for platforms that do not support
     /// changing window visibility at runtime.
     fn set_visible(&self, _visible: bool) {}
+
+    /// Stage a hidden HWND at its final size before GPUI samples its DPI and viewport.
+    #[cfg(target_os = "windows")]
+    fn prepare_hidden_frame(&self, _maximized: bool) {}
+
+    /// Reveal a staged window after its first scene has been submitted.
+    #[cfg(target_os = "windows")]
+    fn reveal_hidden_frame(&self) { self.set_visible(true); }
     fn minimize(&self);
     fn zoom(&self);
     fn toggle_fullscreen(&self);
@@ -2162,6 +2170,11 @@ pub struct WindowOptions {
     #[cfg(target_os = "windows")]
     pub windows_window_background: WindowsWindowBackground,
 
+    /// For transient Windows windows opened with show=false. Disable per-HWND
+    /// transitions, precompose the first frame, then show and focus the window.
+    #[cfg(target_os = "windows")]
+    pub windows_precompose: bool,
+
     /// The background appearance of a Linux window.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub linux_window_background: LinuxWindowBackground,
@@ -2312,6 +2325,8 @@ impl Default for WindowOptions {
             macos_window_background: MacosWindowBackground::default(),
             #[cfg(target_os = "windows")]
             windows_window_background: WindowsWindowBackground::default(),
+            #[cfg(target_os = "windows")]
+            windows_precompose: false,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             linux_window_background: LinuxWindowBackground::default(),
             #[cfg(target_family = "wasm")]

@@ -54,7 +54,7 @@ settings_palette_translations = {
     "settings_type_select": "選取相符項目",
     "settings_type_hotkey": "觸發快速鍵",
     "settings_filter_sticky": "切換資料夾時保留篩選條件",
-    "settings_win_e": "使用 Win+E 開啟 Atlas",
+    "settings_win_e": "使用 Win+E 開啟 FLDR",
     "settings_win_e_error": "無法更改 Win+E 快速鍵: %{error}",
 
     # palette_* (54 keys)

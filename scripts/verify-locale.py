@@ -10,7 +10,7 @@ import sys
 import os
 import yaml
 
-LOCALES_DIR = os.path.join(os.path.dirname(__file__), "..", "crates", "atlas-ui", "locales")
+LOCALES_DIR = os.path.join(os.path.dirname(__file__), "..", "crates", "fldr-ui", "locales")
 EN_FILE = os.path.join(LOCALES_DIR, "en.yml")
 
 def load_yaml(path):

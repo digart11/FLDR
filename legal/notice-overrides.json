@@ -95,6 +95,22 @@
     "repository": "https://github.com/brendanzab/codespan",
     "revision": "fd389a13f5bb6d625b71e2e4694b26e127f393f9"
   },
+  "cargo:delegate@0.13.5": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_delegate_0.13.5/LICENSE-APACHE",
+        "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+        "url": "https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-APACHE"
+      },
+      {
+        "path": "legal/upstream/cargo_delegate_0.13.5/LICENSE-MIT",
+        "sha256": "be7ee8aa49dc586023669a0c600a0536fce6a9f61264a53a67cdd842564ed899",
+        "url": "https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT"
+      }
+    ],
+    "repository": "https://github.com/kobzol/rust-delegate",
+    "revision": "b129d4cbf4cc499eff7743365dcb0fe5d8d2e820"
+  },
   "cargo:hexf-parse@0.2.1": {
     "basis": "Published package declaration and standard license texts; standalone upstream notice absent.",
     "notices": [
@@ -109,6 +125,17 @@
         "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/CC0-1.0.txt"
       }
     ]
+  },
+  "cargo:lazy-regex-proc_macros@3.6.0": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_lazy-regex-proc_macros_3.6.0/LICENSE",
+        "sha256": "89461664ce2aee7d80ea8fba7118fe7abd490d76ba435cf1d81d3128e060711f",
+        "url": "https://raw.githubusercontent.com/Canop/lazy-regex/692c46e624ad1e37d9587a99ca4ca12dae1bad26/LICENSE"
+      }
+    ],
+    "repository": "https://github.com/Canop/lazy-regex",
+    "revision": "692c46e624ad1e37d9587a99ca4ca12dae1bad26"
   },
   "cargo:lofty@0.22.4": {
     "notices": [
@@ -274,6 +301,17 @@
     "repository": "https://github.com/Serial-ATA/lofty-rs",
     "revision": "76ff7093a1f6a98c60297de4695709d04c8c1f47"
   },
+  "cargo:pageant@0.2.5": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_pageant_0.2.5/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "url": "https://raw.githubusercontent.com/warp-tech/russh/183a22e8f8f490fa09b6eb7bd044ef99d8c4414f/LICENSE.txt"
+      }
+    ],
+    "repository": "https://github.com/warp-tech/russh",
+    "revision": "183a22e8f8f490fa09b6eb7bd044ef99d8c4414f"
+  },
   "cargo:profiling-procmacros@1.0.18": {
     "notices": [
       {
@@ -305,6 +343,39 @@
     ],
     "repository": "https://github.com/aclysma/profiling",
     "revision": "8271551172eb6fa4cba47369aedd93790c623df9"
+  },
+  "cargo:russh-cryptovec@0.66.2": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_russh-cryptovec_0.66.2/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "url": "https://raw.githubusercontent.com/warp-tech/russh/783e717f416b0d57b4d85ffb64de6853fb519634/LICENSE.txt"
+      }
+    ],
+    "repository": "https://github.com/warp-tech/russh",
+    "revision": "783e717f416b0d57b4d85ffb64de6853fb519634"
+  },
+  "cargo:russh-util@0.66.0": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_russh-util_0.66.0/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "url": "https://raw.githubusercontent.com/warp-tech/russh/407355ec6e961934e35c0da37ba3a14cf3a40068/LICENSE.txt"
+      }
+    ],
+    "repository": "https://github.com/warp-tech/russh",
+    "revision": "407355ec6e961934e35c0da37ba3a14cf3a40068"
+  },
+  "cargo:russh@0.66.2": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_russh_0.66.2/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "url": "https://raw.githubusercontent.com/warp-tech/russh/783e717f416b0d57b4d85ffb64de6853fb519634/LICENSE.txt"
+      }
+    ],
+    "repository": "https://github.com/warp-tech/russh",
+    "revision": "783e717f416b0d57b4d85ffb64de6853fb519634"
   },
   "cargo:rust-i18n-macro@3.1.5": {
     "basis": "Published package declaration and standard license texts; standalone upstream notice absent.",
@@ -398,6 +469,22 @@
     ],
     "repository": "https://github.com/gfx-rs/rspirv",
     "revision": "8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4"
+  },
+  "cargo:suppaftp@13.1.0": {
+    "notices": [
+      {
+        "path": "legal/upstream/cargo_suppaftp_13.1.0/LICENSE-APACHE",
+        "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "url": "https://raw.githubusercontent.com/veeso/suppaftp/6238c84db44921b3c76b19bfe81345ba315434cf/LICENSE-APACHE"
+      },
+      {
+        "path": "legal/upstream/cargo_suppaftp_13.1.0/LICENSE-MIT",
+        "sha256": "4e883a0c89656afe3aaa559b3d4096a8aaa7534f00937f1c0054e231b2928078",
+        "url": "https://raw.githubusercontent.com/veeso/suppaftp/6238c84db44921b3c76b19bfe81345ba315434cf/LICENSE-MIT"
+      }
+    ],
+    "repository": "https://github.com/veeso/suppaftp",
+    "revision": "6238c84db44921b3c76b19bfe81345ba315434cf"
   },
   "cargo:svg_fmt@0.4.5": {
     "notices": [

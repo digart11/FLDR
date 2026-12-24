@@ -1,6 +1,6 @@
 // Standalone regression against the existing debug Taffy artifact; no UI launch.
 use taffy::prelude::*;
-#[path = "../crates/atlas-ui/src/ui/status_layout.rs"] mod status_layout;
+#[path = "../crates/fldr-ui/src/ui/status_layout/geometry.rs"] mod status_layout;
 #[test]
 fn intrinsic_metadata_shrinks_only_when_necessary_and_never_displaces_essentials() {
     for pane_width in [280., 480., 640., 900., 1600.] {

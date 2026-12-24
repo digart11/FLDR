@@ -1,4 +1,4 @@
-"""Launch only the supplied Atlas build with isolated preferences and sample idle CPU.
+"""Launch only the supplied FLDR build with isolated preferences and sample idle CPU.
 
 This is a process smoke check, not an interactive or visual acceptance test.
 Requires psutil. Artifacts stay in the explicitly selected output directory.
@@ -27,7 +27,7 @@ def main():
     config.mkdir()
     files.mkdir()
     for index in range(32):
-        (files / f"file{index}.txt").write_text("Atlas parity smoke fixture\n", encoding="utf-8")
+        (files / f"file{index}.txt").write_text("FLDR parity smoke fixture\n", encoding="utf-8")
     (config / "settings.json").write_text(json.dumps({
         "getting_started_seen": True, "autosave_session": False,
         "show_inspector": False, "eco_mode": False,
@@ -45,7 +45,7 @@ def main():
         try:
             time.sleep(args.settle)
             if process.poll() is not None:
-                raise RuntimeError(f"Atlas exited during startup: {process.returncode}; see runtime.log")
+                raise RuntimeError(f"FLDR exited during startup: {process.returncode}; see runtime.log")
             observed = psutil.Process(process.pid)
             before = observed.cpu_times()
             sample_start = time.monotonic()
@@ -67,7 +67,7 @@ def main():
             (output / "idle.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
             print(json.dumps(report, indent=2))
         finally:
-            # Only the process created here is stopped; no other Atlas windows are touched.
+            # Only the process created here is stopped; no other FLDR windows are touched.
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=15)

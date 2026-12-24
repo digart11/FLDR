@@ -5,7 +5,7 @@ param(
     [switch]$Nightly,
     [switch]$Lean,
     [switch]$Run,
-    [string]$TargetDirectory = 'C:\Build\FileOP',
+    [string]$TargetDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'FLDR-build'),
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$CargoArgs
 )
@@ -36,7 +36,7 @@ else {
 $command = @("build", "--offline", "--locked", "--release", "-j", "4")
 if (-not $Lean) {
     # Keep the provider protocol in sync with the host from this same checkout.
-    $command += @("-p", "atlas", "-p", "atlas-cloud-extension")
+    $command += @("-p", "fldr", "-p", "fldr-cloud-extension")
 }
 if ($Lean) {
     $command += "--no-default-features"

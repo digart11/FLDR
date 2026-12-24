@@ -11,7 +11,7 @@ $zip = Join-Path $repo "target\extensions\$asset"
 if (-not $SkipBuild) {
     Push-Location $repo
     try {
-        cargo build --release --locked -p atlas-cloud-extension
+        cargo build --release --locked -p fldr-cloud-extension
         if ($LASTEXITCODE -ne 0) { throw "Cloud extension build failed ($LASTEXITCODE)." }
     } finally {
         Pop-Location

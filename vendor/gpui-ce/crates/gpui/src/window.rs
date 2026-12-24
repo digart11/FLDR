@@ -1514,6 +1514,22 @@ impl Window {
             },
         )?;
 
+        #[cfg(target_os = "windows")]
+        if !show && options.windows_precompose {
+            platform_window.prepare_hidden_frame(matches!(window_bounds, WindowBounds::Maximized(_)));
+            // App::open_window installs the root, draws once and registers the
+            // handle before deferred effects run. Hidden HWNDs need not receive
+            // a frame request, so submit that scene explicitly, without a timer.
+            cx.defer(move |cx| {
+                handle.update(cx, |_, window, _| {
+                    if window.needs_present.get() {
+                        window.present();
+                    }
+                    window.platform_window.reveal_hidden_frame();
+                }).ok();
+            });
+        }
+
         let tab_bar_visible = platform_window.tab_bar_visible();
         SystemWindowTabController::init_visible(cx, tab_bar_visible);
         if let Some(tabs) = platform_window.tabbed_windows() {
@@ -5283,6 +5299,28 @@ impl Window {
             },
             self.element_opacity(),
         );
+    }
+
+    /// Release a retired image frame unless a retained scene can still replay its tile.
+    /// Call before painting. A false result can be retried on a later natural draw.
+    pub fn drop_unused_image_frame(&mut self, params: &RenderImageParams) -> bool {
+        let key = params.clone().into();
+        // The callback never creates a texture for a cache miss.
+        let tile = match self.sprite_atlas.get_or_insert_with(&key, &mut || Ok(None)) {
+            Ok(None) => return true,
+            Ok(Some(tile)) => tile,
+            Err(_) => return false,
+        };
+        // A cropped sprite can have different bounds but shares the allocation.
+        for scene in [&self.rendered_frame.scene, &self.next_frame.scene] {
+            if scene.polychrome_sprites.iter().any(|sprite| {
+                sprite.tile.texture_id == tile.texture_id && sprite.tile.tile_id == tile.tile_id
+            }) {
+                return false;
+            }
+        }
+        self.sprite_atlas.remove(&key);
+        true
     }
 
     /// Removes an image from the sprite atlas.

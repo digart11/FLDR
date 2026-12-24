@@ -1,4 +1,4 @@
-"""Comprehensive certification suite for Atlas format conversions.
+"""Comprehensive certification suite for FLDR format conversions.
 
 Executes all 285 native catalog routes with real, valid fixtures across all 53 formats,
 performs independent verification on every conversion output, and generates an audit report.
@@ -54,7 +54,7 @@ def ensure_fixtures(out_dir: Path):
     svg_content = """<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
   <rect width="100" height="100" fill="#2080c0"/>
   <circle cx="50" cy="50" r="30" fill="#ffffff"/>
-  <text x="50" y="55" font-size="14" text-anchor="middle" fill="#000000">Atlas</text>
+  <text x="50" y="55" font-size="14" text-anchor="middle" fill="#000000">FLDR</text>
 </svg>"""
     (out_dir / "fixture.svg").write_text(svg_content, encoding="utf-8")
     with gzip.open(out_dir / "fixture.svgz", "wb") as f:
@@ -82,7 +82,7 @@ def ensure_fixtures(out_dir: Path):
         encoding="utf-8",
     )
     (out_dir / "fixture.smi").write_text(
-        "<SAMI>\n<HEAD><TITLE>Test</TITLE></HEAD>\n<BODY>\n<SYNC Start=1000><P Class=Atlas>First subtitle line\n<SYNC Start=3000><P Class=Atlas>&nbsp;\n<SYNC Start=4000><P Class=Atlas>Second subtitle line\n<SYNC Start=6000><P Class=Atlas>&nbsp;\n</BODY>\n</SAMI>\n",
+        "<SAMI>\n<HEAD><TITLE>Test</TITLE></HEAD>\n<BODY>\n<SYNC Start=1000><P Class=FLDR>First subtitle line\n<SYNC Start=3000><P Class=FLDR>&nbsp;\n<SYNC Start=4000><P Class=FLDR>Second subtitle line\n<SYNC Start=6000><P Class=FLDR>&nbsp;\n</BODY>\n</SAMI>\n",
         encoding="utf-8",
     )
     (out_dir / "fixture.ttml").write_text(
@@ -144,11 +144,11 @@ END:VCARD
 """, encoding="utf-8")
 
     # 5. Documents / Books / Text
-    (out_dir / "fixture.txt").write_text("Hello World from Atlas.\nThis is a sample text document.\n", encoding="utf-8")
-    (out_dir / "fixture.md").write_text("# Atlas Heading\n\nThis is a markdown paragraph with **bold** text.\n", encoding="utf-8")
+    (out_dir / "fixture.txt").write_text("Hello World from FLDR.\nThis is a sample text document.\n", encoding="utf-8")
+    (out_dir / "fixture.md").write_text("# FLDR Heading\n\nThis is a markdown paragraph with **bold** text.\n", encoding="utf-8")
     (out_dir / "fixture.fb2").write_text("""<?xml version="1.0" encoding="utf-8"?>
 <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
-  <description><title-info><book-title>Atlas Test Book</book-title></title-info></description>
+  <description><title-info><book-title>FLDR Test Book</book-title></title-info></description>
   <body><title><p>Chapter One</p></title><p>This is the first paragraph of the FB2 document.</p></body>
 </FictionBook>
 """, encoding="utf-8")
@@ -163,7 +163,7 @@ END:VCARD
 </container>""")
         z.writestr("OEBPS/content.opf", """<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="2.0">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Atlas EPUB</dc:title><dc:identifier id="BookId">atlas-123</dc:identifier></metadata>
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>FLDR EPUB</dc:title><dc:identifier id="BookId">fldr-123</dc:identifier></metadata>
   <manifest><item id="chapter1" href="chapter1.xhtml" media-type="application/xhtml+xml"/></manifest>
   <spine><itemref idref="chapter1"/></spine>
 </package>""")
@@ -191,7 +191,7 @@ END:VCARD
 </Relationships>""")
             z.writestr("word/document.xml", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body><w:p><w:r><w:t>Hello from Atlas Word Document</w:t></w:r></w:p></w:body>
+  <w:body><w:p><w:r><w:t>Hello from FLDR Word Document</w:t></w:r></w:p></w:body>
 </w:document>""")
             if pkg_type == "docm":
                 z.writestr("word/vbaProject.bin", b"fake-vba")
@@ -201,7 +201,7 @@ END:VCARD
     make_word_pkg(out_dir / "fixture.dotx", "dotx")
 
     # 6. Archives (zip, tar, tar.gz, tar.bz2, tar.xz)
-    sample_text = b"Hello from Atlas archive content\n"
+    sample_text = b"Hello from FLDR archive content\n"
     with zipfile.ZipFile(out_dir / "fixture.zip", "w") as z:
         z.writestr("sample.txt", sample_text)
 
@@ -507,7 +507,7 @@ def main():
     executable = ROOT / "target" / "debug" / "examples" / "conversion_probe.exe"
     if not executable.exists():
         print("Building conversion_probe...")
-        subprocess.run(["cargo", "build", "-p", "atlas-core", "--example", "conversion_probe"], check=True)
+        subprocess.run(["cargo", "build", "-p", "fldr-core", "--example", "conversion_probe"], check=True)
 
     print("Generating fixtures for all 53 formats...")
     ensure_fixtures(FIXTURES_DIR)

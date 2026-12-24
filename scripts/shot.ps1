@@ -1,6 +1,6 @@
-# Capture the true composited Atlas window (acrylic/glass shows only via CopyFromScreen,
+# Capture the true composited FLDR window (acrylic/glass shows only via CopyFromScreen,
 # never PrintWindow — PrintWindow renders the transparent window over black).
-param([string]$Out = "$env:TEMP\atlas-shot.png", [string]$Proc = "atlas")
+param([string]$Out = "$env:TEMP\fldr-shot.png", [string]$Proc = "FLDR")
 
 Add-Type -AssemblyName System.Drawing
 $sig = @'

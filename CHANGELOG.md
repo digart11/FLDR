@@ -1,6 +1,43 @@
 # Changelog
 
-All notable changes to FLDR are documented here.
+## [1.4.0]
+
+Changes since the public 1.2.0 release.
+
+### First run and Reset Settings
+
+- Start in Evergreen Bloom Glass with Segoe UI 13, 90% Global Zoom and a Details layout with alternating rows.
+- Use separate labels for the new-folder, text-file and terminal actions. Show the folder header and calculate local disk statistics automatically. Network calculation remains off.
+- Keep saved preferences on upgrade. Reset Settings restores the new appearance and behavior.
+
+### Photos and Quick View
+
+- Use Windows Imaging Component and installed Windows HEIF and HEVC extensions for supported HEIC and HEIF files in Grid, Quick View and Convert files. JPEG, PNG and lossless WebP exports use the primary image, with resizing and JPEG quality controls.
+- Show a small embedded preview when available while a larger image loads in the background. Reuse thumbnail work during navigation and release unused Grid textures after the last view finishes using them.
+- Apply image orientation and export in SDR with an sRGB profile. Retain selected camera, lens, exposure and capture-time fields for readable EXIF blocks. Do not copy GPS metadata. This is a still-image workflow, with a 128 MiB input limit and an 80-megapixel decode limit.
+- Extended Quick View with animated images, native media playback, selectable text, Photoshop composites and more file metadata.
+
+### Archives and transfers
+
+- Stream solid 7z blocks without starting the same block over for each member. Show preparation, measured file and byte progress, the current item when available, waiting states and actionable failures.
+- Keep cancellation available during archive inspection and while skipping members. Preserve completed output and clean up incomplete output on cancellation or failure.
+- Added FTP, explicit and implicit FTPS and SFTP connections and transfer recovery. Unavailable sessions no longer leave the previous connection's rows visible.
+- Resolve mapped drives and UNC paths consistently for supported Copy Manager requests, overlap checks and recovery. Recognize preparation in single and batch transfers. Avoid duplicate execution when the receiver may already own the operation.
+- Check for batch rename collisions, improve Windows name handling during moves and Undo, and respect cancellation before committing transfers.
+
+### Folder navigation and performance
+
+- Added the optional Folder Intelligence Header. Each pane has its own counts, category filters and hidden-item toggle. Category widths reflect item counts. Exact cached size totals are distinguished from immediate file sizes.
+- Reduced work at startup and when opening large folders. Avoid unnecessary network checks for local statistics and improve discovery of registered sync folders.
+- Keep selections, filters, directory watchers and provider listings separate across split panes. Reject stale previews, search results and errors after navigation. Handle moves across folder boundaries.
+- Keep reveal requests tied to the requested file through startup and refresh when Windows supplies a filename. Improve tab reuse during Shell callbacks.
+
+### Readability and menus
+
+- Adjust selection text contrast for row stripes, accent opacity and focus. Apply the same contrast to names and metadata.
+- Scale file text and interface controls independently. Align row height, scrolling and selection with the chosen font. Improve small text on translucent backgrounds and resolve Segoe UI Variable more reliably.
+- Give the active tab a continuous open-bottom outline and improve inactive label contrast and weight.
+- Stabilize right-click menus while Shell handlers load. Offer relevant image editors, archive commands, text editing and terminal actions when available. Show common actions for mixed selections. Load the classic Shell menu under **More options** and scroll long menus within the window.
 
 ## [1.2.0]
 

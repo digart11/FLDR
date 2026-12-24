@@ -4,9 +4,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("pass an output directory")?;
     let directory = std::path::absolute(directory)?;
-    std::env::set_var("ATLAS_PREVIEW_LAB", &directory);
+    std::env::set_var("FLDR_PREVIEW_LAB", &directory);
     std::env::set_var("FLDR_CONFIG_DIR", directory.join("config"));
-    std::env::set_var("ATLAS_ZIP_DOCX_LAB", "1");
+    std::env::set_var("FLDR_ZIP_DOCX_LAB", "1");
     // GPUI debug view trees need more than Windows' default 1 MiB stack.
     std::thread::Builder::new()
         .stack_size(64 << 20)
@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .enable_all()
                 .build()
                 .expect("diagnostic runtime");
-            atlas_ui::run(
+            fldr_ui::run(
                 runtime.handle().clone(),
                 std::time::Instant::now(),
                 None,

@@ -1,4 +1,4 @@
-"""Summarize GPUI draw phases and Atlas Details spans without summing nested spans.
+"""Summarize GPUI draw phases and FLDR Details spans without summing nested spans.
 
 Reads only the supplied capture. Old captures remain readable, but their
 prepaint/layout split cannot be recovered retroactively.

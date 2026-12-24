@@ -5,7 +5,7 @@ author = "Atlas Team"
 description = "Grid thumbnails for video, PDF and PSD/large-raster files using local tools"
 kind = "declarative"
 
-# Thumbnailer commands (thumbnail = true) are not shown in the menu. Atlas runs them in
+# Thumbnailer commands (thumbnail = true) are not shown in the menu. FLDR runs them in
 # the background for files they `accept`, substituting {input} and {output} (a temp PNG),
 # then caches the result as a grid thumbnail. They only activate when their `requires`
 # binaries are on PATH, so missing tools simply fall back to the file-type glyph.
@@ -37,4 +37,4 @@ accepts = { extensions = ["psd", "psb", "xcf", "heic", "heif", "avif", "tga", "d
 
 # 3D model thumbnails need a headless renderer (e.g. a glTF/OBJ rasterizer). Add a
 # command here with `requires = ["<your-tool>"]` and a `run` that writes a PNG to
-# {output}; Atlas will pick it up automatically.
+# {output}; FLDR will pick it up automatically.

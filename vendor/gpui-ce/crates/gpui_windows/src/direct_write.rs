@@ -341,6 +341,19 @@ impl DirectWriteState {
             }
             font_id = select_font(self, font);
         };
+        // The weight/stretch/style collection can expose SegUIVar.ttf only
+        // as Small, Text and Display. Use the UI text face for the generic
+        // family, keeping the requested weight, features and original cache key.
+        if font_id.is_none() && font.family.as_str().eq_ignore_ascii_case("Segoe UI Variable") {
+            let mut resolved = font.clone();
+            for name in ["Segoe UI Variable Text", "Segoe UI"] {
+                resolved.family = name.into();
+                font_id = select_font(self, &resolved);
+                if font_id.is_some() {
+                    break;
+                }
+            }
+        }
         let font_id = font_id?;
         self.font_to_font_id.insert(font.clone(), font_id);
         Some(font_id)
@@ -721,6 +734,14 @@ impl DirectWriteState {
         }
         let rendering_mode = match rendering_mode {
             DWRITE_RENDERING_MODE1_OUTLINE => DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+            // Glass requires grayscale coverage. Smooth curves in both axes at
+            // small sizes, retaining DirectWrite's grid fit and natural advances.
+            DWRITE_RENDERING_MODE1_NATURAL
+                if !params.subpixel_rendering && !params.is_emoji
+                    && params.font_size.as_f32() * params.scale_factor <= 24.0 =>
+            {
+                DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC
+            }
             m => m,
         };
 

@@ -7,7 +7,7 @@ $output = Join-Path $repo "target\extensions\icon-manager"
 if (-not $SkipBuild) {
     Push-Location $repo
     try {
-        cargo build --release --locked -p atlas-icon-extension
+        cargo build --release --locked -p fldr-icon-extension
     } finally {
         Pop-Location
     }

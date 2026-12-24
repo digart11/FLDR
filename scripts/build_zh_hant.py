@@ -25,7 +25,7 @@ from i18n_zh_hant.group_getting_overlay_root import group_getting_overlay_root_t
 from i18n_zh_hant.ext_tag_tooltip_theme import ext_tag_tooltip_theme_translations
 from i18n_zh_hant.misc import misc_translations
 
-LOCALES_DIR = os.path.join(SCRIPTS_DIR, "..", "crates", "atlas-ui", "locales")
+LOCALES_DIR = os.path.join(SCRIPTS_DIR, "..", "crates", "fldr-ui", "locales")
 REF_FILE = os.path.join(LOCALES_DIR, "reference_keys.json")
 EN_FILE = os.path.join(LOCALES_DIR, "en.yml")
 

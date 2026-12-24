@@ -12,7 +12,7 @@ if (-not (Test-Path $serviceExe)) {
     Write-Host "fldr-search-service.exe not found. Building release..." -ForegroundColor Yellow
     Push-Location (Join-Path $scriptDir "..")
     try {
-        cargo build --release -p atlas-search-service
+        cargo build --release -p fldr-search-service
     } finally {
         Pop-Location
     }

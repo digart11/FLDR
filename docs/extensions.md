@@ -1,11 +1,12 @@
-# Atlas extensions
+# FLDR extensions
 
-The feature guide's **Add extensions** topic opens Extension Manager and explains
-marketplace and local ZIP/folder installation. Its inventory uses the loaded
-manifests for names, descriptions, versions and totals. Installed includes visible
-tool providers such as Pandoc and Opus; hidden shared runtime tools are counted
-separately in the guide. Marketplace totals come from the remote registry and
-can differ from the bundled inventory.
+Extension Manager opens on Installed. It identifies the manifests bundled with
+FLDR and shows local packages separately. Use Install from file to choose a ZIP
+or folder. Reload refreshes the local registry. The Marketplace tab explains that
+online browsing is disabled. Optional engines still download when requested.
+
+The feature guide counts hidden shared tools separately. Installed lists visible
+providers such as Pandoc and Opus.
 
 DOCX text previews work without extensions. Document Previews uses the same native
 reader, which preserves paragraph/run text, XML entities, tabs and line breaks.
@@ -23,7 +24,7 @@ The audit reads local files only; it does not publish packages. Updating source
 manifests does not update the remote registry; use the publishing workflow below
 after building the corresponding package and sidecar assets.
 
-Atlas extensions live in the user data directory under
+FLDR extensions live in the user data directory under
 `extensions/<extension-id>/`. Each extension contains an `extension.toml`.
 
 ## Minimal manifest
@@ -52,26 +53,26 @@ accepts everything.
 ## Extension kinds
 
 - `declarative`: executes the tokenized `run` template without a shell.
-- `builtin`: implemented inside Atlas.
+- `builtin`: implemented inside FLDR.
 - `tool_provider`: hidden package that supplies approved external tools.
 - `sidecar`: an isolated executable. Provider sidecars use the versioned JSON-lines
   API; command sidecars receive one request on stdin and return one response on stdout.
 
 Declarative templates support `{input}`, `{dir}`, `{stem}`, `{ext}`, `{output}`
 and `{prompt:NAME}`. Every executable named by a template must also appear in
-that command's `requires` list. Atlas rejects undeclared programs.
+that command's `requires` list. FLDR rejects undeclared programs.
 
 ## Distribution and security
 
 Installing a local folder or ZIP is an explicit user action. Marketplace ZIPs
 and downloadable tools require a lowercase or uppercase SHA-256 digest in their
-registry metadata; Atlas verifies it before writing or extracting anything.
+registry metadata; FLDR verifies it before writing or extracting anything.
 Mutable `latest` download URLs should not be used with pinned hashes.
 
 Publish a marketplace extension with:
 
 ```powershell
-cargo run -p atlas-publisher -- publish .\path\to\extension `
+cargo run -p fldr-publisher -- publish .\path\to\extension `
   --bucket $env:R2_BUCKET --public-url $env:R2_PUBLIC_URL
 ```
 
@@ -82,7 +83,7 @@ Build the official Cloud sidecar and its pinned rclone payload with:
 
 ```powershell
 .\scripts\build-cloud-extension.ps1
-cargo run -p atlas-publisher -- publish .\target\extensions\cloud `
+cargo run -p fldr-publisher -- publish .\target\extensions\cloud `
   --bucket $env:R2_BUCKET --public-url $env:R2_PUBLIC_URL
 ```
 
@@ -91,12 +92,12 @@ On Windows, install the complete `target/extensions/cloud` folder or
 `rclone.exe`, the icon and third-party notices. Installing only the manifest or
 an older executable leaves Cloud unavailable. Browsing and transfers need no
 separate system installation of rclone. WinFsp is needed only for mounting a
-remote as a Windows drive; Atlas offers its installation when mounting.
+remote as a Windows drive; FLDR offers its installation when mounting.
 
 The host and provider use a versioned protocol. `build-release.ps1` and
 `run-release-perf.ps1` build the provider alongside the host so a fresh host does
 not reuse an incompatible Cloud executable. The Windows installer also carries
-the provider and the verified rclone payload. When starting Cloud, Atlas copies
+the provider and the verified rclone payload. When starting Cloud, FLDR copies
 these companion binaries into the extension directory.
 
 Before publishing, verify that the extension:

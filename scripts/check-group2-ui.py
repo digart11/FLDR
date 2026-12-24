@@ -4,7 +4,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 def src(path):
     return (ROOT / path).read_text(encoding="utf-8")
-UI = "crates/atlas-ui/src/"
+UI = "crates/fldr-ui/src/"
 class Group2Wiring(unittest.TestCase):
     def test_sidebar_has_three_region_ownership_and_small_window_fallback(self):
         text = src(UI + "ui/sidebar.rs")
@@ -13,7 +13,7 @@ class Group2Wiring(unittest.TestCase):
         self.assertIn("SectionKind::Places | SectionKind::Drives", text)
         self.assertIn("middle = middle.child(section_view)", text)
         self.assertIn('let mut middle = v_flex().w_full().h_auto().flex_none()', text)
-        self.assertIn('when(layout.overflow, |outer| outer.overflow_y_scroll()', text)
+        self.assertIn('when(layout.overflow && show_dock, |outer| outer.overflow_y_scroll()', text)
         self.assertNotIn('sidebar-recent-scroll', text)
         self.assertIn("drive_display_label(&drive.mount_point, &drive.label)", text)
         self.assertIn("ink.progress(frac, bar_color)", text)
@@ -35,14 +35,19 @@ class Group2Wiring(unittest.TestCase):
         self.assertNotIn("Progressive Disclosure", text)
         self.assertIn("last_tab_right = geoms.iter().filter(|geom| geom.visible)", text)
         self.assertIn("tab_overflow::new_tab_x(last_tab_right", text)
-        self.assertIn("outline.corner_radii", text)
-        self.assertIn("else { inactive_bg }", text)
+        self.assertIn("tab_shape::polygon(", text)
+        self.assertIn("tab_shape::contains(&hit_shapes", text)
+        self.assertIn("let material = if tab.is_active { active_bg }", text)
+        self.assertIn("address_policy::inactive_reduction(weight)", text)
+        self.assertIn("paint_polygon(window, origin, piece, material)", text)
     def test_commands_use_existing_actions_and_check_selection_destination_and_clipboard(self):
         text = src(UI + "ui/chrome.rs")
-        for action in ["NavigateBack", "NavigateForward", "NavigateUp", "Copy", "Cut", "Paste", "Delete", "CreateFolderFocused", "CreateTextFileFocused", "OpenSearchInPlace"]:
+        for action in ["NavigateBack", "NavigateForward", "NavigateUp", "Copy", "Cut", "Paste", "Delete", "CreateFolderFocused", "CreateTextFileFocused", "OpenPropertiesFocused", "OpenTerminal"]:
             self.assertIn("Action::" + action, text)
-        for marker in ["selected_paths_for_pane(pane_id)", "writable && has_clipboard", ".disabled(!enabled)", "this.activate_tab(pane_id)", "file-command-overflow"]:
+        for marker in ["selected_paths_for_pane(pane_id)", "writable && has_clipboard", "if !enabled { return; }", "this.activate_tab(pane_id)", "file-command-overflow"]:
             self.assertIn(marker, text)
+        self.assertIn("Action::OpenSearchInPlace", src(UI + "ui/palette/specs.rs"))
+        self.assertIn("this.process_actions(vec![Action::OpenSearchInPlace])", src(UI + "ui/root.rs"))
         self.assertIn("IsClipboardFormatAvailable", src(UI + "dnd/windows/ole_clipboard.rs"))
     def test_removed_section_four_does_not_replace_existing_pane_status(self):
         self.assertIn('format!("filter-status-{}", pane_id.0)', src(UI + "ui/chrome.rs"))
@@ -51,11 +56,14 @@ class Group2Wiring(unittest.TestCase):
         startup = src(UI + "app/startup.rs")
         for marker in ["observe_window_bounds", "from_millis(750)", "background_executor().spawn", "save_settings_if_current"]:
             self.assertIn(marker, startup)
-        self.assertIn("ui::window_geometry::restore(settings.window_geometry.as_ref(), cx)", src(UI + "lib.rs"))
+        launcher = src(UI + "lib.rs")
+        self.assertIn("first_session.as_ref().and_then(|session| session.geometry.as_ref())", launcher)
+        self.assertIn(".or(settings.window_geometry.as_ref())", launcher)
+        self.assertIn("ui::window_geometry::restore(geometry, cx)", launcher)
         text = src(UI + "ui/window_geometry.rs")
         for marker in ["display.uuid()", "cx.primary_display()", "display.visible_bounds()", "fit_to_monitor", "is_window_minimized"]:
             self.assertIn(marker, text)
-        self.assertIn('write_json("settings.json", settings)', src("crates/atlas-core/src/util/config.rs"))
+        self.assertIn('write_json("settings.json", settings)', src("crates/fldr-core/src/util/config.rs"))
     def test_native_drag_uses_shell_bitmap_and_preserves_ole_payload_guard(self):
         image = src(UI + "dnd/windows/drag_image.rs")
         for marker in ["InitializeFromBitmap", "SIID_FOLDER", "SIID_DOCNOASSOC", "if count > 1", "count.to_string()", "GetDpiForWindow", "DeleteObject"]:
@@ -73,7 +81,7 @@ class Group2Wiring(unittest.TestCase):
         self.assertIn("target.Drop", image)
         self.assertIn("DRAGDROP_S_USEDEFAULTCURSORS", src(UI + "dnd/windows/drop_source.rs"))
         self.assertIn("AnyDrag::new(DragNoop", src(UI + "ui/drag.rs"))
-        self.assertIn("AtlasIcon::Folder", src(UI + "ui/root.rs"))
+        self.assertIn("FldrIcon::Folder", src(UI + "ui/root.rs"))
     def test_text_policy_retains_backend_transparency_guard_and_user_font(self):
         renderer = src("vendor/gpui-ce/crates/gpui/src/window.rs")
         self.assertIn("fn should_use_subpixel_rendering", renderer)
@@ -84,17 +92,17 @@ class Group2Wiring(unittest.TestCase):
         self.assertIn('.font_family(self.state.settings.font_family.clone())', src(UI + "ui/root.rs"))
         self.assertIn('.recommended_rendering_mode(font_id, font_size)', renderer)
     def test_alternating_rows_are_opt_in_and_list_only_with_state_priority(self):
-        model = src("crates/atlas-model/src/settings.rs")
+        model = src("crates/fldr-model/src/settings.rs")
         self.assertIn("alternating_row_colors: false", model)
         text = src(UI + "ui/views/list_dg.rs")
         self.assertIn("if !settings.alternating_row_colors { return None; }", text)
-        self.assertIn("alternate_lightness(color.lightness, settings.alternating_row_strength)", text)
-        self.assertIn("let mut color = cx.theme().colors.list;", text)
+        self.assertIn("color.alpha = crate::ui::appearance_policy::stripe_alpha(settings.alternating_row_strength)", text)
+        self.assertIn("let mut color = cx.theme().foreground;", text)
         self.assertLess(text.index("if cell.selected && !cell.editing"), text.index("} else if (cell.pos % self.rows) % 2 == 1"))
         for name in ["grid_dg.rs", "details_element.rs", "tree_dg.rs", "miller_dg.rs"]:
             self.assertNotIn("alternating_row", src(UI + "ui/views/" + name))
     def test_optional_column_separators_use_real_columns_only_in_details(self):
-        settings = src("crates/atlas-model/src/settings.rs")
+        settings = src("crates/fldr-model/src/settings.rs")
         self.assertIn("detail_column_separators: false", settings)
         self.assertIn("detail_separator_strength: 0.15", settings)
         paint = src(UI + "ui/views/detail_separators.rs")
@@ -111,7 +119,7 @@ class Group2Wiring(unittest.TestCase):
         self.assertIn('id: "detail-separator-strength"', controls)
     def test_icon_spacing_changes_label_and_retains_existing_range(self):
         for locale in ["en.yml", "en-US.yml"]:
-            self.assertIn('settings_grid_spacing: "Icon Spacing"', src("crates/atlas-ui/locales/" + locale))
+            self.assertIn('settings_grid_spacing: "Icon Spacing"', src("crates/fldr-ui/locales/" + locale))
         setting = src(UI + "ui/settings_palette/mod.rs").split('id: "grid-spacing",', 1)[1].split("SettingDef {", 1)[0]
         for marker in ["min: 4.0", "max: 48.0", "step: 2.0", "settings.grid_spacing"]:
             self.assertIn(marker, setting)

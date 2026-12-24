@@ -1,5 +1,5 @@
 [build]
-# sccache is installed on this Windows machine. It caches Rust compile outputs
+# sccache can cache Rust compile outputs
 # across clean builds, branch switches, and dependency rebuilds.
 # rustc-wrapper = "sccache"
 

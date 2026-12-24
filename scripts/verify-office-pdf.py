@@ -1,8 +1,8 @@
-"""Independently inspect artifacts from ATLAS_PAGE_TEST_ARTIFACTS and the native catalog.
+"""Independently inspect artifacts from FLDR_PAGE_TEST_ARTIFACTS and the native catalog.
 
-Run the atlas-core tests with that variable pointing to artifacts/office-pdf-validation,
+Run the fldr-core tests with that variable pointing to artifacts/office-pdf-validation,
 then build the conversion_probe example and run this script. Pillow and pypdf are
-validation readers only; Atlas does not use or distribute them.
+validation readers only; FLDR does not use or distribute them.
 """
 import hashlib
 from html.parser import HTMLParser
@@ -26,7 +26,7 @@ def main():
     matrix = json.loads(subprocess.check_output([str(executable), "--matrix"], encoding="utf-8"))
     for row in matrix["inputs"]:
         for route in row["routes"]:
-            assert set(route["engines"]) <= {"Atlas", "Windows", "Windows OCR", "Opus"}
+            assert set(route["engines"]) <= {"FLDR", "Windows", "Windows OCR", "Opus"}
             assert set(route["missing"]) <= {"Opus"}
     (ARTIFACTS / "native-routes.json").write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
     image_results = []
@@ -92,7 +92,7 @@ def main():
                 image.verify()
             packages.append({"input": extension, "output": "docx", "preserved": ["document", "styles", "table", "image", "header", "page_geometry"], "removed": ["macros", "digital_signatures"], "sha256": hashlib.sha256(output.read_bytes()).hexdigest()})
     report = {
-        "policy": "Atlas + Windows + optional Opus only",
+        "policy": "FLDR + Windows + optional Opus only",
         "catalog_route_count": sum(len(row["routes"]) for row in matrix["inputs"]),
         "catalog_is_not_an_exhaustive_conversion_test": True,
         "images": image_results,

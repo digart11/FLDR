@@ -13,7 +13,7 @@ def source(path):
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-UI = "crates/atlas-ui/src/"
+UI = "crates/fldr-ui/src/"
 INTERACTIONS = source(UI + "ui/interactions.rs")
 SIDEBAR = source(UI + "ui/sidebar.rs")
 ACTIONS = source(UI + "app/actions.rs")
@@ -89,7 +89,7 @@ class InteractionWiring(unittest.TestCase):
         self.assertIn("if matches!(delta, crate::ScrollDelta::Lines(_))", DIV)
         self.assertIn("state.wheel_speed.unwrap_or(1.0)", DIV)
         self.assertIn("gpui::ScrollDelta::PreciseLines(l) => l.y * f32::from(row_h)", INTERACTIONS)
-        self.assertIn("scroll_speed: 1.0", source("crates/atlas-model/src/settings.rs"))
+        self.assertIn("scroll_speed: 1.0", source("crates/fldr-model/src/settings.rs"))
 
     def test_cached_input_must_still_have_real_focus(self):
         ext = source("vendor/gpui-component-fork/crates/ui/src/window_ext.rs")

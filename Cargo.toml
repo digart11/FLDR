@@ -1,6 +1,6 @@
 [package]
-name = "atlas"
-version = "1.1.0"
+name = "fldr"
+version.workspace = true
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/digart11/FLDR"
@@ -31,22 +31,25 @@ required-features = ["ui-lab", "rar"]
 [workspace]
 members = [
     ".",
-    "crates/atlas-model",
-    "crates/atlas-core",
-    "crates/atlas-win-space",
-    "crates/atlas-ui",
-    "crates/atlas-publisher",
-    "crates/atlas-cloud-extension",
-    "crates/atlas-icon-extension",
-    "crates/atlas-search-service",
+    "crates/fldr-model",
+    "crates/fldr-core",
+    "crates/fldr-win-space",
+    "crates/fldr-ui",
+    "crates/fldr-publisher",
+    "crates/fldr-cloud-extension",
+    "crates/fldr-icon-extension",
+    "crates/fldr-search-service",
 ]
 exclude = ["vendor/gpui-component-fork", "vendor/gpui-ce", "vendor/gpui-ce/crates/*", "vendor/gpui-ce/tooling/perf"]
 resolver = "2"
 
+[workspace.package]
+version = "1.4.0"
+
 [workspace.dependencies]
-atlas-model = { path = "crates/atlas-model" }
-atlas-core = { path = "crates/atlas-core" }
-atlas-ui = { path = "crates/atlas-ui" }
+fldr-model = { path = "crates/fldr-model", default-features = false }
+fldr-core = { path = "crates/fldr-core", default-features = false }
+fldr-ui = { path = "crates/fldr-ui" }
 anyhow = "1"
 flume = "0.11"
 serde = { version = "1", features = ["derive"] }
@@ -82,7 +85,7 @@ too_many_lines = "allow"
 similar_names = "allow"
 struct_excessive_bools = "allow"
 # Library crates expose internal modules as "public API", surfacing doc/field
-# pedantic lints that the binary suppresses. These are internal atlas-* crates,
+# pedantic lints that the binary suppresses. These are internal fldr-* crates,
 # not a published API, so the noise isn't worth churn.
 too_long_first_doc_paragraph = "allow"
 pub_underscore_fields = "allow"
@@ -105,36 +108,36 @@ icon = ["FLDR-icon.ico", "FLDR-logo.png"]
 ignored = ["kamadak-exif"]
 
 [features]
-external-transfer-lab = ["atlas-ui/external-transfer-lab"]
-# Legacy feature alias retained for command compatibility; FileOP is unrestricted.
-free = ["atlas-ui/free"]
-conversion-lab = ["atlas-ui/conversion-lab"]
-ui-lab = ["atlas-ui/ui-lab"]
-windows-cleanup = ["atlas-ui/windows-cleanup"]
+external-transfer-lab = ["fldr-ui/external-transfer-lab"]
+# Legacy feature alias retained for command compatibility; FLDR is unrestricted.
+free = ["fldr-ui/free"]
+conversion-lab = ["fldr-ui/conversion-lab"]
+ui-lab = ["fldr-ui/ui-lab"]
+windows-cleanup = ["fldr-ui/windows-cleanup"]
 default = ["provider-host", "rar", "sevenz", "windows-cleanup"]
 dhat-heap = ["dhat"]
 # Host support for optional virtual-file-provider extensions. The rclone backend
-# is built only by `atlas-cloud-extension`.
-provider-host = ["atlas-ui/provider-host"]
+# is built only by `fldr-cloud-extension`.
+provider-host = ["fldr-ui/provider-host"]
 # RAR archive navigation via bundled UnRAR.exe CLI.
-rar = ["atlas-ui/rar"]
-sevenz = ["atlas-ui/sevenz"]
-perf-log = ["atlas-ui/perf-log"]
-tracy = ["atlas-ui/tracy"]
+rar = ["fldr-ui/rar"]
+sevenz = ["fldr-ui/sevenz"]
+perf-log = ["fldr-ui/perf-log"]
+tracy = ["fldr-ui/tracy"]
 
 [dependencies]
 dhat = { version = "0.3", optional = true }
 # The whole gpui application layer (App entity, views, overlays, input,
-# platform glue) lives in `atlas-ui`. This binary is a thin launcher over
-# `atlas_ui::run`. Backends/state live in atlas-core/atlas-model (transitive).
-atlas-ui = { workspace = true }
+# platform glue) lives in `fldr-ui`. This binary is a thin launcher over
+# `fldr_ui::run`. Backends/state live in fldr-core/fldr-model (transitive).
+fldr-ui = { workspace = true }
 
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "sync", "macros", "time", "process"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 
 [target.'cfg(windows)'.dependencies]
-atlas-win-space = { path = "crates/atlas-win-space" }
+fldr-win-space = { path = "crates/fldr-win-space" }
 
 # The lint policy lives in [workspace.lints]; this package inherits it.
 [lints]
@@ -155,17 +158,17 @@ opt-level = 1
 codegen-units = 256
 
 # Native NTFS decoding is CPU-intensive even in interactive development builds.
-[profile.dev.package.atlas-win-space]
+[profile.dev.package.fldr-win-space]
 opt-level = 2
 
-[profile.dev.package.atlas-core]
+[profile.dev.package.fldr-core]
 opt-level = 1
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-# Function + line tables go to a separate atlas.pdb that is archived per
+# Function + line tables go to a separate FLDR.pdb that is archived per
 # version by scripts/build-release.ps1 and never packaged; user crash stacks
 # are symbolized offline with scripts/symbolize-crash.py. The exe only keeps
 # the PDB file name (/PDBALTPATH in scripts/winfsp-build.rs).
@@ -177,7 +180,7 @@ strip = "none"
 panic = "unwind"
 
 # Iterative performance build: keeps release optimization and panic semantics,
-# but trades final-binary optimization for much faster atlas-ui recompiles.
+# but trades final-binary optimization for much faster fldr-ui recompiles.
 # It lives in target/release-perf, so it never contaminates the definitive
 # target/release artifact.
 [profile.release-perf]

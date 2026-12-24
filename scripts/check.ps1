@@ -1,5 +1,5 @@
 # Local gate: compile + workspace tests.
-# Clippy does not run here yet: atlas-ui still carries preexisting COM macro
+# Clippy does not run here yet: fldr-ui still carries preexisting COM macro
 # lint debt. Run it against touched files until that debt is paid down.
 $ErrorActionPreference = "Stop"
 cargo check --workspace

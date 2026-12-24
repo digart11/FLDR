@@ -1,4 +1,4 @@
-"""Stress test and verification of special features and complex file structures in Atlas.
+"""Stress test and verification of special features and complex file structures in FLDR.
 
 Tests:
 1. Multi-sheet XLSX with formulas, dates, accents, and drawings -> CSV, TSV, JSON.
@@ -395,7 +395,7 @@ def test_subtitles_and_lyrics(out_dir: Path):
     srt_content = (
         "1\n"
         "00:00:01,000 --> 00:00:04,500\n"
-        "<i>Bienvenidos</i> a Atlas Engine\n\n"
+        "<i>Bienvenidos</i> a FLDR Engine\n\n"
         "2\n"
         "00:00:05,000 --> 00:00:08,200\n"
         "Conversión de subtítulos con <b>acentos españoles</b> y sincronización.\n\n"
@@ -430,7 +430,7 @@ def test_subtitles_and_lyrics(out_dir: Path):
     txt_file = Path(txt_res["data"]["outputs"][0])
     txt_text = txt_file.read_text(encoding="utf-8")
     assert "00:00" not in txt_text  # timestamps stripped
-    assert "Bienvenidos a Atlas Engine" in txt_text
+    assert "Bienvenidos a FLDR Engine" in txt_text
     print("  ✓ SRT -> TXT: Extracted clean transcript stripping subtitle counter/time codes")
 
 
@@ -459,7 +459,7 @@ def test_archives_and_trees(out_dir: Path):
 
 def main():
     print("======================================================================")
-    print("ATLAS ADVANCED FEATURES & SPECIAL FORMAT VERIFICATION SUITE")
+    print("FLDR ADVANCED FEATURES & SPECIAL FORMAT VERIFICATION SUITE")
     print("======================================================================")
     TEST_DIR.mkdir(parents=True, exist_ok=True)
     t0 = time.time()

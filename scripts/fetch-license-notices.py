@@ -27,7 +27,7 @@ def get(url: str) -> bytes:
     cache = CACHE / hashlib.sha256(url.encode()).hexdigest()
     if cache.is_file():
         return cache.read_bytes()
-    request = urllib.request.Request(url, headers={"User-Agent": "Atlas-license-audit/1.0", "Accept": "application/json" if "registry.npmjs.org" in url else "*/*"})
+    request = urllib.request.Request(url, headers={"User-Agent": "FLDR-license-audit/1.0", "Accept": "application/json" if "registry.npmjs.org" in url else "*/*"})
     with urllib.request.urlopen(request, timeout=30) as response:
         value = response.read()
     cache.write_bytes(value)

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "0ee1b8647bc19bc92e27ecf6de10c32e6e04a0655d7b6c22c0b532717fccea40",
+  "cargoLockSha256": "660f78e2b4bcc2a75cb2741fc6476eeec6473cdbd7ceea904dbc060ed2c19f47",
   "coverage": "All-feature workspace metadata, default Windows release graph, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -174,6 +174,24 @@
       ]
     },
     {
+      "name": "aead",
+      "version": "0.6.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/traits",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "1aed52f3af3d324c69b767f0f9effd9955c48011306f46fd388d703b8e6455bc"
+        }
+      ]
+    },
+    {
       "name": "aes",
       "version": "0.8.4",
       "ecosystem": "cargo",
@@ -206,6 +224,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "fc794e17e5ea939c06f1fd8b390a080d28cf5161abfc21926608649a288c8674"
+        }
+      ]
+    },
+    {
+      "name": "aes-gcm",
+      "version": "0.11.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/AEADs",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20"
         }
       ]
     },
@@ -490,6 +526,24 @@
       ]
     },
     {
+      "name": "argon2",
+      "version": "0.6.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/password-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
       "name": "arrayref",
       "version": "0.3.9",
       "ecosystem": "cargo",
@@ -700,177 +754,6 @@
           "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
         }
       ]
-    },
-    {
-      "name": "atlas",
-      "version": "1.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-cloud-extension",
-      "version": "0.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "development-or-optional",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-core",
-      "version": "1.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-icon-extension",
-      "version": "0.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "development-or-optional",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-model",
-      "version": "1.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-publisher",
-      "version": "0.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "development-or-optional",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-search-service",
-      "version": "0.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "development-or-optional",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-ui",
-      "version": "1.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
-    },
-    {
-      "name": "atlas-win-space",
-      "version": "0.1.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "AGPL-3.0-or-later",
-      "source": "https://github.com/digart11/FLDR",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
-        },
-        {
-          "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
-        }
-      ],
-      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
     },
     {
       "name": "atomic",
@@ -1359,6 +1242,24 @@
       ]
     },
     {
+      "name": "base16ct",
+      "version": "1.0.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "37ddaab5dc3170f994b93567fb623ba49596583e458fd580ece835db79c7a947"
+        }
+      ]
+    },
+    {
       "name": "base62",
       "version": "2.2.4",
       "ecosystem": "cargo",
@@ -1448,6 +1349,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "79697635de7275c58e2f250f12e2a4addba33e919e61f127331f48068d36fd99"
+        }
+      ]
+    },
+    {
+      "name": "bcrypt-pbkdf",
+      "version": "0.11.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/password-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "90d5e01b115edfd1a6ed4523519cf104a6d91e913f27d35d33c381a6850ce595"
         }
       ]
     },
@@ -1575,7 +1494,7 @@
     },
     {
       "name": "bitflags",
-      "version": "2.12.1",
+      "version": "2.13.2",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/bitflags/bitflags",
@@ -1624,6 +1543,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "fa3da53430eaad051e07cf8176360f1faedd327c9fee168ec1aa332a28d179f0"
+        }
+      ]
+    },
+    {
+      "name": "blake2",
+      "version": "0.11.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "ed4bb482ffa46e2dafa4d9d236425fb54313931b8525418bfdc57d6bf199fba8"
         }
       ]
     },
@@ -1714,6 +1651,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
+      "name": "blowfish",
+      "version": "0.10.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/block-ciphers",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "965257a9f492c6c9a4b0160f2d7b3c8aadeb05cdee5b21f2586dc72aea59d406"
         }
       ]
     },
@@ -1893,7 +1848,7 @@
     },
     {
       "name": "bytes",
-      "version": "1.11.1",
+      "version": "1.12.2",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/tokio-rs/bytes",
@@ -2106,6 +2061,24 @@
         {
           "file": "LICENSE",
           "text": "48513346d335b96c01a79e3c0fe39260efd5df89157d3660dbb471d5811272f9"
+        }
+      ]
+    },
+    {
+      "name": "chacha20",
+      "version": "0.10.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/stream-ciphers",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20"
         }
       ]
     },
@@ -2874,6 +2847,24 @@
       ]
     },
     {
+      "name": "crypto-bigint",
+      "version": "0.7.12",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/crypto-bigint",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
       "name": "crypto-common",
       "version": "0.1.7",
       "ecosystem": "cargo",
@@ -2910,6 +2901,24 @@
       ]
     },
     {
+      "name": "crypto-primes",
+      "version": "0.7.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/entropyxyz/crypto-primes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "2398cd7e9a71e562112ef6181ad294a97978f3f7e50bce03c1b49b7af27afc65"
+        }
+      ]
+    },
+    {
       "name": "ctor",
       "version": "1.0.7",
       "ecosystem": "cargo",
@@ -2928,8 +2937,26 @@
       ]
     },
     {
+      "name": "ctr",
+      "version": "0.10.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/block-modes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "f3bd9e2e7745e49db37c28033e4da290df8cf528aa21369d6861699804c5e5dd"
+        }
+      ]
+    },
+    {
       "name": "ctutils",
-      "version": "0.4.2",
+      "version": "0.4.9",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0 OR MIT",
       "source": "https://github.com/RustCrypto/utils",
@@ -2942,6 +2969,38 @@
         {
           "file": "LICENSE-MIT",
           "text": "44924708b16974ac3a1df266da789724ab84c27a875364aab7c1b2b06d54bf3f"
+        }
+      ]
+    },
+    {
+      "name": "curve25519-dalek",
+      "version": "5.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "BSD-3-Clause",
+      "source": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "75681f7a0b762fa3f0a44c5a88960bfdebfbe15a914c13d400e7f0baba63cc07"
+        }
+      ]
+    },
+    {
+      "name": "curve25519-dalek-derive",
+      "version": "0.1.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT/Apache-2.0",
+      "source": "https://github.com/dalek-cryptography/curve25519-dalek",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
         }
       ]
     },
@@ -2984,6 +3043,20 @@
         {
           "file": "LICENSE",
           "text": "cc8f3c8ab396de7fa549e3907319281cf13d0a4a456a2b0695c5b61d877dba68"
+        }
+      ]
+    },
+    {
+      "name": "dashmap",
+      "version": "6.2.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT",
+      "source": "https://github.com/xacrimon/dashmap",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "3ce3cce00b62cb4bb26ff4a3d7d4f5a73d1b928e835bf74a1844a59367327215"
         }
       ]
     },
@@ -3034,6 +3107,40 @@
       ]
     },
     {
+      "name": "delegate",
+      "version": "0.13.5",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/kobzol/rust-delegate",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "36607c5cb2f10860a2726033fc8622de81e4c3043c5a4b31f0e238011a65fa0d"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_delegate_0.13.5/LICENSE-APACHE",
+            "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+            "url": "https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-APACHE"
+          },
+          {
+            "path": "legal/upstream/cargo_delegate_0.13.5/LICENSE-MIT",
+            "sha256": "be7ee8aa49dc586023669a0c600a0536fce6a9f61264a53a67cdd842564ed899",
+            "url": "https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT"
+          }
+        ],
+        "repository": "https://github.com/kobzol/rust-delegate",
+        "revision": "b129d4cbf4cc499eff7743365dcb0fe5d8d2e820"
+      }
+    },
+    {
       "name": "der",
       "version": "0.7.10",
       "ecosystem": "cargo",
@@ -3048,6 +3155,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "6b118915d98a1411a19001b2e77010ce4333fa8245e2d5839c119968e096f232"
+        }
+      ]
+    },
+    {
+      "name": "der",
+      "version": "0.8.3",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "ea753cf1e3ec3e02b9f8fdb7876d2a82e881209eb54fdb0df52997e3a14e40d7"
         }
       ]
     },
@@ -3112,6 +3237,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "4e3e4ca99348bd8cd94d9f380ccecedace0c8cef526ee1922bba9bffc39de1e2"
+        }
+      ]
+    },
+    {
+      "name": "des",
+      "version": "0.9.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/block-ciphers",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "d6628cde2bfd3faeafa6661450a507ad571808114171efc43a5028e0c945816a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "c576af900417a88dce6ccae1ee4824a3f882305d1f79d15a4474a2ea78bd3977"
         }
       ]
     },
@@ -3288,6 +3431,56 @@
       ]
     },
     {
+      "name": "ecdsa",
+      "version": "0.17.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/signatures",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "f330b45715b8c05aa21f1fe40c0060f98a3cb1c3858f586b821f4589546af337"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "44280199f723689a0da0ca84f71aa788fbaeb2449d79216b4f3ba4f1e87bd01b"
+        }
+      ]
+    },
+    {
+      "name": "ed25519",
+      "version": "3.0.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/signatures",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "f330b45715b8c05aa21f1fe40c0060f98a3cb1c3858f586b821f4589546af337"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "44280199f723689a0da0ca84f71aa788fbaeb2449d79216b4f3ba4f1e87bd01b"
+        }
+      ]
+    },
+    {
+      "name": "ed25519-dalek",
+      "version": "3.0.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "BSD-3-Clause",
+      "source": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "d2778eb7f5d0322fd866e3fe0a67000a2e4fddd9ace29b43069095d78272d7af"
+        }
+      ]
+    },
+    {
       "name": "either",
       "version": "1.16.0",
       "ecosystem": "cargo",
@@ -3320,6 +3513,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "ea3358adfd416b24a0a71fd783f35510248af23db80d4ca11dd997b63a283ea9"
+        }
+      ]
+    },
+    {
+      "name": "elliptic-curve",
+      "version": "0.14.3",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/traits",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "167a0e9bab100a3260234ba451e1bdc8af2b9fd945fe738f25488f89827b59ff"
         }
       ]
     },
@@ -3410,6 +3621,20 @@
         {
           "file": "LICENSE",
           "text": "fc7fcdf4878c4594eab253d2d7b80f5cda0b5bb1ba97d3962ec28cc812469d6a"
+        }
+      ]
+    },
+    {
+      "name": "enum_dispatch",
+      "version": "0.3.13",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://gitlab.com/antonok/enum_dispatch",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "5c0ef05f84394e44c041d9a28fc66d5f62158baa861ec1b3496f21815af8dade"
         }
       ]
     },
@@ -3722,6 +3947,24 @@
       ]
     },
     {
+      "name": "ff",
+      "version": "0.14.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT/Apache-2.0",
+      "source": "https://github.com/zkcrypto/ff",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "a241ea2c0d6391f0f6646dc9acae77c83ee0bc6b1efa7dbd8397dd94644d4045"
+        }
+      ]
+    },
+    {
       "name": "filetime",
       "version": "0.2.29",
       "ecosystem": "cargo",
@@ -3792,6 +4035,177 @@
           "text": "1b7402ea003f3186c7365a26343794193828b67f2650bdbb75d5a4f588e56c7d"
         }
       ]
+    },
+    {
+      "name": "fldr",
+      "version": "1.4.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-cloud-extension",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "development-or-optional",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-core",
+      "version": "1.4.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-icon-extension",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "development-or-optional",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-model",
+      "version": "1.4.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-publisher",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "development-or-optional",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-search-service",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "development-or-optional",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-ui",
+      "version": "1.4.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
+    },
+    {
+      "name": "fldr-win-space",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "AGPL-3.0-or-later",
+      "source": "https://github.com/digart11/FLDR",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370"
+        },
+        {
+          "file": "NOTICE",
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
+        }
+      ],
+      "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
     },
     {
       "name": "float-cmp",
@@ -4270,6 +4684,24 @@
       ]
     },
     {
+      "name": "ghash",
+      "version": "0.6.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/universal-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20"
+        }
+      ]
+    },
+    {
       "name": "gif",
       "version": "0.13.3",
       "ecosystem": "cargo",
@@ -4664,6 +5096,28 @@
       ]
     },
     {
+      "name": "group",
+      "version": "0.14.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT/Apache-2.0",
+      "source": "https://github.com/zkcrypto/group",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "COPYRIGHT",
+          "text": "f98a51ab06f4771e0707c5a2c9b23ad837862e51623ac35cd1cd667477144926"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
       "name": "h2",
       "version": "0.3.27",
       "ecosystem": "cargo",
@@ -4855,7 +5309,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/KokaKiwi/rust-hex",
-      "scope": "development-or-optional",
+      "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -4864,6 +5318,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "9dde4a6ad496606322ae0b61b70dc7123fa231be543caa0896d567e34d20fbf8"
+        }
+      ]
+    },
+    {
+      "name": "hex-literal",
+      "version": "1.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/utils",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "54f18c581a2816b4478bceff61bec50abef6ba1c54c07842affd56f29869285c"
         }
       ]
     },
@@ -4901,6 +5373,24 @@
       }
     },
     {
+      "name": "hkdf",
+      "version": "0.13.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/KDFs/",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "2ab57d98da8310e83d38b9e53f97187cefb44b21917f7ccb4b78aa191854b717"
+        }
+      ]
+    },
+    {
       "name": "hmac",
       "version": "0.12.1",
       "ecosystem": "cargo",
@@ -4924,7 +5414,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/RustCrypto/MACs",
-      "scope": "development-or-optional",
+      "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -5088,7 +5578,7 @@
     },
     {
       "name": "hybrid-array",
-      "version": "0.4.12",
+      "version": "0.4.16",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/RustCrypto/hybrid-array",
@@ -5659,6 +6149,50 @@
       ]
     },
     {
+      "name": "jiff",
+      "version": "1.1.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Unlicense OR MIT",
+      "source": "https://github.com/BurntSushi/jiff",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "COPYING",
+          "text": "65314a6c96683f76f7495709bb0ddecb4eaa6fa244b28f23c4812ef8e5524066"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "154c1af2b38e25e5c18613dfe352eed29b0863cb39e494007822cdeb39150ac5"
+        },
+        {
+          "file": "UNLICENSE",
+          "text": "ca2abdf695884c77ea4b4a5b64ca7b732d9d9dbade4eebc1c2e76c53e9e3bc83"
+        }
+      ]
+    },
+    {
+      "name": "jiff-core",
+      "version": "1.1.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Unlicense OR MIT",
+      "source": "https://github.com/BurntSushi/jiff",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "COPYING",
+          "text": "65314a6c96683f76f7495709bb0ddecb4eaa6fa244b28f23c4812ef8e5524066"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "154c1af2b38e25e5c18613dfe352eed29b0863cb39e494007822cdeb39150ac5"
+        },
+        {
+          "file": "UNLICENSE",
+          "text": "ca2abdf695884c77ea4b4a5b64ca7b732d9d9dbade4eebc1c2e76c53e9e3bc83"
+        }
+      ]
+    },
+    {
       "name": "jobserver",
       "version": "0.1.34",
       "ecosystem": "cargo",
@@ -5705,6 +6239,24 @@
       ]
     },
     {
+      "name": "keccak",
+      "version": "0.2.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/sponges",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "836ed921bbad486c21fe437f1f565aef73cf20f242f7344eae04b01ed53a2d57"
+        }
+      ]
+    },
+    {
       "name": "kurbo",
       "version": "0.11.3",
       "ecosystem": "cargo",
@@ -5739,6 +6291,45 @@
           "text": "0e297345cbd90f056157ad7bfc614d4bf5d13ff0d9e978711f261e17c70ff876"
         }
       ]
+    },
+    {
+      "name": "lazy-regex",
+      "version": "3.6.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT",
+      "source": "https://github.com/Canop/lazy-regex",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "066d92922c31de7d11ea955a6e76357520c34d8f0ee565220c8ecabfac9463ad"
+        }
+      ]
+    },
+    {
+      "name": "lazy-regex-proc_macros",
+      "version": "3.6.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT",
+      "source": "https://github.com/Canop/lazy-regex/tree/main/src/proc_macros",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "066d92922c31de7d11ea955a6e76357520c34d8f0ee565220c8ecabfac9463ad"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_lazy-regex-proc_macros_3.6.0/LICENSE",
+            "sha256": "89461664ce2aee7d80ea8fba7118fe7abd490d76ba435cf1d81d3128e060711f",
+            "url": "https://raw.githubusercontent.com/Canop/lazy-regex/692c46e624ad1e37d9587a99ca4ca12dae1bad26/LICENSE"
+          }
+        ],
+        "repository": "https://github.com/Canop/lazy-regex",
+        "revision": "692c46e624ad1e37d9587a99ca4ca12dae1bad26"
+      }
     },
     {
       "name": "lazy_static",
@@ -5984,7 +6575,7 @@
     },
     {
       "name": "log",
-      "version": "0.4.31",
+      "version": "0.4.35",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/rust-lang/log",
@@ -6437,6 +7028,20 @@
       ]
     },
     {
+      "name": "md5",
+      "version": "0.8.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/stainless-steel/md5",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE.md",
+          "text": "eb39f06d5dc81f72b114fd3635efc6ceaad602a25cf5b89ebdc10041332b3811"
+        }
+      ]
+    },
+    {
       "name": "memchr",
       "version": "2.8.1",
       "ecosystem": "cargo",
@@ -6549,6 +7154,42 @@
         {
           "file": "LICENSE",
           "text": "c804065b0956d00a65ce119456ec48ee456f5446b904b07ee85225ba5a88ce41"
+        }
+      ]
+    },
+    {
+      "name": "ml-dsa",
+      "version": "0.1.3",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/signatures",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "570e505cb148758c29759c24fc24d8779609da2ef46fb0a6553cead7567ffbcf"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d61ccc9068807539c11ffc7ae9daa51fa7b04278bd7980dcae709e5e31f0309f"
+        }
+      ]
+    },
+    {
+      "name": "module-lattice",
+      "version": "0.2.7",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/KEMs",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "18a3f513c0150f57c52a9f23d1d9418db547f7e24592c5456595911dc7a80385"
         }
       ]
     },
@@ -6793,24 +7434,6 @@
         {
           "file": "LICENSE-CC0",
           "text": "3b9a96c5f74727eb1b07e68ded1a2e0b987579e0f2db18038614039f43e98046"
-        }
-      ]
-    },
-    {
-      "name": "notify-debouncer-mini",
-      "version": "0.4.1",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/notify-rs/notify.git",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "6f5cc4b4fa98d8f066a262580b3a160607c86fe49c0bbed28dc6fd1c3f722bec"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "4b2af3889ac2bda608aaec4d0ce8fa277c6338fa293b1925e1148f1a498834d8"
         }
       ]
     },
@@ -7170,6 +7793,85 @@
       ]
     },
     {
+      "name": "p256",
+      "version": "0.14.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/elliptic-curves",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "167a0e9bab100a3260234ba451e1bdc8af2b9fd945fe738f25488f89827b59ff"
+        }
+      ]
+    },
+    {
+      "name": "p384",
+      "version": "0.14.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/elliptic-curves",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "ee25a6da6cea276fd9179763b0e05d7123d616dd55d64a44694e604a4f4731a6"
+        }
+      ]
+    },
+    {
+      "name": "p521",
+      "version": "0.14.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/elliptic-curves",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "167a0e9bab100a3260234ba451e1bdc8af2b9fd945fe738f25488f89827b59ff"
+        }
+      ]
+    },
+    {
+      "name": "pageant",
+      "version": "0.2.5",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0",
+      "source": "https://github.com/warp-tech/russh",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE.txt",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_pageant_0.2.5/LICENSE.txt",
+            "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+            "url": "https://raw.githubusercontent.com/warp-tech/russh/183a22e8f8f490fa09b6eb7bd044ef99d8c4414f/LICENSE.txt"
+          }
+        ],
+        "repository": "https://github.com/warp-tech/russh",
+        "revision": "183a22e8f8f490fa09b6eb7bd044ef99d8c4414f"
+      }
+    },
+    {
       "name": "palette",
       "version": "0.7.7",
       "ecosystem": "cargo",
@@ -7300,6 +8002,24 @@
       ]
     },
     {
+      "name": "password-hash",
+      "version": "0.6.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/traits",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "167a0e9bab100a3260234ba451e1bdc8af2b9fd945fe738f25488f89827b59ff"
+        }
+      ]
+    },
+    {
       "name": "paste",
       "version": "1.0.15",
       "ecosystem": "cargo",
@@ -7354,6 +8074,24 @@
       ]
     },
     {
+      "name": "pbkdf2",
+      "version": "0.13.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/password-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d1fd0ccf6437209aaeadbb6b91370664970f7f4b172c1029cef014c6188ab3e8"
+        }
+      ]
+    },
+    {
       "name": "pem-rfc7468",
       "version": "0.7.0",
       "ecosystem": "cargo",
@@ -7372,6 +8110,24 @@
       ]
     },
     {
+      "name": "pem-rfc7468",
+      "version": "1.0.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "52e2ebc2e3f50856938311037e4c194e2409d44127ead0d61023c374a373063a"
+        }
+      ]
+    },
+    {
       "name": "percent-encoding",
       "version": "2.3.2",
       "ecosystem": "cargo",
@@ -7386,6 +8142,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "7a8093fb4a93f23e2bc9081b53b6187ea14a1c9303e513184726d8cdcbfa418a"
+        }
+      ]
+    },
+    {
+      "name": "phc",
+      "version": "0.6.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
         }
       ]
     },
@@ -7606,6 +8380,42 @@
       ]
     },
     {
+      "name": "pkcs1",
+      "version": "0.8.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
+      "name": "pkcs5",
+      "version": "0.8.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
       "name": "pkcs8",
       "version": "0.10.2",
       "ecosystem": "cargo",
@@ -7620,6 +8430,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "6b118915d98a1411a19001b2e77010ce4333fa8245e2d5839c119968e096f232"
+        }
+      ]
+    },
+    {
+      "name": "pkcs8",
+      "version": "0.11.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "ea753cf1e3ec3e02b9f8fdb7876d2a82e881209eb54fdb0df52997e3a14e40d7"
         }
       ]
     },
@@ -7750,6 +8578,24 @@
       ]
     },
     {
+      "name": "poly1305",
+      "version": "0.9.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/universal-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "e08992607b738490b77dc871d09359f4e72f5eea12a756067f1f4232c3b7b46b"
+        }
+      ]
+    },
+    {
       "name": "polycool",
       "version": "0.4.0",
       "ecosystem": "cargo",
@@ -7764,6 +8610,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "0e297345cbd90f056157ad7bfc614d4bf5d13ff0d9e978711f261e17c70ff876"
+        }
+      ]
+    },
+    {
+      "name": "polyval",
+      "version": "0.7.3",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/universal-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20"
         }
       ]
     },
@@ -7882,12 +8746,48 @@
       ]
     },
     {
+      "name": "primefield",
+      "version": "0.14.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/elliptic-curves",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d61ccc9068807539c11ffc7ae9daa51fa7b04278bd7980dcae709e5e31f0309f"
+        }
+      ]
+    },
+    {
       "name": "primeorder",
       "version": "0.13.6",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0 OR MIT",
       "source": "https://github.com/RustCrypto/elliptic-curves/tree/master/primeorder",
       "scope": "development-or-optional",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "8a87674755cec4feeaa77d7d0f55d25f0c018516fe838e2b0626fb8bc870129e"
+        }
+      ]
+    },
+    {
+      "name": "primeorder",
+      "version": "0.14.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/elliptic-curves",
+      "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -8209,6 +9109,28 @@
     },
     {
       "name": "rand",
+      "version": "0.10.5",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/rust-random/rand",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "COPYRIGHT",
+          "text": "d7f7ad3079ae954d476e65167317fd057438ee120713688f83c550525195db6f"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "text": "fee4d7ce394c9161daabd2797e22d8d5ed80ea3c0f4524b242ab22582d2cc412"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "cc367a7134c2b07d995a2f8dea591094a1d100e49c68513f729fdf3eaf580a21"
+        }
+      ]
+    },
+    {
+      "name": "rand",
       "version": "0.8.6",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
@@ -8270,6 +9192,28 @@
         {
           "file": "LICENSE-MIT",
           "text": "cc367a7134c2b07d995a2f8dea591094a1d100e49c68513f729fdf3eaf580a21"
+        }
+      ]
+    },
+    {
+      "name": "rand_core",
+      "version": "0.10.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/rust-random/rand_core",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "COPYRIGHT",
+          "text": "c9027c55c9307b0cc5252b75c7bb74bb8fbf7270c881fa3a0a745ef742568156"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "text": "179c83ef07a51414e7fb13941958470bbd43c072efbe9635951ebcd7583ae5d5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "704f0e5f1c8486094f9b08e23ff0955c895dcee8d7de7390beafcad46b5dc4d5"
         }
       ]
     },
@@ -8642,6 +9586,24 @@
       ]
     },
     {
+      "name": "rfc6979",
+      "version": "0.6.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/signatures",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "f330b45715b8c05aa21f1fe40c0060f98a3cb1c3858f586b821f4589546af337"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "44280199f723689a0da0ca84f71aa788fbaeb2449d79216b4f3ba4f1e87bd01b"
+        }
+      ]
+    },
+    {
       "name": "rfd",
       "version": "0.15.4",
       "ecosystem": "cargo",
@@ -8746,6 +9708,24 @@
       ]
     },
     {
+      "name": "rsa",
+      "version": "0.10.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/RSA",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
       "name": "rusqlite",
       "version": "0.32.1",
       "ecosystem": "cargo",
@@ -8758,6 +9738,95 @@
           "text": "1b22c746764567f538d003a5ed8abf27e3957939727be7e896f928a37724c40f"
         }
       ]
+    },
+    {
+      "name": "russh",
+      "version": "0.66.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0",
+      "source": "https://github.com/warp-tech/russh",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE.txt",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_russh_0.66.2/LICENSE.txt",
+            "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+            "url": "https://raw.githubusercontent.com/warp-tech/russh/783e717f416b0d57b4d85ffb64de6853fb519634/LICENSE.txt"
+          }
+        ],
+        "repository": "https://github.com/warp-tech/russh",
+        "revision": "783e717f416b0d57b4d85ffb64de6853fb519634"
+      }
+    },
+    {
+      "name": "russh-cryptovec",
+      "version": "0.66.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0",
+      "source": "https://github.com/warp-tech/russh",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE.txt",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_russh-cryptovec_0.66.2/LICENSE.txt",
+            "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+            "url": "https://raw.githubusercontent.com/warp-tech/russh/783e717f416b0d57b4d85ffb64de6853fb519634/LICENSE.txt"
+          }
+        ],
+        "repository": "https://github.com/warp-tech/russh",
+        "revision": "783e717f416b0d57b4d85ffb64de6853fb519634"
+      }
+    },
+    {
+      "name": "russh-sftp",
+      "version": "4.0.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0",
+      "source": "https://github.com/AspectUnk/russh-sftp",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        }
+      ]
+    },
+    {
+      "name": "russh-util",
+      "version": "0.66.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0",
+      "source": "https://github.com/warp-tech/russh",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE.txt",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_russh-util_0.66.0/LICENSE.txt",
+            "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+            "url": "https://raw.githubusercontent.com/warp-tech/russh/407355ec6e961934e35c0da37ba3a14cf3a40068/LICENSE.txt"
+          }
+        ],
+        "repository": "https://github.com/warp-tech/russh",
+        "revision": "407355ec6e961934e35c0da37ba3a14cf3a40068"
+      }
     },
     {
       "name": "rust-embed",
@@ -9132,6 +10201,24 @@
       ]
     },
     {
+      "name": "rustls-platform-verifier",
+      "version": "0.7.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/rustls/rustls-platform-verifier",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "6205904d553962d42fd62764787a5b635a1416d4b3794f4fc465ec36bfbf7ceb"
+        }
+      ]
+    },
+    {
       "name": "rustls-webpki",
       "version": "0.101.7",
       "ecosystem": "cargo",
@@ -9228,6 +10315,24 @@
       ]
     },
     {
+      "name": "salsa20",
+      "version": "0.11.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/stream-ciphers",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "f552c152ce859178f654e8f578499131bbe3166d62e6bf51180b006c11a72485"
+        }
+      ]
+    },
+    {
       "name": "same-file",
       "version": "1.0.6",
       "ecosystem": "cargo",
@@ -9310,6 +10415,24 @@
       ]
     },
     {
+      "name": "scrypt",
+      "version": "0.12.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/password-hashes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
       "name": "sct",
       "version": "0.7.1",
       "ecosystem": "cargo",
@@ -9387,6 +10510,24 @@
       ]
     },
     {
+      "name": "sec1",
+      "version": "0.8.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
       "name": "semver",
       "version": "1.0.28",
       "ecosystem": "cargo",
@@ -9406,7 +10547,7 @@
     },
     {
       "name": "serde",
-      "version": "1.0.228",
+      "version": "1.0.230",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/serde",
@@ -9423,8 +10564,26 @@
       ]
     },
     {
+      "name": "serde_bytes",
+      "version": "0.11.19",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/serde-rs/bytes",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
       "name": "serde_core",
-      "version": "1.0.228",
+      "version": "1.0.230",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/serde",
@@ -9442,7 +10601,7 @@
     },
     {
       "name": "serde_derive",
-      "version": "1.0.228",
+      "version": "1.0.230",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/serde",
@@ -9603,6 +10762,24 @@
       ]
     },
     {
+      "name": "serdect",
+      "version": "0.4.3",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "8b910b043113138b16e59ff491a70835eafd9a32614ad1f38a9144f93869adb4"
+        }
+      ]
+    },
+    {
       "name": "sevenz-rust2",
       "version": "0.21.0",
       "ecosystem": "cargo",
@@ -9640,7 +10817,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/RustCrypto/hashes",
-      "scope": "development-or-optional",
+      "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -9699,6 +10876,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "535a6aa345e8622e7a5cfd384e0c812d67f9c8f8f49f8b8369565fcb98c547fe"
+        }
+      ]
+    },
+    {
+      "name": "shake",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/XOFs",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "fab426eeec7afa5f92d8742d1afbd0bd8997988b850ec3e14e0ca18118c26457"
         }
       ]
     },
@@ -9785,6 +10980,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "7d9f551458e84cf849649d2659dff470445dd14e1a9a37098da9eca6f7a13f62"
+        }
+      ]
+    },
+    {
+      "name": "signature",
+      "version": "3.0.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/traits",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "44280199f723689a0da0ca84f71aa788fbaeb2449d79216b4f3ba4f1e87bd01b"
         }
       ]
     },
@@ -10129,6 +11342,114 @@
       ]
     },
     {
+      "name": "spki",
+      "version": "0.8.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/formats",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
+      "name": "sponge-cursor",
+      "version": "0.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/utils",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "fab426eeec7afa5f92d8742d1afbd0bd8997988b850ec3e14e0ca18118c26457"
+        }
+      ]
+    },
+    {
+      "name": "ssh-cipher",
+      "version": "0.4.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/SSH",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "34a493355890ad703595a715cc2dde4524fcf11c2df8b2f28dbe6ee7ffde8826"
+        }
+      ]
+    },
+    {
+      "name": "ssh-derive",
+      "version": "0.4.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/SSH",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "ade0dc20c2ed77b69c93107c0e4d90d48dac9744dd7376d4367f98031d5d1a0a"
+        }
+      ]
+    },
+    {
+      "name": "ssh-encoding",
+      "version": "0.4.2",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/SSH",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
+      "name": "ssh-key",
+      "version": "0.7.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/SSH",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "d9479c49b689a40d1a7b088366ef6432435fc7f7832a72f2bd6421f9d761023b"
+        }
+      ]
+    },
+    {
       "name": "stable_deref_trait",
       "version": "1.2.1",
       "ecosystem": "cargo",
@@ -10333,6 +11654,40 @@
           "text": "24fa06d8eae3c3ba93e1f863f0640ef57c8996f4bece3e14c3d29c5efb7c0089"
         }
       ]
+    },
+    {
+      "name": "suppaftp",
+      "version": "13.1.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/veeso/suppaftp",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "b1c19dbf4da12b7b35ff9f39a99f438ab00bf6ad6ee66a3e473a179282278c9d"
+        }
+      ],
+      "upstreamEvidence": {
+        "notices": [
+          {
+            "path": "legal/upstream/cargo_suppaftp_13.1.0/LICENSE-APACHE",
+            "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+            "url": "https://raw.githubusercontent.com/veeso/suppaftp/6238c84db44921b3c76b19bfe81345ba315434cf/LICENSE-APACHE"
+          },
+          {
+            "path": "legal/upstream/cargo_suppaftp_13.1.0/LICENSE-MIT",
+            "sha256": "4e883a0c89656afe3aaa559b3d4096a8aaa7534f00937f1c0054e231b2928078",
+            "url": "https://raw.githubusercontent.com/veeso/suppaftp/6238c84db44921b3c76b19bfe81345ba315434cf/LICENSE-MIT"
+          }
+        ],
+        "repository": "https://github.com/veeso/suppaftp",
+        "revision": "6238c84db44921b3c76b19bfe81345ba315434cf"
+      }
     },
     {
       "name": "sval",
@@ -10558,6 +11913,24 @@
       ]
     },
     {
+      "name": "syn",
+      "version": "3.0.10",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/dtolnay/syn",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
       "name": "sync_wrapper",
       "version": "1.0.2",
       "ecosystem": "cargo",
@@ -10720,7 +12093,7 @@
     },
     {
       "name": "thiserror",
-      "version": "2.0.18",
+      "version": "2.0.21",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/dtolnay/thiserror",
@@ -10756,7 +12129,7 @@
     },
     {
       "name": "thiserror-impl",
-      "version": "2.0.18",
+      "version": "2.0.21",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/dtolnay/thiserror",
@@ -11084,7 +12457,7 @@
     },
     {
       "name": "tokio-util",
-      "version": "0.7.18",
+      "version": "0.7.20",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/tokio-rs/tokio",
@@ -11904,6 +13277,24 @@
       ]
     },
     {
+      "name": "universal-hash",
+      "version": "0.6.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RustCrypto/traits",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "5f934370168b8ded9168a3e5527fdd3c25fe04379135646595fbf40bf2434696"
+        }
+      ]
+    },
+    {
       "name": "unrar",
       "version": "0.4.0",
       "ecosystem": "cargo",
@@ -11917,7 +13308,7 @@
         },
         {
           "file": "NOTICE",
-          "text": "0a140c98d0c9b103a3c7cebabb3347d649abd245a86c0493a3e745a30b4e628e"
+          "text": "fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2"
         }
       ],
       "review": "Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md."
@@ -12325,7 +13716,7 @@
     },
     {
       "name": "wasm-bindgen",
-      "version": "0.2.122",
+      "version": "0.2.130",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/wasm-bindgen/wasm-bindgen",
@@ -12343,7 +13734,7 @@
     },
     {
       "name": "wasm-bindgen-macro",
-      "version": "0.2.122",
+      "version": "0.2.130",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro",
@@ -12361,10 +13752,10 @@
     },
     {
       "name": "wasm-bindgen-macro-support",
-      "version": "0.2.122",
+      "version": "0.2.130",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro-support",
+      "source": "https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support",
       "scope": "windows-release",
       "notices": [
         {
@@ -12379,7 +13770,7 @@
     },
     {
       "name": "wasm-bindgen-shared",
-      "version": "0.2.122",
+      "version": "0.2.130",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared",
@@ -13355,6 +14746,24 @@
       ]
     },
     {
+      "name": "wnaf",
+      "version": "0.14.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "Apache-2.0 OR MIT",
+      "source": "https://github.com/RustCrypto/elliptic-curves",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "076425e3ad4d136f7be70cecb72295bdc1ac6fbad8c996d13e8a87cf5063e791"
+        }
+      ]
+    },
+    {
       "name": "workspace-hack",
       "version": "0.1.0",
       "ecosystem": "cargo",
@@ -13599,7 +15008,7 @@
     },
     {
       "name": "zeroize",
-      "version": "1.8.2",
+      "version": "1.9.2",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0 OR MIT",
       "source": "https://github.com/RustCrypto/utils",
@@ -13611,16 +15020,16 @@
         },
         {
           "file": "LICENSE-MIT",
-          "text": "df24ec470ffa6703c09e393111261c1b14202e5cddada438f8580087ba9f2504"
+          "text": "836ed921bbad486c21fe437f1f565aef73cf20f242f7344eae04b01ed53a2d57"
         }
       ]
     },
     {
       "name": "zeroize_derive",
-      "version": "1.4.3",
+      "version": "1.5.0",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0 OR MIT",
-      "source": "https://github.com/RustCrypto/utils/tree/master/zeroize/derive",
+      "source": "https://github.com/RustCrypto/utils",
       "scope": "windows-release",
       "notices": [
         {
@@ -13629,7 +15038,7 @@
         },
         {
           "file": "LICENSE-MIT",
-          "text": "4bb0af10042c67518fd87f2dfa1ecd835799121b7171a7ac56359eb29c631127"
+          "text": "1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20"
         }
       ]
     },
@@ -14088,10 +15497,10 @@
     }
   ],
   "missingNotices": [],
-  "textCount": 446,
+  "textCount": 483,
   "inputHashes": {
-    "Cargo.lock": "0ee1b8647bc19bc92e27ecf6de10c32e6e04a0655d7b6c22c0b532717fccea40",
-    "legal/assets.json": "c8ed8be66f90356cc8073e32d78158af25d4a7694043c1fd1e4a2466bea7fb6c",
-    "legal/notice-overrides.json": "49820c4019666b456c6d643c522afbb6830f6e21dfb24557a49712db0e39ada5"
+    "Cargo.lock": "660f78e2b4bcc2a75cb2741fc6476eeec6473cdbd7ceea904dbc060ed2c19f47",
+    "legal/assets.json": "fbb105ad315e49569f16aedb2b7cf15f5525947ac0e93ab7c0d179a216cc8df6",
+    "legal/notice-overrides.json": "d9072126432eeb6ec00afd40ae439dae2f14a79b7b25adb9c4e408d21d58ace3"
   }
 }

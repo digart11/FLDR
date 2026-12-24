@@ -1,6 +1,6 @@
 // Standalone Taffy regression; compile against the existing debug Taffy artifact.
 use taffy::prelude::*;
-#[path = "../crates/atlas-ui/src/ui/status_layout.rs"] mod status_layout;
+#[path = "../crates/fldr-ui/src/ui/status_layout/geometry.rs"] mod status_layout;
 fn box_style(w: Dimension,h: Dimension)->Style { Style {size:Size{width:w,height:h}, ..Default::default()} }
 #[test]
 fn normal_flow_wrapper_reproduces_disappearance_but_absolute_anchor_survives_metadata_and_selection() {

@@ -1,7 +1,7 @@
 # Traditional Chinese (zh-Hant) translations for all remaining keys (109 keys)
 
 misc_translations = {
-    "app_name": "Atlas",
+    "app_name": "FLDR",
     "app_archive_unsupported": "不支援的壓縮檔格式",
     "app_path_not_exists": "「%{path}」已不存在",
     "folder_order_first": "資料夾置頂",
@@ -27,9 +27,9 @@ misc_translations = {
     "window_drag_hint": "拖曳以移動視窗。按兩下最大化或向下還原。",
     "recent_places": "最近使用",
     "no_recent_history": "沒有最近的歷史記錄",
-    "atlas_menu_profiles": "設定檔",
-    "atlas_menu_profiles_hint": "切換、複製、重新命名",
-    "atlas_menu_command_palette": "命令面板",
+    "fldr_menu_profiles": "設定檔",
+    "fldr_menu_profiles_hint": "切換、複製、重新命名",
+    "fldr_menu_command_palette": "命令面板",
     "search_tag": "搜尋標籤",
     "create_tag": "建立標籤「%{name}」",
     "view_details": "詳細資料",

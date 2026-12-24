@@ -97,6 +97,6 @@ cloud_sidebar_translations = {
     "cloud_connect": "連線",
     "cloud_cancel": "取消",
     "cloud_oauth_hint": "即將開啟瀏覽器視窗以授權存取。",
-    "cloud_native_hint": "提示: 若您已安裝 Google 雲端硬碟、OneDrive、iCloud 或 MEGA 的桌面應用程式，直接從「網路」開啟該資料夾可獲得極致流暢速度。僅在您希望 Atlas 直接連線時才在此處新增雲端硬碟。",
+    "cloud_native_hint": "提示: 若您已安裝 Google 雲端硬碟、OneDrive、iCloud 或 MEGA 的桌面應用程式，直接從「網路」開啟該資料夾可獲得極致流暢速度。僅在您希望 FLDR 直接連線時才在此處新增雲端硬碟。",
     "cloud_downloading_rclone": "正在下載 rclone…",
 }

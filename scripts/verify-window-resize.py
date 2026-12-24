@@ -60,7 +60,7 @@ def main():
         env = os.environ.copy()
         for key in ["GPUI_DISABLE_DIRECT_COMPOSITION", "RESIZE_PROBE_ANIMATIONS", "RESIZE_PROBE_SPLIT"]:
             env.pop(key, None)
-        env.update(ATLAS_PERF="1", ATLAS_PERF_EVENTS="0", GPUI_FRAME_LOG="0", RUST_BACKTRACE="1")
+        env.update(FLDR_PERF="1", FLDR_PERF_EVENTS="0", GPUI_FRAME_LOG="0", RUST_BACKTRACE="1")
         env.update(overrides)
         failure = directory / "failed.txt"
         failure.unlink(missing_ok=True)

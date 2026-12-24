@@ -42,14 +42,14 @@ if (($script:stopped -join ',') -ne '1,2') {
 }
 Write-Host 'PASS: build unlocks only its executable; launch replaces only console processes from this checkout.'
 
-$atlasDefinition = $ast.Find({ param($node)
+$fldrDefinition = $ast.Find({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -eq 'Close-WorkspaceAtlas'
+    $node.Name -eq 'Close-WorkspaceFLDR'
 }, $true)
-. ([scriptblock]::Create($atlasDefinition.Extent.Text))
+. ([scriptblock]::Create($fldrDefinition.Extent.Text))
 $profile = 'release-perf'
 $script:closed = [System.Collections.Generic.List[int]]::new()
-function New-MockAtlas {
+function New-MockFLDR {
     param([int]$Id, [string]$Path, [bool]$CanClose = $true, [IntPtr]$MainWindowHandle = 123)
     $process = [pscustomobject]@{ Id = $Id; Path = $Path; CanClose = $CanClose; MainWindowHandle = $MainWindowHandle }
     $process | Add-Member -MemberType ScriptMethod -Name Refresh -Value {}
@@ -63,24 +63,24 @@ function New-MockAtlas {
     }
     $process
 }
-$script:atlasProcesses = @(
-    (New-MockAtlas 10 (Join-Path $root 'target\release-perf\FLDR.exe')),
-    (New-MockAtlas 11 (Join-Path $root 'target\release\FLDR.exe')),
-    (New-MockAtlas 12 'C:\OtherCheckout\target\release-perf\FLDR.exe')
+$script:fldrProcesses = @(
+    (New-MockFLDR 10 (Join-Path $root 'target\release-perf\FLDR.exe')),
+    (New-MockFLDR 11 (Join-Path $root 'target\release\FLDR.exe')),
+    (New-MockFLDR 12 'C:\OtherCheckout\target\release-perf\FLDR.exe')
 )
-function Get-Process { param($Name) $script:atlasProcesses }
-Close-WorkspaceAtlas
-if (($script:closed -join ',') -ne '10') { throw 'Closed an unrelated Atlas instance.' }
-$script:atlasProcesses = @((New-MockAtlas 13 (Join-Path $root 'target\release-perf\FLDR.exe') $false))
+function Get-Process { param($Name) $script:fldrProcesses }
+Close-WorkspaceFLDR
+if (($script:closed -join ',') -ne '10') { throw 'Closed an unrelated FLDR instance.' }
+$script:fldrProcesses = @((New-MockFLDR 13 (Join-Path $root 'target\release-perf\FLDR.exe') $false))
 $refused = $false
-try { Close-WorkspaceAtlas } catch { $refused = $true }
+try { Close-WorkspaceFLDR } catch { $refused = $true }
 if (-not $refused) { throw 'A refused normal close must abort the build.' }
-Write-Host 'PASS: only the selected Atlas closes normally; a refused close aborts without force.'
+Write-Host 'PASS: only the selected FLDR closes normally; a refused close aborts without force.'
 $script:stopped.Clear()
-$script:atlasProcesses = @(
-    (New-MockAtlas 14 (Join-Path $root 'target\release-perf\FLDR.exe') $false 0),
-    (New-MockAtlas 15 'C:\OtherCheckout\target\release-perf\FLDR.exe' $false 0)
+$script:fldrProcesses = @(
+    (New-MockFLDR 14 (Join-Path $root 'target\release-perf\FLDR.exe') $false 0),
+    (New-MockFLDR 15 'C:\OtherCheckout\target\release-perf\FLDR.exe' $false 0)
 )
-Close-WorkspaceAtlas
+Close-WorkspaceFLDR
 if (($script:stopped -join ',') -ne '14') { throw 'Only this checkout background instance may be stopped.' }
-Write-Host 'PASS: a background Atlas without a window no longer blocks rebuilding.'
+Write-Host 'PASS: a background FLDR without a window no longer blocks rebuilding.'

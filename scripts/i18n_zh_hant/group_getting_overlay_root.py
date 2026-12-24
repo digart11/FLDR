@@ -33,7 +33,7 @@ group_getting_overlay_root_translations = {
     "group_gigantic": "龐大 (≥ 4 GiB)",
 
     # getting_* (27 keys)
-    "getting_started_title": "打造專屬的 Atlas。",
+    "getting_started_title": "打造專屬的 FLDR。",
     "getting_started_subtitle": "快速設定最具操作手感的檔案總管體驗。",
     "getting_started_profile": "依設定檔量身打造的工作區",
     "getting_started_profile_desc": "將佈景主題、側邊欄與檢視設定整合管理。",
@@ -47,7 +47,7 @@ group_getting_overlay_root_translations = {
     "getting_started_next": "繼續",
     "getting_started_secondary": "略過",
     "getting_started_loading": "正在自訂個人化體驗",
-    "getting_started_done": "Atlas 已就緒",
+    "getting_started_done": "FLDR 已就緒",
     "getting_started_welcome": "歡迎使用",
     "getting_started_theme_title": "挑選您的外觀風格。",
     "getting_started_theme_desc": "立即挑選佈景主題。您可隨時從「設定」再次調整或重新開啟此設定精靈。",
@@ -83,8 +83,8 @@ group_getting_overlay_root_translations = {
     "overlay_overwrite_all": "全部取代",
     "overlay_skip_all": "全部不複製",
     "overlay_decide_one_by_one": "檢視衝突",
-    "overlay_conflict_dirs_subtitle": "目的地已有同名項目。Atlas 可透過建立唯一名稱來保留兩者；取代資料夾將會與現有資料夾進行合併。",
-    "overlay_conflict_files_subtitle": "目的地已有同名項目。Atlas 可透過建立唯一名稱來保留兩者；取代將會把舊項目移至資源回收筒。",
+    "overlay_conflict_dirs_subtitle": "目的地已有同名項目。FLDR 可透過建立唯一名稱來保留兩者；取代資料夾將會與現有資料夾進行合併。",
+    "overlay_conflict_files_subtitle": "目的地已有同名項目。FLDR 可透過建立唯一名稱來保留兩者；取代將會把舊項目移至資源回收筒。",
     "overlay_elements_exist": "%{count} 個項目已存在",
     "overlay_close_all": "全部關閉",
 

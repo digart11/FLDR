@@ -18,7 +18,7 @@ spec.loader.exec_module(notices)
 
 
 def download(url):
-    request = urllib.request.Request(url, headers={"User-Agent":"Atlas-license-audit/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent":"FLDR-license-audit/1.0"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read()
 

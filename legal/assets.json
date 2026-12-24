@@ -10,7 +10,7 @@
     ],
     "files": [
       {
-        "path": "crates/atlas-ui/assets/fonts/geist/Geist-Italic-wght.ttf",
+        "path": "crates/fldr-ui/assets/fonts/geist/Geist-Italic-wght.ttf",
         "sha256": "c5db6397dae7993afb72e397277c5a5308ba32de010eb19ec2b8b73f5e9d3ec4"
       }
     ]
@@ -26,7 +26,7 @@
     ],
     "files": [
       {
-        "path": "crates/atlas-ui/assets/fonts/geist/Geist-Variable.ttf",
+        "path": "crates/fldr-ui/assets/fonts/geist/Geist-Variable.ttf",
         "sha256": "cdcc4815cbf5f9882fa74e48f8ab410a0495781a58ff7316570f664e7e987753"
       }
     ]
@@ -42,7 +42,7 @@
     ],
     "files": [
       {
-        "path": "crates/atlas-ui/assets/fonts/geist/GeistMono-Italic-wght.ttf",
+        "path": "crates/fldr-ui/assets/fonts/geist/GeistMono-Italic-wght.ttf",
         "sha256": "e5800990ff5069667f4ff0a5dc582b260597e0adc022a887d9d103fc4cdd2cf2"
       }
     ]
@@ -58,7 +58,7 @@
     ],
     "files": [
       {
-        "path": "crates/atlas-ui/assets/fonts/geist/GeistMono-Variable.ttf",
+        "path": "crates/fldr-ui/assets/fonts/geist/GeistMono-Variable.ttf",
         "sha256": "0e1af3f507a1c8dfbb03d13ffad585834cd45ed7ccb78c756c7ce7873d180d30"
       }
     ]
@@ -74,259 +74,259 @@
     ],
     "files": [
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrow-clockwise.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrow-clockwise.svg",
         "sha256": "4a78a777b692cb74826e3071ae7049cc0d3927e68a7b8272e7251b1760cd771f"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrow-counter-clockwise.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrow-counter-clockwise.svg",
         "sha256": "4eb160d5ae781107c674481ac081962e6bce6281a646129e6c3f960b9dd5dac6"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrow-down.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrow-down.svg",
         "sha256": "582711e88611a811a7dc343a4d40b48e33a2c8c7537962d79c63f58ece803fc4"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrow-left.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrow-left.svg",
         "sha256": "3c2001cf957d182fc54927e4b286cc8cf66dd97830f441ca2650d42a63a9006a"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrow-right.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrow-right.svg",
         "sha256": "e45bc4a12592b8723110db42c6deffdf177e4fe7704cf50324963fa0a59b2d74"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrow-up.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrow-up.svg",
         "sha256": "1ec235bd7702abc79e9ff7e491c85d9919523739e41002e8f4b40ccbed99961e"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/arrows-left-right.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/arrows-left-right.svg",
         "sha256": "84c43373542a3ac2e7de3d22ddef0c8eb61ef6ba7a270c6aca5aa493dd40f8b4"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/bookmark-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/bookmark-simple.svg",
         "sha256": "493a836009ab98f8d4ca84f088cc03f2785cdee86daa1643e003865ff3168b41"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/caret-down.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/caret-down.svg",
         "sha256": "53f0cf2d0b144ac3cb07e353e0cd0853ffb3ed432d741460ce288edfcb0924b1"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/caret-right.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/caret-right.svg",
         "sha256": "e6dec01e074807965b7f3146b976a9b5e82c31d9c2c88aeb52e77cc2ab16c1d7"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/clipboard.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/clipboard.svg",
         "sha256": "99acff34440463eeffca1a9f81fd871930dc937cf0931dd0c0537966c51e8ce5"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/clock-counter-clockwise.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/clock-counter-clockwise.svg",
         "sha256": "06aa1cb0d2664789232f4addb1c5932c8ce14e48465c8e8fb09a651b619b44e3"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/cloud.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/cloud.svg",
         "sha256": "a72f1f201500924d20a30d7190a3277e411ab526d5b71a6f6a91b0812a09c669"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/columns.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/columns.svg",
         "sha256": "91866f43c752fc0e5d2220ab04278c9b90a4885a09ec2d30debd01f7a3807b4f"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/copy-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/copy-simple.svg",
         "sha256": "6ab0f1fecd17db9ece3e9ccfd237a95d5bc767eecb9ef567dfc0074f7f768f6e"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/discord-logo.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/discord-logo.svg",
         "sha256": "34df89c51f58424b912c4940fd21dcc7b97da5287be1dc9e99ae48c20da6efc8"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/dots-three.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/dots-three.svg",
         "sha256": "ca4e748007101155641ec3041cd129bb03a8030d0eed16e313b9dd75e6beac77"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/download-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/download-simple.svg",
         "sha256": "c48678aa09b44ba4974954690ee6cc846379c448a7214f8c802604c2a1562014"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/eye.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/eye.svg",
         "sha256": "91d39f20bf95e0f36c07bd79b83a85fe6ff4ca20e2759c4afee7419ef80403fe"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/file-text.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/file-text.svg",
         "sha256": "9a580a038cce9f6dd223597864abe1b5c5c03bf8176d2f7171574598468b16f7"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/file.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/file.svg",
         "sha256": "d4195c0df64c875fd45d26e93f224034ef42c6f4f9bf19d4b1dcd5ef013addc8"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/film-strip.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/film-strip.svg",
         "sha256": "6d079e87432258b9fe9eff9d10ababcfbca7a400537277a215360a436581987f"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/folder.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/folder.svg",
         "sha256": "4a882bcd4a91ae0a01887024f08d358932f183b6b171e87a3e48c5910364d507"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/funnel.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/funnel.svg",
         "sha256": "a851c18ee781e0ac769129d224910b85119894ce637eaeee00b5a47f38e05827"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/gear.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/gear.svg",
         "sha256": "5c0cb3ba307c72babf78d952d9140c682ff30307fedc7fbb87c9a293c1e2fd64"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/git-branch.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/git-branch.svg",
         "sha256": "0985e2654ebe788e97c8ce5277fad3d017ff5ea554371c7d1e23663fd34f671d"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/globe-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/globe-simple.svg",
         "sha256": "ef674261414661350af7d83642fd842650988a5b2e6df6c7a3b5871f147435b7"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/grid-four.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/grid-four.svg",
         "sha256": "77b1e8d834b1b4365fafada3171f4ab69e53700af7c3e4f100505d56d1c98a82"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/hard-drive-system.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/hard-drive-system.svg",
         "sha256": "dee927b61f8567424f9bbf37e02ad76796df1e3754c0d426837482a516dc8b6e"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/hard-drive.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/hard-drive.svg",
         "sha256": "ff0cfae4d9d3cccecbedec605a485cc5fe5376dc58a55d0bd0ce5c3d7ced172e"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/hard-drives.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/hard-drives.svg",
         "sha256": "6f113d180d03e93df3dd8d650e85dbb11547537efc333b261d32f5b3dc47d2e8"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/house.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/house.svg",
         "sha256": "180e9259e99e23da197b59b19394d006d6a5d33e384cc2b9c8381cb0214a5716"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/image.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/image.svg",
         "sha256": "642a0575f7b5a7ea2f5fefa6f27a5dc57683911845b85213a7e33652c2a3179d"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/lifebuoy.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/lifebuoy.svg",
         "sha256": "58447c337892613662d0587f872477e6e189ac294efb82939269eee9ea98aebd"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/lightning.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/lightning.svg",
         "sha256": "3a50c776266b21812f8ec5b5a841a81f54aa942569a31eb03a36fb0a5bfbe66e"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/list-bullets.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/list-bullets.svg",
         "sha256": "1f3098ab8399215aa6f964995d1d71cee15c8015cfd0dcae4f8c1a46c6d3b4d7"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/list-dashes.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/list-dashes.svg",
         "sha256": "97de695c4478ab61e24b8910cc6bc47bf1f3a029dbd2383fed8f7eb5dc200c74"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/lock-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/lock-simple.svg",
         "sha256": "74ae9ee1e89683b231854fb15deda470a2e250624d1e90d7d898ffa5f8e62042"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/magnifying-glass.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/magnifying-glass.svg",
         "sha256": "f9fa2561978a9a3291e8ae0ebfcb651104f5069fade8f84871627bca68889cde"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/minus.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/minus.svg",
         "sha256": "f1356679d1006b4b07920e6bab72a3286e36fe9d78926e1cca25bed9fa9c9231"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/monitor.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/monitor.svg",
         "sha256": "ac9005f7dd981b06b7c029b3625bf908ded63e0dc52e781ad550ae2ef621f86a"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/music-notes.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/music-notes.svg",
         "sha256": "b991d76e24e781b864f9ad8b7aa14e516d4fd851871a979928917e20d492eca0"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/palette.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/palette.svg",
         "sha256": "f16925171ff434d8e8768da0d06867d77cd50d9e78932ab12af65bccac7a1375"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/pencil-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/pencil-simple.svg",
         "sha256": "999530da442f44d8cf0054364373d16150f3e082c2ac294a4988a9c3a4295c28"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/plus.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/plus.svg",
         "sha256": "d688feb9dd2e41c1721d6906a05a2a42e18cd774762fe706d72b2bdfd91cddc4"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/puzzle-piece.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/puzzle-piece.svg",
         "sha256": "65f4ee4f170f7d9771917c4c271e21525d1af7c478b2700b8d0fcbb91683839c"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/scissors.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/scissors.svg",
         "sha256": "eaac8d2e533467346dbaa4dd6feff42d572ec8c3a1c2d6035be200b6d95c5c47"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/selection-all.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/selection-all.svg",
         "sha256": "881c1d741d30b990cddd22684ac16a2b2c4987d83d8678762b6c184a27de71e7"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/selection-inverse.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/selection-inverse.svg",
         "sha256": "7db35e90e0ba3223623eca766b99ddd61a31f8a31d91b03e83f2de96af3b945f"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/sidebar-simple.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/sidebar-simple.svg",
         "sha256": "360c2151c7522fc5bf4e5fb46bcee08ab7b78a6b08a3b6538ab367bb9e49ea0e"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/sort-ascending.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/sort-ascending.svg",
         "sha256": "a9791208ad848f553cc7eb38a6adaf3dedcbb5922841dd05c683d123fd6272f6"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/split-horizontal.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/split-horizontal.svg",
         "sha256": "6ec54287c5893ee60e8bd22f654544f06c9cb879a5eaf47fbd92a159049b9682"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/split-vertical.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/split-vertical.svg",
         "sha256": "46936a4e4dfd8aa9db5776a57c4f46d5caaa660dcc3d66769b2cb3b3aad6538d"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/square.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/square.svg",
         "sha256": "c9691f818804ab86ee21376fdbf25ce29ae3b0287f05d0a080938363ec0d57d5"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/star-fill.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/star-fill.svg",
         "sha256": "42451b34121b695bdaab88fdcf3eacec9cda9ac36d222349609426dcb9f04b48"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/star.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/star.svg",
         "sha256": "165cd96e51d60442fb9c7aa89592fa6ef28f22d18368c85771be302c2e977101"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/tag.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/tag.svg",
         "sha256": "56633631b2e56436c33010c432f5da46533d2cfcae9773e694ee90ad43d96d69"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/terminal-window.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/terminal-window.svg",
         "sha256": "5976041bee2ef170386936ce2f55bb4c06bb946a4ed1cabff864f4ce7649f394"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/trash.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/trash.svg",
         "sha256": "e6a830c0409f9e101e3695c981eef98427d39fd01f502b9cbd6900930b01f19c"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/tray-arrow-down.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/tray-arrow-down.svg",
         "sha256": "cc251477bc367a97c34cb35095a0d37f17719794b2a0cf9a90cb37b710291be1"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/tree-structure.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/tree-structure.svg",
         "sha256": "b44cc8e3cfb16309ee80aa43bb581427d57796a702ddace498ba41ff0709c461"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/usb.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/usb.svg",
         "sha256": "94d6009425b113597a2f7c3ee2b08da3988d54d8582e1155e17eb905551d0ed9"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/user-switch.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/user-switch.svg",
         "sha256": "a2585ce876263b2c3a106ff22341c37b90cd1a13b5bc0b8762c5eadc8998ffe4"
       },
       {
-        "path": "crates/atlas-ui/assets/icons/ph/x.svg",
+        "path": "crates/fldr-ui/assets/icons/ph/x.svg",
         "sha256": "7397b15e1fa66eaf6ff9b59fe91d483cb5c3bcf75b2fe052097ab6f0593b513a"
       }
     ]
@@ -750,7 +750,7 @@
     ],
     "files": [
       {
-        "path": "crates/atlas-core/vendor/unrar-bin/UnRAR.exe",
+        "path": "crates/fldr-core/vendor/unrar-bin/UnRAR.exe",
         "sha256": "e785a0c0dcf79385f0483c1eb2242e3937d0447f6b21dd158906e92757b46542"
       }
     ]

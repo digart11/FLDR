@@ -1,152 +1,52 @@
-<p align="center">
-  <img src="FLDR-logo.png" width="108" alt="FLDR logo">
-</p>
+<p align="center"><img src="FLDR-logo.png" width="66" alt="FLDR"></p>
+<h1 align="center">FLDR</h1>
+<p align="center"><strong>Windows file manager · 1.4.0 · x64</strong><br>Work across folders, compare their contents and collect files for delivery.</p>
+<p align="center"><a href="https://github.com/digart11/FLDR/releases/tag/v1.4.0"><strong>Download for Windows</strong></a> · <a href="#installation">Install</a> · <a href="SHOWCASE.md">Gallery</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">AGPL-3.0-or-later</a></p>
 
-# FLDR
+<a href="images/guide/workspace.png"><img src="images/guide/workspace.png" alt="Northline in Details view with a guide to tabs, navigation, toolbar, sidebar, filters and folder tools"></a>
 
-**Your files. Your workspace.**
+## Two folders, one workspace
 
-A Windows file manager that adapts to the work in front of you. Keep a project open across tabs and panes, give each folder the view it needs, and switch between saved workspaces with their own layouts, bookmarks and appearance.
+Split the window to browse independently on each side. Turn on **Compare folders** to see which files match, differ or appear on only one side.
 
-**[Download for Windows](https://github.com/digart11/FLDR/releases/latest)** · [Screenshots](#windows-integration-and-navigation-in-120) · [Changelog](CHANGELOG.md) · [Features](#features-at-a-glance)
+<a href="images/guide/compare.png"><img src="images/guide/compare.png" alt="Print proofs and Delivery compared side by side. Edition 01 matches, Edition 02 differs and Project brief appears only on the left."></a>
 
-**Portable · Open source · No account required**
+### Folder sizes in Details
 
-![FLDR workspace in Grid view with project folders, photo thumbnails and folder sizes](images/fldr-workspace-grid.png)
+Use **Calculate Folder Size** on demand or let FLDR update totals automatically for the storage types you choose. Network scans start off.
 
-## Features at a glance
+<a href="images/guide/totals.png"><img src="images/guide/totals.png" alt="Details shows Camera originals at 18.7 GB, Brand kit at 488 MB and folder and file counts."></a>
 
-| Feature | What it helps you do |
-| --- | --- |
-| **Workspace profiles** | Switch between saved layouts, tabs, panes, bookmarks and appearance. |
-| **Tabs, split panes and windows** | Keep related folders side by side, detach tabs and restore previous sessions. |
-| **Themes and visual customization** | Tune colors, glass opacity, icons, spacing and pane emphasis. |
-| **Toolbar and labels** | Show text on individual toolbar buttons and leave the rest icon-only. |
-| **This PC** | See drives, native icons and storage capacity in Tiles, List, Details or Icons. |
-| **Breadcrumbs and location selector** | Jump back through a path, switch locations or go Up from a drive root to This PC. |
-| **Flexible folder views** | Browse in Grid, List or Details; follow paths in Miller Columns, expand a Tree or flatten subfolders with Branch View. |
-| **Quick Preview** | Open a larger preview of supported photos, design files and documents without launching an editor. |
-| **File Information Inspector** | Keep sizes, dates, paths and available photo metadata in a docked panel. |
-| **File conversion and image tools** | Convert supported formats or batch resize, rotate, compress and strip metadata from eligible images. |
-| **Finder and Command Palette** | Find files by partial name or look up a command without hunting through menus. |
-| **File Dock** | Stage files from several locations before copying or moving them together. |
-| **Folder Compare and Folder Statistics** | Inspect folder differences, optionally verify contents with SHA-256, and see folder sizes and item counts. |
-| **Batch Rename and Tags** | Rename selections together or group related files across folders. |
-| **Archives, network and cloud folders** | Browse supported archives, SMB shares and local sync folders with supported status badges. |
-| **Native Windows file handling** | Use Windows file type descriptions, use native Shell menus and optionally send supported folder opens to FLDR. |
-| **Fast Recycle** | Recycle eligible local items using an optimized path. |
+## From selection to delivery
 
-## Windows integration and navigation in 1.2.0
+**File Dock** holds selections from different folders while you browse. Copy or move the collection when you reach its destination.
 
-Make FLDR your default file manager for **supported Windows folder opens**, if you want. Incoming folder requests can activate your existing FLDR window. Folder associations are reversible, and portable registration can be repaired if you move FLDR. Requests that explicitly require File Explorer may still open it.
+<a href="images/guide/collection.png"><img src="images/guide/collection.png" alt="File Dock with three Northline prints and controls for copying or moving the collection"></a>
 
-Start from **This PC** to see your drives and free space, navigate through the improved breadcrumbs, or go **Up** from a drive root to get back to the overview. In **Details**, the Type column uses Windows file type descriptions. Context menus are cleaner, with **View** first when you right-click the background. Toolbar labels can be set one button at a time.
+Press <kbd>Space</kbd> for **Quick View**, then use the arrow keys to browse. Preview images, text, PDFs and supported audio and video.
 
-![This PC showing two drives with native icons and free-space bars](images/fldr-this-pc.webp)
+<a href="images/guide/preview.png"><img src="images/guide/preview.png" alt="Afterglow in Quick View with zoom and navigation controls"></a>
 
-*This PC shows native drive icons and available space.*
+**Convert files** exports supported still images to JPEG, PNG or lossless WebP. Set a maximum size and choose where to save the result.
 
-## Your Workspace. Your Way.
+<a href="images/guide/export.png"><img src="images/guide/export.png" alt="Convert files with a Northline HEIC print selected for JPEG export"></a>
 
-Keep research, assets and deliverables together in one window. Split it when two locations need to stay in view, or pull a tab into its own window. Save a workspace for each project and return to the layout you left.
+## Appearance
 
-Choose **Miller Columns** to follow a folder path without losing sight of its parents, **Tree** to expand a hierarchy in place, or **Grid, List and Details** to suit what’s in the folder. FLDR can remember a folder’s view and sort order.
+Choose a theme, adjust glass opacity and scale the interface independently of file text. New profiles start with Evergreen Bloom Glass.
 
-![Details view with Windows file types, folder statistics and labeled toolbar buttons](images/fldr-workspace-details.png)
+<a href="images/guide/appearance.png"><img src="images/guide/appearance.png" alt="Appearance settings with Evergreen Bloom Glass, Windows icons and Segoe UI selected"></a>
 
-*Details shows native file types and folder counts. The toolbar mixes labeled and icon-only controls.*
+## More tools
 
-## Extensive Visual Customization
+- **Organize** with tabs, saved profiles, tags, content search and batch rename.
+- **Connect** to FTP, FTPS and SFTP servers or open SMB shares through Windows.
+- **Performance in 1.4.0** — FLDR reuses thumbnail work as you browse and streams solid 7z blocks without restarting for each file.
 
-Build a bright, compact workspace for dense lists, a quiet solid-dark layout for everyday browsing, or a colored glass theme for visual projects. Adjust themes, transparency, icons, spacing, row stripes, separators and pane emphasis. Save different looks with different workspace profiles.
+## Installation
 
-| Glass and large icons | Dark Details with alternating rows |
-| :---: | :---: |
-| ![FLDR Large Icons on a colored glass surface](images/fldr-large-icons.png) | ![FLDR Details view with alternating rows](images/fldr-details.png) |
+Download the Windows x64 ZIP, verify its checksum and extract the whole folder. Run **FLDR.exe**. Settings stay in your Windows profile.
 
-![FLDR’s appearance controls in a dark theme](images/fldr-settings.png)
+[Setup, upgrades and format limits](docs/guide.md) · [Build instructions](packaging/README.md) · [Notices](NOTICE) · [Third-party licenses](legal/THIRD-PARTY-NOTICES.txt) · [Source availability](docs/fileop-source-availability.txt)
 
-## Quick Preview
-
-Open an expanded preview of supported photos, design files and documents without launching their editors. Inspect a PSD or supported camera RAW, check a document, or choose the right shot before opening it. For a preview that stays beside the file list, use the docked image preview.
-
-![A postcard shown in FLDR’s docked image preview beside the file list](images/fldr-docked-preview.png)
-
-*Docked image preview, separate from the expanded Quick Preview.*
-
-## File Information Inspector
-
-Keep the right-hand Inspector open while you browse. See exact file size, location and dates alongside the file list. Supported photos can show camera metadata, and folders can show calculated sizes and item counts.
-
-For a quick read without opening the Inspector, the **status bar** can show file size, image dimensions and camera settings.
-
-![FLDR status bar showing a selected NEF file, its dimensions and camera settings](images/fldr-raw-status-bar.svg)
-
-*Status bar detail for a selected NEF file.*
-
-## File Conversion & Image Tools
-
-Convert a design into a PNG, resize photos for delivery or strip supported metadata before sharing. Select one file or a batch and use FLDR’s **Convert** and **Actions** menus without opening an editor. Outputs are written as new files; the originals stay intact.
-
-![FLDR conversion wheel with JPEG selected and output settings visible](images/fldr-convert-png-to-jpeg.png)
-
-*Convert a PNG to JPEG and choose the quality, maximum size and destination before exporting.*
-
-- **Convert formats:** use built-in routes such as PSD to PNG or supported conversions among PNG, JPEG, WebP and BMP.
-- **Process images in batches:** resize or rotate supported still images; compress or remove metadata from eligible JPEG and PNG files.
-- **Optional tools:** the core image tools work without a separate converter. Other routes depend on installed tools or Windows codecs; for example, optional Opus encoding uses `opusenc`, and PDF compression uses Ghostscript.
-
-<details>
-<summary>Supported image actions and formats</summary>
-
-| Action | Supported inputs |
-| --- | --- |
-| Resize by longest edge or rotate left/right | Supported still JPEG, PNG, WebP and BMP images |
-| Compress or remove metadata | Supported JPEG and PNG images |
-
-</details>
-
-## Advanced File Management
-
-### File Dock
-
-Collect files from several locations in a temporary sidebar shelf. Navigate to the destination first, then copy or move the set when you’re ready. Parking files leaves the originals where they are.
-
-<img src="images/fldr-file-dock-scrolling.png" width="219" alt="File Dock showing the scrollbar for a long staged list">
-
-### Folder Compare
-
-See what differs and what exists on only one side without changing either folder. Use SHA-256 when you need to distinguish a metadata match from identical file contents.
-
-![Folder Compare marks matching files and items present on only one side](images/fldr-folder-compare-120.png)
-
-### Folder Statistics
-
-Check how much space a folder uses and how many files and subfolders it contains before you move or archive it.
-
-![Details view showing calculated folder sizes and file and folder counts](images/fldr-folder-statistics.png)
-
-### Find and organize
-
-- **Finder:** look up a file from a fragment of its name, filter the current folder, or search through subfolders.
-- **Batch Rename:** rename a selection together or add numbered sequences.
-- **Tags:** group and find related files even when they live in different folders.
-- **Archives:** browse supported ZIP, RAR, 7z and TAR archives as folders, or create a ZIP from a selection.
-
-## Performance
-
-**Fast Recycle** uses an optimized path for eligible local operations. FLDR also defers loading inactive restored tabs and uses Windows imaging for optimized JPEG thumbnails, so opening a saved workspace doesn’t require loading every folder at once.
-
-## Native Windows Integration
-
-Use Windows Shell context menus and native file handling, with no separate copy manager required. Browse SMB shares and local cloud folders, and see supported Windows shortcut and cloud status badges. Default file manager and Win+E integration are optional. File Explorer remains available.
-
-## Download and run
-
-Download the **Windows x64 ZIP** under **Assets**, extract the entire archive, and run **FLDR.exe**. No installer, mandatory account or automatic telemetry reporting. Settings stay separate from the executable.
-
-**Requires Windows 11 x64 and the Microsoft Visual C++ x64 runtime.**
-
-## Source and credits
-
-FLDR is developed by digART and based on [Atlas](https://github.com/neondeex/atlas-filemanager). It is licensed under **GNU AGPL v3.0 or later**. See [LICENSE](LICENSE), [NOTICE](NOTICE) and the [legal notices](legal) for full credits and third-party license information.
+Based on [Atlas](https://github.com/neondeex/atlas-filemanager) by the Atlas contributors. FLDR modifications © 2026 LW. [AGPL-3.0-or-later](LICENSE). Fonts, artwork and UnRAR retain their own terms.

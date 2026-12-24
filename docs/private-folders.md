@@ -1,6 +1,6 @@
 # Private folders
 
-Atlas's local private folders are opened from **Protect with password…** on a
+FLDR's local private folders are opened from **Protect with password…** on a
 single local directory. On Windows, authorized profiles see the original folder
 name even while locked; other profiles see no row, including when hidden files
 are enabled. The physical container keeps its opaque name in Explorer. Locked
@@ -8,7 +8,7 @@ names are encrypted for the current Windows account using DPAPI, bound to the
 container UUID and its profile grants. No names are stored in profile preferences.
 Older containers learn their display name after one successful password unlock.
 On another Windows account/computer, or if the optional label cannot be read,
-Atlas falls back to **Protected folder** until a successful unlock refreshes it.
+FLDR falls back to **Protected folder** until a successful unlock refreshes it.
 Other platforms retain the generic locked label.
 
 ## User flow
@@ -16,7 +16,7 @@ Other platforms retain the generic locked label.
 - Set and confirm a passphrase (12–1024 characters); select allowed profiles.
   The current profile retains access. Existing profiles receive stable UUIDs;
   renaming preserves identity and duplicating creates a new identity.
-- Atlas writes and verifies ciphertext before retiring matching originals.
+- FLDR writes and verifies ciphertext before retiring matching originals.
   Explorer sees an opaque `.atlas-vault-…` directory. Do not rename this reserved
   prefix or modify its internal files. It is a portable encrypted container,
   independent of Explorer attributes or Windows EFS.
@@ -29,9 +29,9 @@ Other platforms retain the generic locked label.
   the encrypted browser offers **Download and install WinFsp**, explaining the
   download and linking its license. An explicit click downloads the official pinned
   MSI, verifies SHA-256, and starts Windows Installer with a progress interface.
-  Windows may request elevation. Atlas retries mounting after success; cancellation
+  Windows may request elevation. FLDR retries mounting after success; cancellation
   preserves encrypted files, and restart-required results are explained. DLL loading
-  is delayed, so Atlas starts without the driver. This external-driver acquisition
+  is delayed, so FLDR starts without the driver. This external-driver acquisition
   must be specifically assessed by Store certification; it is not assumed permitted.
 - A quiet bottom session bar shows the private folder name, access settings and
   **Lock**. The mounted directory lives at a random path in the reserved
@@ -41,7 +41,7 @@ Other platforms retain the generic locked label.
   extension previewers and Windows Shell thumbnails. Automatic PDF/video previews
   that require plaintext temporary images are disabled. Files can still be opened
   in external applications. Built-in conversion and persisted tags are unavailable
-  inside private folders. Atlas's private reads never create a plaintext staging
+  inside private folders. FLDR's private reads never create a plaintext staging
   directory or persistent thumbnail cache.
 - Copying/pasting out of the mount explicitly creates ordinary unencrypted files.
   Copying in retains the originals; cutting/moving has normal file-manager
@@ -55,13 +55,13 @@ Other platforms retain the generic locked label.
   lock, profile switching and normal window closing wait for open files and active
   operations to finish; close documents in external applications first. No new
   opens can race a successful lock. Each vault holds an exclusive OS lock,
-  preventing concurrent writers in other Atlas instances.
+  preventing concurrent writers in other FLDR instances.
 - Session/profile saves scrub mounted locations, histories, bookmarks and folder
   preferences before serialization, even when saved while unlocked. Private mounts
-  are excluded from Atlas's global scans and search results. In-memory file
+  are excluded from FLDR's global scans and search results. In-memory file
   clipboard entries are discarded on lock; the current OS file clipboard is cleared
   only if it still contains those private paths. Windows clipboard history and
-  third-party application histories/caches remain outside Atlas's control.
+  third-party application histories/caches remain outside FLDR's control.
 - **Remove protection…** explicitly restores the original directory without
   encryption. Ciphertext remains intact on export failure. An inability to remove
   the redundant encrypted copy is reported separately after successful restore.
@@ -151,13 +151,13 @@ direct navigation refusal. Platform tests reject Windows hardlinks/alternate
 streams and Unix links. Model tests cover legacy identity migration and rename
 stability.
 
-`cargo run -p atlas-ui --example vault_diagnostic --features ui-lab -- <output>`
+`cargo run -p fldr-ui --example vault_diagnostic --features ui-lab -- <output>`
 uses isolated configuration and fixtures in a hidden native window. It checks
 light/dark/zoom layouts, password mismatch, actual encryption, same-pane navigation,
 normal inspector image previews, sanitized session/profile saves, open-file lock
 protection, settings/remount, incorrect passwords, profile unmount and restoration.
 
-`cargo run -p atlas-core --example vault_mount_diagnostic -- <output>` exercises
+`cargo run -p fldr-core --example vault_mount_diagnostic -- <output>` exercises
 real Win32 listing, reading, editing, flushing, truncation, creation, renaming,
 moving, deletion, replacement with open handles, large files, lock/unlock and
 durable edits through WinFsp. `--install-driver` explicitly installs the verified
