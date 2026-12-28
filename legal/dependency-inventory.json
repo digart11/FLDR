@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "2bff7ab1bc2b2ec00746a2cb955a070832dcd546c32ba08e90fee6181d91221c",
+  "cargoLockSha256": "64bff17985fa60e69d84197d32727c9f20cdc2caa93c6eedeb164f7c63163bb8",
   "coverage": "All-feature workspace metadata, default Windows release graph, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -2722,7 +2722,7 @@
     },
     {
       "name": "crossbeam-epoch",
-      "version": "0.9.18",
+      "version": "0.9.20",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/crossbeam-rs/crossbeam",
@@ -4343,7 +4343,7 @@
     },
     {
       "name": "form_urlencoded",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/servo/rust-url",
@@ -13347,7 +13347,7 @@
     },
     {
       "name": "url",
-      "version": "2.5.8",
+      "version": "2.5.9",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/servo/rust-url",
@@ -15451,7 +15451,7 @@
   "missingNotices": [],
   "textCount": 483,
   "inputHashes": {
-    "Cargo.lock": "2bff7ab1bc2b2ec00746a2cb955a070832dcd546c32ba08e90fee6181d91221c",
+    "Cargo.lock": "64bff17985fa60e69d84197d32727c9f20cdc2caa93c6eedeb164f7c63163bb8",
     "legal/assets.json": "fbb105ad315e49569f16aedb2b7cf15f5525947ac0e93ab7c0d179a216cc8df6",
     "legal/notice-overrides.json": "b9bbbe74ec06090af661026a29c0e7f4052518d1379e9fd29eb80949e4e98dd9"
   }

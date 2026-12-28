@@ -895,7 +895,7 @@ Source: https://github.com/crossbeam-rs/crossbeam
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 Notice: LICENSE-MIT — 5a7d13c6710cdec29e74eb3172b80712049c34099ab7259661ada051fc90777b
 
-crossbeam-epoch 0.9.18 [cargo; windows-release]
+crossbeam-epoch 0.9.20 [cargo; windows-release]
 Declared license: MIT OR Apache-2.0
 Source: https://github.com/crossbeam-rs/crossbeam
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
@@ -1444,7 +1444,7 @@ Declared license: MIT
 Source: https://github.com/RazrFalcon/fontdb
 Notice: LICENSE — c80c671db14363b2f0fdda2c33941c19e9afd84195bf4a2865ef90edce241beb
 
-form_urlencoded 1.2.2 [cargo; windows-release]
+form_urlencoded 1.2.3 [cargo; windows-release]
 Declared license: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
@@ -4341,7 +4341,7 @@ Declared license: ISC
 Source: https://github.com/briansmith/untrusted
 Notice: LICENSE.txt — a1fff344297822d3e229f6943007694a29e6bede5b83349cb7c39117f4302e3c
 
-url 2.5.8 [cargo; windows-release]
+url 2.5.9 [cargo; windows-release]
 Declared license: MIT OR Apache-2.0
 Source: https://github.com/servo/rust-url
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
