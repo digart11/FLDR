@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "464949d36eff9902fae675e87dff23bb7de3935a6693f160ae017e68edff8efb",
+  "cargoLockSha256": "2bff7ab1bc2b2ec00746a2cb955a070832dcd546c32ba08e90fee6181d91221c",
   "coverage": "All-feature workspace metadata, default Windows release graph, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -188,24 +188,6 @@
         {
           "file": "LICENSE-MIT",
           "text": "1aed52f3af3d324c69b767f0f9effd9955c48011306f46fd388d703b8e6455bc"
-        }
-      ]
-    },
-    {
-      "name": "aes",
-      "version": "0.8.4",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/RustCrypto/block-ciphers",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "33e996382660b2bac31ae8ec48e5dc8ddf44e52ddce0612457301404c9a29111"
         }
       ]
     },
@@ -756,6 +738,24 @@
       ]
     },
     {
+      "name": "atoi_simd",
+      "version": "0.18.1",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RoDmitry/atoi_simd",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "25bb7f1aff0a32d4d7e19142a87f2f5b643d62ca3e7968b113b2869e4401bc60"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "1c87e851cc7a99a3b9f074240a1c22752b8b9e18e648b424da9d638fcdd293a6"
+        }
+      ]
+    },
+    {
       "name": "atomic",
       "version": "0.5.3",
       "ecosystem": "cargo",
@@ -885,7 +885,7 @@
     },
     {
       "name": "aws-lc-rs",
-      "version": "1.17.0",
+      "version": "1.20.0",
       "ecosystem": "cargo",
       "declaredLicense": "ISC AND (Apache-2.0 OR ISC)",
       "source": "https://github.com/aws/aws-lc-rs",
@@ -899,7 +899,7 @@
     },
     {
       "name": "aws-lc-sys",
-      "version": "0.41.0",
+      "version": "0.48.0",
       "ecosystem": "cargo",
       "declaredLicense": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
       "source": "https://github.com/aws/aws-lc-rs",
@@ -1898,24 +1898,6 @@
     },
     {
       "name": "bzip2",
-      "version": "0.5.2",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/trifectatechfoundation/bzip2-rs",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "2c4f08b776b4729f889a144697ca8e4ac387cb2afb7b84bbc774063598985f7d"
-        }
-      ]
-    },
-    {
-      "name": "bzip2",
       "version": "0.6.1",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
@@ -1952,7 +1934,7 @@
     },
     {
       "name": "calamine",
-      "version": "0.26.1",
+      "version": "0.39.0",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/tafia/calamine",
@@ -2029,6 +2011,20 @@
         {
           "file": "LICENSE-MIT",
           "text": "bd06f57a824abf02bf559e4f2849a49e69e1049590a42fc41eb9cfbc7a9a2661"
+        }
+      ]
+    },
+    {
+      "name": "cfb",
+      "version": "0.16.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT",
+      "source": "https://github.com/mdsteele/rust-cfb",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "3ce3e2561c6a4cd41b435e1358d71aab5dbfe6b91a7e9b8b57df9a605c0ab87a"
         }
       ]
     },
@@ -2514,10 +2510,10 @@
     },
     {
       "name": "constant_time_eq",
-      "version": "0.3.1",
+      "version": "0.6.2",
       "ecosystem": "cargo",
       "declaredLicense": "CC0-1.0 OR MIT-0 OR Apache-2.0",
-      "source": "https://github.com/cesarb/constant_time_eq",
+      "source": "https://codeberg.org/cesarb/constant_time_eq",
       "scope": "windows-release",
       "notices": [
         {
@@ -2627,42 +2623,6 @@
         {
           "file": "LICENSE-MIT",
           "text": "6334e52844d698f528b923f406aeb5bc3a2c6da77916c3b79f1662622fcde897"
-        }
-      ]
-    },
-    {
-      "name": "crc",
-      "version": "3.4.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/mrhooray/crc-rs.git",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "dc08c5cf03ec0697c576cacfd00b330ec595916626dd0567792e70382eff600f"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "bec1ff6c886313105aabc29823670c41f1baf3f2c97cefe41b0261b3a52d2237"
-        }
-      ]
-    },
-    {
-      "name": "crc-catalog",
-      "version": "2.5.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/akhilles/crc-catalog.git",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "Apache-2.0.txt",
-          "text": "9b531f5ced1b395b125eb2cbf9693e2621f5724d1fdfd052919238b1f1b67f53"
-        },
-        {
-          "file": "MIT.txt",
-          "text": "e40488cf301b57a46678f95ddcc9aeeb435c42cc0477814edc4d07f51b08dcd9"
         }
       ]
     },
@@ -3089,6 +3049,24 @@
         {
           "file": "LICENSE-MIT",
           "text": "7a8093fb4a93f23e2bc9081b53b6187ea14a1c9303e513184726d8cdcbfa418a"
+        }
+      ]
+    },
+    {
+      "name": "debug_unsafe",
+      "version": "0.1.4",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/RoDmitry/debug_unsafe",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "3ef4a56e24f98311296108920015b0dc733922f631c6f65a03fc187aebe28e2d"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "6c6299de5a9662cb6053653e7fecff420d33176026a99fcbc52179f823b18a36"
         }
       ]
     },
@@ -3879,6 +3857,24 @@
       ]
     },
     {
+      "name": "fast-float2",
+      "version": "0.2.4",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/Alexhuszagh/fast-float-rust",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "7a61eb3000dac144142b16195cb1a884113cd2b3eaf017d0705f5b7a6cec2d96"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
       "name": "fastrand",
       "version": "2.4.1",
       "ecosystem": "cargo",
@@ -4378,20 +4374,6 @@
         {
           "file": "LICENSE-MIT",
           "text": "033a9383ff21d1e4811d98dd2e0081b0ba0d9c9a31d6c7ba9e63e3488479bf29"
-        }
-      ]
-    },
-    {
-      "name": "fs_extra",
-      "version": "1.3.0",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT",
-      "source": "https://github.com/webdesus/fs_extra",
-      "scope": "windows-build",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "30158cc81738e8c8772149fd1348dfca17d097278678ea0fdc37ec3f3890fd7d"
         }
       ]
     },
@@ -5133,7 +5115,7 @@
     },
     {
       "name": "h2",
-      "version": "0.4.14",
+      "version": "0.4.21",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/hyperium/h2",
@@ -5396,7 +5378,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/RustCrypto/MACs",
-      "scope": "windows-release",
+      "scope": "development-or-optional",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -6826,22 +6808,22 @@
       }
     },
     {
-      "name": "lzma-rs",
-      "version": "0.3.0",
+      "name": "lzma-rust2",
+      "version": "0.19.0",
       "ecosystem": "cargo",
-      "declaredLicense": "MIT",
-      "source": "https://github.com/gendx/lzma-rs",
+      "declaredLicense": "Apache-2.0",
+      "source": "https://github.com/hasenbanck/lzma-rust2/",
       "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE",
-          "text": "491ab427237785b5a53ecc7b4846cfb1be8fa557d17c94f8dd18ced60b8f389e"
+          "text": "283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b"
         }
       ]
     },
     {
       "name": "lzma-rust2",
-      "version": "0.16.4",
+      "version": "0.26.1",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0",
       "source": "https://github.com/hasenbanck/lzma-rust2/",
@@ -8057,24 +8039,6 @@
     },
     {
       "name": "pbkdf2",
-      "version": "0.12.2",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "d1fd0ccf6437209aaeadbb6b91370664970f7f4b172c1029cef014c6188ab3e8"
-        }
-      ]
-    },
-    {
-      "name": "pbkdf2",
       "version": "0.13.0",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
@@ -8679,7 +8643,7 @@
     },
     {
       "name": "ppmd-rust",
-      "version": "1.4.0",
+      "version": "1.6.0",
       "ecosystem": "cargo",
       "declaredLicense": "CC0-1.0 OR MIT-0",
       "source": "https://github.com/hasenbanck/ppmd-rust",
@@ -9023,7 +8987,7 @@
     },
     {
       "name": "quick-xml",
-      "version": "0.31.0",
+      "version": "0.42.0",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/tafia/quick-xml",
@@ -9055,7 +9019,7 @@
     },
     {
       "name": "quinn-proto",
-      "version": "0.11.14",
+      "version": "0.11.19",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/quinn-rs/quinn",
@@ -9073,7 +9037,7 @@
     },
     {
       "name": "quinn-udp",
-      "version": "0.5.14",
+      "version": "0.5.16",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/quinn-rs/quinn",
@@ -9258,6 +9222,28 @@
         {
           "file": "LICENSE-MIT",
           "text": "cc367a7134c2b07d995a2f8dea591094a1d100e49c68513f729fdf3eaf580a21"
+        }
+      ]
+    },
+    {
+      "name": "rand_pcg",
+      "version": "0.10.3",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/rust-random/rngs",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "COPYRIGHT",
+          "text": "2411d70acb18e15ac32f7aace439a5c2725b8d0074510caf651d4c270d7c05aa"
+        },
+        {
+          "file": "LICENSE-APACHE",
+          "text": "179c83ef07a51414e7fb13941958470bbd43c072efbe9635951ebcd7583ae5d5"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "c3df7fccc8e579715eba93d78aece4158a11d95de9d2103b3827fdf2a89a95a2"
         }
       ]
     },
@@ -10136,7 +10122,7 @@
     },
     {
       "name": "rustls",
-      "version": "0.23.40",
+      "version": "0.23.49",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0 OR ISC OR MIT",
       "source": "https://github.com/rustls/rustls",
@@ -10234,7 +10220,7 @@
     },
     {
       "name": "rustls-webpki",
-      "version": "0.103.13",
+      "version": "0.103.17",
       "ecosystem": "cargo",
       "declaredLicense": "ISC",
       "source": "https://github.com/rustls/webpki",
@@ -10655,7 +10641,7 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.150",
+      "version": "1.0.157",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/json",
@@ -10781,7 +10767,7 @@
     },
     {
       "name": "sevenz-rust2",
-      "version": "0.21.0",
+      "version": "0.21.6",
       "ecosystem": "cargo",
       "declaredLicense": "Apache-2.0",
       "source": "https://github.com/hasenbanck/sevenz-rust",
@@ -10799,7 +10785,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/RustCrypto/hashes",
-      "scope": "windows-release",
+      "scope": "development-or-optional",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -11240,7 +11226,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/rust-lang/socket2",
-      "scope": "development-or-optional",
+      "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -12893,6 +12879,24 @@
       ]
     },
     {
+      "name": "typed-path",
+      "version": "0.13.0",
+      "ecosystem": "cargo",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "source": "https://github.com/chipsenkbeil/typed-path",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE-APACHE",
+          "text": "85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179"
+        },
+        {
+          "file": "LICENSE-MIT",
+          "text": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
+        }
+      ]
+    },
+    {
       "name": "typeid",
       "version": "1.0.3",
       "ecosystem": "cargo",
@@ -13806,7 +13810,7 @@
     },
     {
       "name": "webpki-roots",
-      "version": "1.0.7",
+      "version": "1.0.12",
       "ecosystem": "cargo",
       "declaredLicense": "CDLA-Permissive-2.0",
       "source": "https://github.com/rustls/webpki-roots",
@@ -14459,24 +14463,6 @@
     },
     {
       "name": "windows-sys",
-      "version": "0.60.2",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/microsoft/windows-rs",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "license-apache-2.0",
-          "text": "783829b43aacb86cb8e6cedcd777210c13f2081aae94419cc7a30e112977d488"
-        },
-        {
-          "file": "license-mit",
-          "text": "ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310"
-        }
-      ]
-    },
-    {
-      "name": "windows-sys",
       "version": "0.61.2",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
@@ -14514,24 +14500,6 @@
     {
       "name": "windows-targets",
       "version": "0.52.6",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/microsoft/windows-rs",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "license-apache-2.0",
-          "text": "783829b43aacb86cb8e6cedcd777210c13f2081aae94419cc7a30e112977d488"
-        },
-        {
-          "file": "license-mit",
-          "text": "ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310"
-        }
-      ]
-    },
-    {
-      "name": "windows-targets",
-      "version": "0.53.5",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/microsoft/windows-rs",
@@ -14604,24 +14572,6 @@
     {
       "name": "windows_x86_64_msvc",
       "version": "0.52.6",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/microsoft/windows-rs",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "license-apache-2.0",
-          "text": "783829b43aacb86cb8e6cedcd777210c13f2081aae94419cc7a30e112977d488"
-        },
-        {
-          "file": "license-mit",
-          "text": "ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310"
-        }
-      ]
-    },
-    {
-      "name": "windows_x86_64_msvc",
-      "version": "0.53.1",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/microsoft/windows-rs",
@@ -15086,15 +15036,29 @@
     },
     {
       "name": "zip",
-      "version": "2.4.2",
+      "version": "9.10.1",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
-      "source": "https://github.com/zip-rs/zip2.git",
+      "source": "https://github.com/zip-rs/zip2",
       "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE",
-          "text": "04dc52136d82400b11df5f474949863a70a5d05d2278dec45b99c479494450a6"
+          "text": "6ac8711fb340c62ce0a4ecd463342d3fa0e8e70de697c863a2e1c0c53006003c"
+        }
+      ]
+    },
+    {
+      "name": "zlib-rs",
+      "version": "0.6.10",
+      "ecosystem": "cargo",
+      "declaredLicense": "Zlib",
+      "source": "https://github.com/trifectatechfoundation/zlib-rs",
+      "scope": "windows-release",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "1a7d409d51427f4f3edeb7c0a015fc0ef0369ce4a12b9d2ae01772ab35ad1536"
         }
       ]
     },
@@ -15128,63 +15092,51 @@
     },
     {
       "name": "zstd",
-      "version": "0.13.3",
+      "version": "0.14.6",
       "ecosystem": "cargo",
-      "declaredLicense": "MIT",
+      "declaredLicense": "BSD-3-Clause",
       "source": "https://github.com/gyscos/zstd-rs",
       "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE",
-          "text": "84b7e1b767becaf1620b800ed3f5c323d90c18c9a8c3c5714c7f4410e6416b86"
+          "text": "769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18"
         }
       ]
     },
     {
       "name": "zstd-safe",
-      "version": "7.2.4",
+      "version": "8.5.0",
       "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
+      "declaredLicense": "BSD-3-Clause",
       "source": "https://github.com/gyscos/zstd-rs",
       "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE",
-          "text": "10b6a2ae8a02143a3ef9e954be98fa86edcef27b12a6082b665da63ce1510d1e"
-        },
-        {
-          "file": "LICENSE.Apache-2.0",
-          "text": "4bf96504d6e83ce5c6fc7167f1795d9ceaa68e70ab86bc5d08ab93184262bbbe"
-        },
-        {
-          "file": "LICENSE.Mit",
-          "text": "84b7e1b767becaf1620b800ed3f5c323d90c18c9a8c3c5714c7f4410e6416b86"
+          "text": "769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18"
         }
       ]
     },
     {
       "name": "zstd-sys",
-      "version": "2.0.16+zstd.1.5.7",
+      "version": "2.2.1+zstd.1.6.0",
       "ecosystem": "cargo",
-      "declaredLicense": "MIT/Apache-2.0",
+      "declaredLicense": "BSD-3-Clause AND BSD-2-Clause",
       "source": "https://github.com/gyscos/zstd-rs",
       "scope": "windows-release",
       "notices": [
         {
           "file": "LICENSE",
-          "text": "10b6a2ae8a02143a3ef9e954be98fa86edcef27b12a6082b665da63ce1510d1e"
+          "text": "769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18"
         },
         {
-          "file": "LICENSE.Apache-2.0",
-          "text": "4bf96504d6e83ce5c6fc7167f1795d9ceaa68e70ab86bc5d08ab93184262bbbe"
+          "file": "LICENSE.BSD-2-Clause",
+          "text": "f4a2109ed3f807826bb6d9f7bb1854d73184bb0c710256ac278eac649733ce68"
         },
         {
           "file": "LICENSE.BSD-3-Clause",
-          "text": "30367d9a4eadd6c9dcd719ea082ac9f6c499cdbd9976b246bdf2153ebe8e53f6"
-        },
-        {
-          "file": "LICENSE.Mit",
-          "text": "84b7e1b767becaf1620b800ed3f5c323d90c18c9a8c3c5714c7f4410e6416b86"
+          "text": "08728d1c12d66320bd53177c8c026f2191e0a2e14fe0f3c143dcf49d3cd476d1"
         }
       ]
     },
@@ -15499,7 +15451,7 @@
   "missingNotices": [],
   "textCount": 483,
   "inputHashes": {
-    "Cargo.lock": "464949d36eff9902fae675e87dff23bb7de3935a6693f160ae017e68edff8efb",
+    "Cargo.lock": "2bff7ab1bc2b2ec00746a2cb955a070832dcd546c32ba08e90fee6181d91221c",
     "legal/assets.json": "fbb105ad315e49569f16aedb2b7cf15f5525947ac0e93ab7c0d179a216cc8df6",
     "legal/notice-overrides.json": "b9bbbe74ec06090af661026a29c0e7f4052518d1379e9fd29eb80949e4e98dd9"
   }

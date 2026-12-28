@@ -31,6 +31,10 @@
 - Select files by dragging a rectangle in Details or Grid. Review the count before permanent deletion. FLDR verifies each result and reports individual failures.
 - Follow sustained phone copies in a native Windows dialog and cancel from the dialog or pane.
 
+### Dependencies
+
+- Updated spreadsheet and archive readers, JSON parsing and network libraries to address published security advisories.
+
 ## [1.4.0]
 
 Changes since the public 1.2.0 release.
