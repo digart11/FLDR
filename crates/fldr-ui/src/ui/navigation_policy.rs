@@ -8,6 +8,8 @@ pub(crate) fn parent_path(location: &Location, mode: &ViewMode) -> Option<PathBu
     }
     let path = location.fs_dir()?;
     let parent = location.ascend()?;
+    // A drive root can navigate Up to This PC, but has no filesystem parent row.
+    if matches!(parent, Location::ThisPc) { return None; }
     let parent_path = parent.display_path();
     (!parent_path.as_os_str().is_empty() && parent_path.as_path() != path).then_some(parent_path)
 }

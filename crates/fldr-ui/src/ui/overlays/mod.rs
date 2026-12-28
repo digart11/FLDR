@@ -236,6 +236,8 @@ mod guide;
 pub(crate) mod legal;
 mod permanent_delete;
 pub(crate) use permanent_delete::PermanentDelete;
+#[cfg(windows)]
+pub(crate) use permanent_delete::fresh_click as fresh_delete_click;
 mod properties;
 mod rename_profile;
 #[cfg(feature = "provider-host")]

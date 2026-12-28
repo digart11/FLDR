@@ -97,7 +97,7 @@ impl App {
     }
 
     fn request_address_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.address_editor.as_ref().is_some_and(|e| matches!(e.origin, fldr_model::location::Location::Network(..))) {return;}
+        if self.address_editor.as_ref().is_some_and(|e| matches!(e.origin, fldr_model::location::Location::Network(..) | fldr_model::location::Location::Portable(_))) {return;}
         let Some(editor) = self.address_editor.as_mut() else {
             return;
         };
@@ -253,7 +253,20 @@ impl App {
         {
             return;
         }
-        let remote = if let fldr_model::location::Location::Network(id,base) = &editor.origin {
+        let remote = if let fldr_model::location::Location::Portable(base) = &editor.origin {
+            let text = editor.input.read(cx).value();
+            if std::path::Path::new(text.as_ref()).is_absolute() {
+                None
+            } else if let Some(path) = base.edited(&text) {
+                Some(fldr_model::location::Location::Portable(path))
+            } else if commit {
+                if let Some(ts) = self.state.tab_states.get_mut(&pane) {
+                    ts.path_edit.error = Some("Enter the device name and folder path, or an absolute Windows path.".into());
+                }
+                self.notify_pane(pane,cx);
+                return;
+            } else { None }
+        } else if let fldr_model::location::Location::Network(id,base) = &editor.origin {
             let text = editor.input.read(cx).value().to_string();
             let path = if text.starts_with('/') { text } else {format!("{}/{text}",base.as_str())};
             match fldr_model::network::RemotePath::parse(&path) {

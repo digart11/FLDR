@@ -1744,6 +1744,7 @@ impl App {
                         _ => None,
                     };
                     let label = match &t.location {
+                        Location::Portable(p) => p.label().to_owned(),
                         Location::Network(id,path) => self.network_label(id,path).into(),
                         Location::ThisPc => rust_i18n::t!("this_pc").to_string(),
                         Location::Tag(id) => self.state.tag_cache.def(*id).map_or_else(
@@ -1778,6 +1779,7 @@ impl App {
             let icon = self
                 .tab_data_for(*pane_id)
                 .map_or(FldrIcon::Folder, |t| match &t.location {
+                    Location::Portable(_) => FldrIcon::Phone,
                     Location::ThisPc => FldrIcon::Monitor,
                     Location::RecycleBin => FldrIcon::Trash,
                     Location::Network(..) | Location::NetworkServer(_) => FldrIcon::GlobeSimple,

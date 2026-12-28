@@ -1346,6 +1346,7 @@ impl Element for MillerDgElement {
                                 this.activate_tab(pane_id);
                                 this.open_background_ctx_menu(None, pos, window, cx);
                             } else if let Some(path) = col_path.clone() {
+                                this.activate_tab(pane_id);
                                 this.open_background_ctx_menu(Some(path), pos, window, cx);
                                 this.notify_pane(pane_id, cx);
                                 cx.notify();

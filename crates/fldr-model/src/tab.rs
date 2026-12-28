@@ -530,6 +530,7 @@ pub struct TabState {
     summary: Option<(u64, FolderSummary)>,
     pub pending_summary: Option<(u64, u64)>,
     listing_owner: ListingOwner,
+    pub branch_progress: Option<(usize, usize)>,
     pub listing_elapsed: Option<std::time::Duration>,
     pub group_by: GroupBy,
     pub collapsed_groups: std::collections::BTreeSet<String>,
@@ -596,6 +597,7 @@ pub struct TabState {
 impl Default for TabState {
     fn default() -> Self {
         Self {
+            branch_progress: None,
             listing_elapsed: None,
             group_by: GroupBy::None,
             collapsed_groups: std::collections::BTreeSet::new(),
@@ -709,6 +711,7 @@ impl TabState {
     }
 
     pub fn cancel_listing(&mut self) {
+        self.branch_progress = None;
         self.listing_owner.0 = None;
     }
 

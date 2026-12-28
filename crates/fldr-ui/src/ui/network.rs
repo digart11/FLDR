@@ -132,6 +132,10 @@ impl State {
     pub(crate) fn clear_clip(&mut self) {
         self.clip = None;
     }
+    #[cfg(windows)]
+    pub(crate) fn has_clip_at(&self, sequence: u32) -> bool {
+        self.clip.as_ref().is_some_and(|clip| clip.sequence == sequence)
+    }
     pub(crate) fn connected(&self, id: &ConnectionId) -> bool {
         self.sessions.contains_key(id)
     }
@@ -508,10 +512,14 @@ impl App {
     }
 }
 fn sort_rows(rows: &mut [Entry], (column, desc): (u8, bool)) {
+    fn extension(e: &Entry) -> &str {
+        e.path.name().rsplit_once('.').filter(|(stem,_)| !stem.is_empty()).map_or("", |(_,ext)|ext)
+    }
     rows.sort_by(|a, b| {
         let cmp = match column {
             1 => a.bytes.cmp(&b.bytes),
             2 => a.modified.cmp(&b.modified),
+            3 => extension(a).cmp(extension(b)),
             _ => std::cmp::Ordering::Equal,
         }
         .then_with(|| a.path.name().cmp(b.path.name()));
@@ -575,6 +583,8 @@ impl App {
                     cut,
                     sequence: sequence(),
                 });
+                #[cfg(windows)]
+                self.clear_portable_clip();
                 self.state.ops.clipboard = None;
             }
             Command::Paste => {

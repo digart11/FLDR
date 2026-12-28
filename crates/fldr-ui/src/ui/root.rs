@@ -180,6 +180,8 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(windows)]
         self.refresh_discovered_places(cx);
+        #[cfg(windows)]
+        self.pump_portable(window, cx);
         if !self.waiting_for_moved_tab {
             if !self.close_after_tab_transfer {
                 self.load_visible_restored_tabs();
@@ -1010,6 +1012,10 @@ impl Render for App {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &crate::CloseOverlays, _w, cx| {
+                #[cfg(windows)]
+                if this.dismiss_portable_delete(_w, cx) {
+                    return;
+                }
                 this.process_actions(vec![Action::CloseOverlays]);
                 this.notify_pane(this.state.focused_tile, cx);
                 cx.notify();
@@ -1160,6 +1166,11 @@ impl Render for App {
                             .children(sidebar_resizer)
                             .child(v_flex().size_full()
                                 .child(div().flex_1().min_h_0().child(center_content))
+                                .map(|body|{
+                                    #[cfg(windows)]
+                                    let body=body.children(self.portable_transfer_bar(cx));
+                                    body
+                                })
                                 .children(self.render_private_session_bar(cx))),
                     )
                     .children(inspector_container),

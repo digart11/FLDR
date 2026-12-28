@@ -1,6 +1,42 @@
 use crate::tag_cache::TagId;
 use std::path::{Path, PathBuf};
 
+/// Only labels enter the address bar. The Windows interface identifier is
+/// kept in memory, never passed to a filesystem API or stored in a profile.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct PortablePath {
+    #[serde(skip)]
+    pub device: String,
+    pub name: String,
+    pub folders: Vec<String>,
+}
+
+impl PortablePath {
+    pub fn label(&self) -> &str {
+        self.folders.last().unwrap_or(&self.name)
+    }
+    pub fn address(&self) -> String {
+        std::iter::once(self.name.as_str()).chain(self.folders.iter().map(String::as_str))
+            .collect::<Vec<_>>().join("\\")
+    }
+    pub fn at_depth(&self, depth: usize) -> Self {
+        let mut parent = self.clone();
+        parent.folders.truncate(depth);
+        parent
+    }
+    pub fn edited(&self, input: &str) -> Option<Self> {
+        let normalized = input.trim().replace('/', "\\");
+        let mut parts = normalized.trim_end_matches('\\').split('\\');
+        if !parts.next()?.eq_ignore_ascii_case(&self.name) { return None; }
+        let mut target = self.at_depth(0);
+        for component in parts {
+            if matches!(component, "" | "." | "..") || component.contains('\0') { return None; }
+            target.folders.push(component.to_owned());
+        }
+        Some(target)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Location {
     Directory(PathBuf),
@@ -11,6 +47,7 @@ pub enum Location {
     Tag(TagId),
     RecycleBin,
     ThisPc,
+    Portable(PortablePath),
     /// A Windows SMB server's share list, which is not a filesystem directory.
     NetworkServer(String),
     Network(crate::network::ConnectionId, crate::network::RemotePath),
@@ -52,6 +89,7 @@ impl Location {
                 }
             }
             Self::Tag(id) => PathBuf::from(format!("tag:{}", id.0)),
+            Self::Portable(p) => PathBuf::from(p.address()),
             Self::ThisPc => PathBuf::from("This PC"),
             Self::RecycleBin => PathBuf::from("Recycle Bin"),
             Self::NetworkServer(server) => PathBuf::from(format!(r"\\{server}")),
@@ -110,6 +148,10 @@ impl Location {
                 }
             }
             Self::ThisPc | Self::Tag(_) | Self::RecycleBin | Self::NetworkServer(_) => None,
+            Self::Portable(p) => Some(match p.folders.len() {
+                0 => Self::ThisPc,
+                n => Self::Portable(p.at_depth(n - 1)),
+            }),
             Self::Network(id,path) => path.parent().map(|p| Self::Network(id.clone(),p)),
             #[cfg(feature = "provider-host")]
             Self::Remote { id, path } => {
@@ -214,4 +256,19 @@ mod tests {
 
         assert_eq!(root_parent.ascend(), None);
     }
+}
+
+#[test]
+fn portable_ancestors_are_virtual_and_scoped_to_the_device() {
+    let root = PortablePath { device: "id".into(), name: "Phone A".into(), folders: vec![] };
+    let child = root.edited(r"Phone A\Internal storage\夏 ☀").unwrap();
+    assert_eq!(child.label(), "夏 ☀");
+    assert_eq!(root.edited(&child.address()), Some(child.clone()));
+    let loc = Location::Portable(child);
+    assert!(loc.fs_dir().is_none());
+    let up = loc.ascend().unwrap().ascend().unwrap();
+    assert_eq!(up, Location::Portable(root.clone()));
+    assert_eq!(up.ascend(), Some(Location::ThisPc));
+    assert!(root.edited(r"Phone B\DCIM").is_none());
+    assert!(root.edited(r"Phone A\..\DCIM").is_none());
 }

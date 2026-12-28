@@ -102,6 +102,7 @@ impl App {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.places_refresh_requested = true;
+                this.portable.request_discovery();
                 cx.notify();
             }
         }).detach();
@@ -723,6 +724,8 @@ impl App {
             #[cfg(windows)]
             manager_enabled: fldr_win_space::integration::manager_enabled().unwrap_or(false),
             watching_pc_drives: false,
+            #[cfg(windows)]
+            portable: Default::default(),
             pc_panes: Default::default(),
             quick_view: None,
             preview_delay: Default::default(),

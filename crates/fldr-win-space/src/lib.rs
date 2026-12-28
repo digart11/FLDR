@@ -39,6 +39,7 @@ pub mod directory;
 pub mod persistence;
 pub mod crash;
 pub mod storage;
+pub mod portable;
 pub mod recycle;
 pub mod integration;
 pub mod metadata;

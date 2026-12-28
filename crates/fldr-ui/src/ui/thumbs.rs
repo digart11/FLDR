@@ -46,6 +46,12 @@ impl ThumbState {
 
 type ThumbnailPixels = (Vec<u8>, usize, usize);
 
+#[cfg(windows)]
+enum ShellIconSource {
+    Local(PathBuf),
+    Association(Option<String>),
+}
+
 fn thumbnail_worker_result(
     path: PathBuf,
     result: Result<Result<Option<ThumbnailPixels>, ()>, tokio::task::JoinError>,
@@ -69,7 +75,7 @@ fn thumbnail_worker_result(
 // 384px), a cell can now render well past this cap and look soft. 256 halves the
 // worst-case blur cheaply; a fully dynamic decode resolution is a bigger change.
 const THUMB_MAX_EDGE: u32 = 256;
-const THUMB_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const THUMB_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -292,6 +298,16 @@ impl App {
 
     #[cfg(target_os = "windows")]
     fn request_shell_icon_tiers(&mut self, key: PathBuf, source: PathBuf, per_path: bool) {
+        self.queue_shell_icon(key, per_path, ShellIconSource::Local(source));
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn request_shell_association(&mut self, key: PathBuf, extension: Option<String>) {
+        self.queue_shell_icon(key, true, ShellIconSource::Association(extension));
+    }
+
+    #[cfg(windows)]
+    fn queue_shell_icon(&mut self, key: PathBuf, per_path: bool, source: ShellIconSource) {
         /// Max concurrent Shell icon extractions; over-cap requests retry next frame.
         const MAX_SHELL_ICON_INFLIGHT: usize = 8;
         /// Max cached per-file icons (exe/lnk/…); oldest are evicted.
@@ -319,12 +335,10 @@ impl App {
         let compact = per_path && !key.to_string_lossy().starts_with("__fldr_shell_folder__");
         let grid_native = key.to_string_lossy().starts_with("__fldr_grid__");
         self.rt.spawn(async move {
-            let tiers = tokio::task::spawn_blocking(move || {
-                if grid_native {
-                    crate::shell_thumb::shell_grid_icon_tiers(&source)
-                } else {
-                    crate::shell_thumb::shell_icon_tiers(&source, compact)
-                }
+            let tiers = tokio::task::spawn_blocking(move || match source {
+                ShellIconSource::Association(ext) => crate::shell_thumb::shell_association_icon_tiers(ext.as_deref()),
+                ShellIconSource::Local(path) if grid_native => crate::shell_thumb::shell_grid_icon_tiers(&path),
+                ShellIconSource::Local(path) => crate::shell_thumb::shell_icon_tiers(&path, compact),
             })
             .await
             .unwrap_or_default();

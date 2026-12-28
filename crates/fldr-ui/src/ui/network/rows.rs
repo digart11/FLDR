@@ -15,7 +15,36 @@ impl Render for NetworkDrag {
             .child("Transfer selection")
     }
 }
+// Both the header and the menu sort the same listing. Preserve selection
+// by remote identity rather than the old row indices, without reconnecting.
+fn sort_listing(l: &mut Listing, col: u8) {
+    let selected: std::collections::HashSet<_> = l.selected.iter()
+        .filter_map(|&i|l.rows.get(i).map(|e|e.path.clone())).collect();
+    let anchor = l.rows.get(l.anchor).map(|e|e.path.clone());
+    l.sort = (col, l.sort.0 == col && !l.sort.1);
+    let filtered = !Arc::ptr_eq(&l.rows, &l.original);
+    sort_rows(Arc::make_mut(&mut l.original).as_mut_slice(), l.sort);
+    if filtered {
+        sort_rows(Arc::make_mut(&mut l.rows).as_mut_slice(), l.sort);
+    } else {
+        l.rows = l.original.clone();
+    }
+    l.selected.clear();
+    for (i,e) in l.rows.iter().enumerate() {
+        if selected.contains(&e.path) { l.selected.insert(i); }
+        if Some(&e.path)==anchor.as_ref() { l.anchor=i; }
+    }
+}
+
 impl App {
+    fn sort_network_column(&mut self, t: TabId, col: u8, c: &mut Context<Self>) {
+        if let Some(l)=self.net.tabs.get_mut(&t).filter(|l|l.ready) {
+            sort_listing(l,col);
+            self.notify_pane(t,c);
+            c.notify();
+        }
+    }
+
     pub(crate) fn network_drop(&mut self, t: TabId, drag: &NetworkDrag, c: &mut Context<Self>) {
         let Some(loc) = self.tab_data_for(t).map(|d| d.location.clone()) else {
             return;
@@ -175,11 +204,7 @@ impl App {
                 " ↑"
             };
             header = header.child(button(format!("{label}{arrow}"), c, move |a, _, c| {
-                if let Some(l) = a.net.tabs.get_mut(&t) {
-                    l.sort = (col, l.sort.0 == col && !l.sort.1);
-                    a.queue_network_listing(t);
-                    a.notify_pane(t, c);
-                }
+                a.sort_network_column(t,col,c);
             }));
         }
         let rows = l.rows.clone();
@@ -216,6 +241,8 @@ impl App {
         };
         self.net.tabs.get_mut(&t).unwrap().layout = layout;
         let scroll = self.scroll_handle_for(t);
+        let menu = view.clone();
+        let menu_scroll = scroll.clone();
         let list = gpui::uniform_list(
             ("network-files", op),
             rows.len().div_ceil(columns),
@@ -258,7 +285,6 @@ impl App {
                             };
                             let left = view.clone();
                             let right = view.clone();
-                            let menu = view.clone();
                             let kind = if e.link {
                                 FileKind::Symlink
                             } else if e.directory {
@@ -394,41 +420,7 @@ impl App {
                                         a.notify_pane(t, c);
                                     })
                                 });
-                            let folder = e.directory && !e.link;
-                            line = line.child(
-                                cell.context_menu(move |mut m, _, _| {
-                                    for (label, cmd) in [
-                                        ("Open", Command::Open(Target::Here)),
-                                        ("Open in new tab", Command::Open(Target::Tab)),
-                                        ("Open in other pane", Command::Open(Target::Other)),
-                                        ("Copy", Command::Copy(false)),
-                                        ("Cut", Command::Copy(true)),
-                                        ("Paste", Command::Paste),
-                                        ("Rename", Command::Rename),
-                                        ("Delete permanently…", Command::Delete),
-                                    ] {
-                                        if matches!(cmd, Command::Open(_)) && !folder {
-                                            continue;
-                                        }
-                                        let app = menu.clone();
-                                        m = m.item(PopupMenuItem::new(label).on_click(
-                                            move |_, w, c| {
-                                                app.update(c, |a, c| {
-                                                    if a.net
-                                                        .tabs
-                                                        .get(&t)
-                                                        .is_some_and(|l| l.op == op)
-                                                    {
-                                                        a.command_network(t, cmd, w, c);
-                                                    }
-                                                })
-                                            },
-                                        ));
-                                    }
-                                    m
-                                })
-                                .open_on_release(),
-                            );
+                            line = line.child(cell);
                         }
                         line.into_any_element()
                     })
@@ -448,6 +440,7 @@ impl App {
                 .flex()
                 .flex_col()
                 .w_full()
+                .id(("network-browser-menu", t.0))
                 .child(list)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -473,7 +466,83 @@ impl App {
                         a.notify_pane(t, c);
                         c.notify();
                     }),
-                ),
+                )
+                .context_menu(move |m,w,c| {
+                    let app = menu.read(c);
+                    let Some(l) = app.net.tabs.get(&t).filter(|l|l.op==op) else { return m };
+                    let sort = l.sort;
+                    let ready = l.ready;
+                    let mode = app.tab_data_for(t).map(|d|d.view_mode.clone()).unwrap_or_default();
+                    let base = menu_scroll.0.borrow().base_handle.clone();
+                    let b = base.bounds();
+                    let p = w.mouse_position() - b.origin - base.offset();
+                    let target = layout.cell(f32::from(p.x), f32::from(p.y), f32::from(b.size.width))
+                        .and_then(|i|l.rows.get(i)).map(|e|e.directory && !e.link);
+                    let views = menu.clone();
+                    let sorts = menu.clone();
+                    let mut m = m.submenu("View",w,c,move |mut m,_,_| {
+                        for (label,value) in [("Details",ViewMode::Details),("List",ViewMode::List),("Icons",ViewMode::Grid)] {
+                            let app = views.clone();
+                            let checked = value==mode || (value==ViewMode::Details && !matches!(mode,ViewMode::List|ViewMode::Grid));
+                            m=m.item(PopupMenuItem::new(label).checked(checked).on_click(move |_,_,cx| {
+                                app.update(cx,|a,c| {
+                                    if a.net.tabs.get(&t).is_some_and(|l|l.op==op) {
+                                        a.activate_tab(t);
+                                        a.set_pane_view_mode(t,value.clone());
+                                        a.notify_pane(t,c);
+                                        c.notify();
+                                    }
+                                });
+                            }));
+                        }
+                        m.item(PopupMenuItem::new("Tree").disabled(true))
+                            .item(PopupMenuItem::new("Columns").disabled(true))
+                    }).submenu("Sort",w,c,move |mut m,_,_| {
+                        for (col,label) in [(0,"Name"),(1,"Size"),(2,"Date modified"),(3,"Type")] {
+                            let app = sorts.clone();
+                            m=m.item(PopupMenuItem::new(label).checked(sort.0==col).disabled(!ready).on_click(move |_,_,cx| {
+                                app.update(cx,|a,c| {
+                                    if a.net.tabs.get(&t).is_some_and(|l|l.op==op) {
+                                        a.activate_tab(t);
+                                        a.sort_network_column(t,col,c);
+                                    }
+                                });
+                            }));
+                        }
+                        m
+                    });
+                    let Some(folder)=target else { return m };
+                    m=m.separator();
+                    for (label, cmd) in [
+                        ("Open", Command::Open(Target::Here)),
+                        ("Open in new tab", Command::Open(Target::Tab)),
+                        ("Open in other pane", Command::Open(Target::Other)),
+                        ("Copy", Command::Copy(false)),
+                        ("Cut", Command::Copy(true)),
+                        ("Paste", Command::Paste),
+                        ("Rename", Command::Rename),
+                        ("Delete permanently…", Command::Delete),
+                    ] {
+                        if matches!(cmd, Command::Open(_)) && !folder {
+                            continue;
+                        }
+                        let app = menu.clone();
+                        m = m.item(PopupMenuItem::new(label).on_click(
+                            move |_, w, c| {
+                                app.update(c, |a, c| {
+                                    if a.net
+                                        .tabs
+                                        .get(&t)
+                                        .is_some_and(|l| l.op == op)
+                                    {
+                                        a.command_network(t, cmd, w, c);
+                                    }
+                                })
+                            },
+                        ));
+                    }
+                    m
+                }).open_on_release(),
         )
         .child(div().flex_none().h(reserve))
         .into_any_element()
@@ -639,6 +708,14 @@ fn remote_marquee_counts_restore_and_refresh() {
             sort: (0, false),
         },
     );
+    let listing = state.tabs.get_mut(&tab).unwrap();
+    listing.original = listing.rows.clone();
+    let original_anchor = listing.rows[listing.anchor].path.clone();
+    sort_listing(listing, 1);
+    assert_eq!(listing.selected, BTreeSet::from([1, 2]));
+    assert_eq!(listing.rows[listing.anchor].path, original_anchor);
+    sort_listing(listing, 0);
+    assert_eq!(listing.anchor, 1);
     let base = state.base_selection(tab);
     state.clear_selected(tab);
     assert_eq!(state.selection_count(tab), 0);
@@ -650,4 +727,21 @@ fn remote_marquee_counts_restore_and_refresh() {
     assert!(!state.selection_total(tab).complete);
     state.clear_tab(tab);
     assert_eq!(state.selection_count(tab), 0);
+}
+
+
+#[::core::prelude::v1::test]
+fn remote_type_sort_uses_the_remote_filename() {
+    let mut rows: Vec<_> = ["/a.png", "/.hidden", "/z.csv"].into_iter().map(|name| Entry {
+        path: RemotePath::parse(name).unwrap(),
+        bytes: None,
+        directory: false,
+        link: false,
+        modified: None,
+    }).collect();
+    sort_rows(&mut rows, (3, false));
+    assert_eq!(rows[0].path.name(), ".hidden");
+    assert_eq!(rows[1].path.name(), "z.csv");
+    sort_rows(&mut rows, (3, true));
+    assert_eq!(rows[0].path.name(), "a.png");
 }

@@ -1,7 +1,12 @@
 //! This PC keeps drive selection outside the filesystem operation selection.
 use crate::app::App;
-use crate::ui::{rem_px, root::pane_bounds_recorder, sidebar::drive_icon};
-use fldr_core::fs::mounts::list_drives;
+use crate::ui::{
+    icons::{theme_icon, FldrIcon},
+    rem_px,
+    root::pane_bounds_recorder,
+    sidebar::drive_icon,
+};
+use fldr_core::fs::mounts::{list_drives, DriveInfo};
 use fldr_core::util::display::format_size;
 use fldr_model::{location::Location, pane::TabId, settings::PcView};
 use gpui::prelude::*;
@@ -12,11 +17,69 @@ use gpui::{
 use gpui_component::{h_flex, v_flex, ActiveTheme, ElementExt};
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+/// Device interfaces must never enter filesystem actions as paths.
+#[derive(Clone, PartialEq, Eq)]
+enum PcItem {
+    Drive(PathBuf),
+    #[cfg(windows)]
+    Device(String),
+}
+
+impl PcItem {
+    fn drive_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::Drive(path) => Some(path.clone()),
+            #[cfg(windows)]
+            Self::Device(_) => None,
+        }
+    }
+}
+
+struct PcTile {
+    item: PcItem,
+    label: String,
+    icon: FldrIcon,
+    total: Option<u64>,
+    free: Option<u64>,
+}
+
+impl PcTile {
+    fn drive(drive: &DriveInfo) -> Self {
+        let path = drive.mount_point.to_string_lossy();
+        let letter = path.trim_end_matches('\\');
+        let volume = drive.label.trim().trim_end_matches('\\');
+        let label = if volume.is_empty() || volume.eq_ignore_ascii_case(letter) {
+            letter.to_owned()
+        } else {
+            format!("{volume} ({letter})")
+        };
+        let known = drive.total_bytes > 0;
+        Self {
+            item: PcItem::Drive(drive.mount_point.clone()),
+            label,
+            icon: drive_icon(drive),
+            total: known.then_some(drive.total_bytes),
+            free: known.then_some(drive.available_bytes),
+        }
+    }
+
+    #[cfg(windows)]
+    fn device(device: &fldr_win_space::portable::Device) -> Self {
+        Self {
+            item: PcItem::Device(device.id().to_ascii_lowercase()),
+            label: device.name.clone(),
+            icon: FldrIcon::Phone,
+            total: device.capacity,
+            free: device.free,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PcPane {
-    selection: Option<PathBuf>,
+    selection: Option<PcItem>,
     scroll: ScrollHandle,
-    items: Rc<RefCell<Vec<(PathBuf, Bounds<Pixels>)>>>,
+    items: Rc<RefCell<Vec<(PcItem, Bounds<Pixels>)>>>,
 }
 
 impl App {
@@ -26,7 +89,25 @@ impl App {
     }
 
     pub(crate) fn pc_selection(&self, pane: TabId) -> Option<PathBuf> {
-        self.pc_panes.get(&pane)?.selection.clone()
+        self.pc_panes.get(&pane)?.selection.as_ref()?.drive_path()
+    }
+
+    #[cfg(windows)]
+    fn pc_open_device(
+        &mut self,
+        pane: TabId,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(device) = self
+            .portable_devices()
+            .iter()
+            .find(|d| d.id().eq_ignore_ascii_case(id))
+            .cloned()
+        {
+            self.open_portable_device(pane, device, window, cx);
+        }
     }
 
     pub(crate) fn set_pc_view(&mut self, mode: PcView) {
@@ -44,7 +125,7 @@ impl App {
     fn pc_mouse(
         &mut self,
         pane: TabId,
-        root: Option<PathBuf>,
+        item: Option<PcItem>,
         ev: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -53,28 +134,46 @@ impl App {
         self.activate_tab(pane);
         self.delete_owner = fldr_model::places::DeleteOwner::Content;
         window.focus(&self.focus_handle, cx);
-        self.pc_panes.entry(pane).or_default().selection = root.clone();
+        self.pc_panes.entry(pane).or_default().selection = item.clone();
         if ev.button == MouseButton::Right {
-            if let Some(path) = root {
-                self.open_ctx_menu(vec![path], ev.position, window, cx);
-            } else {
-                self.open_background_ctx_menu(None, ev.position, window, cx);
+            match item {
+                Some(PcItem::Drive(path)) => {
+                    self.open_ctx_menu(vec![path], ev.position, window, cx)
+                }
+                None => self.open_background_ctx_menu(None, ev.position, window, cx),
+                #[cfg(windows)]
+                Some(PcItem::Device(_)) => {}
             }
         } else if ev.click_count == 2 {
-            if let Some(path) = root {
-                self.navigate(pane, path);
+            match item {
+                Some(PcItem::Drive(path)) => self.navigate(pane, path),
+                #[cfg(windows)]
+                Some(PcItem::Device(id)) => self.pc_open_device(pane, &id, window, cx),
+                None => {}
             }
         }
         self.notify_pane(pane, cx);
         cx.notify();
     }
 
-    pub(crate) fn handle_pc_key(&mut self, key: &str) -> bool {
+    pub(crate) fn handle_pc_key(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let id = self.state.focused_tile;
         if !self.is_pc_pane(id) {
             return false;
         }
         if key == "enter" {
+            #[cfg(windows)]
+            if let Some(PcItem::Device(interface)) =
+                self.pc_panes.get(&id).and_then(|p| p.selection.clone())
+            {
+                self.pc_open_device(id, &interface, window, cx);
+                return true;
+            }
             self.open_cursor();
             return true;
         }
@@ -160,12 +259,20 @@ impl App {
         let selected_bg = self.file_selection_background(accent);
         self.pc_panes
             .retain(|id, _| self.state.tab_states.contains_key(id));
+        let selection_stale = self
+            .pc_panes
+            .get(&pane)
+            .and_then(|p| p.selection.as_ref())
+            .is_some_and(|item| match item {
+                PcItem::Drive(root) => !drives.iter().any(|d| &d.mount_point == root),
+                #[cfg(windows)]
+                PcItem::Device(id) => !self
+                    .portable_devices()
+                    .iter()
+                    .any(|d| d.id().eq_ignore_ascii_case(id)),
+            });
         let state = self.pc_panes.entry(pane).or_default();
-        if state
-            .selection
-            .as_ref()
-            .is_some_and(|root| !drives.iter().any(|d| &d.mount_point == root))
-        {
+        if selection_stale {
             state.selection = None;
         }
         let selected = state.selection.clone();
@@ -231,7 +338,10 @@ impl App {
             .p_2()
             .gap_1()
             .on_prepaint_child(pane_bounds_recorder(pane, &view));
-        if drives.is_empty() {
+        let no_drives = drives.is_empty();
+        #[cfg(windows)]
+        let no_drives = no_drives && self.portable_devices().is_empty();
+        if no_drives {
             list = list.child(
                 div()
                     .text_color(muted)
@@ -239,11 +349,16 @@ impl App {
             );
         }
         for network in [false, true] {
-            let mut group = drives
+            let mut group: Vec<_> = drives
                 .iter()
                 .filter(|drive| drive.is_network == network)
-                .peekable();
-            if group.peek().is_none() {
+                .map(PcTile::drive)
+                .collect();
+            #[cfg(windows)]
+            if !network {
+                group.extend(self.portable_devices().iter().map(PcTile::device));
+            }
+            if group.is_empty() {
                 continue;
             }
             let title = if network {
@@ -270,33 +385,37 @@ impl App {
                         .child(detail_cell(rust_i18n::t!("pc_free").into_owned())),
                 );
             }
-            for drive in group {
-                let root = drive.mount_point.clone();
-                #[cfg(windows)]
-                self.request_shell_thumbnail_or_icon(&root);
+            for PcTile {
+                item,
+                label,
+                icon,
+                total,
+                free,
+            } in group
+            {
                 let size = match mode {
                     PcView::Tiles => 44.,
                     PcView::Icons => 48.,
                     _ => 20.,
                 };
-                let image = match self.grid_thumbnail(&root) {
-                    Some(tex) => img(tex).size(rem_px(size)).flex_none().into_any_element(),
-                    None => crate::ui::icons::theme_icon(drive_icon(drive), size, muted, windows),
-                };
-                let path = root.to_string_lossy();
-                let letter = path.trim_end_matches('\\');
-                let volume = drive.label.trim().trim_end_matches('\\');
-                let label = if volume.is_empty() || volume.eq_ignore_ascii_case(letter) {
-                    letter.to_owned()
-                } else {
-                    format!("{volume} ({letter})")
+                let (image, tile_id) = match &item {
+                    PcItem::Drive(root) => {
+                        #[cfg(windows)]
+                        self.request_shell_thumbnail_or_icon(root);
+                        let image = match self.grid_thumbnail(root) {
+                            Some(tex) => img(tex).size(rem_px(size)).flex_none().into_any_element(),
+                            None => theme_icon(icon, size, muted, windows),
+                        };
+                        (image, format!("pc-{}-{}", pane.0, root.display()))
+                    }
+                    #[cfg(windows)]
+                    PcItem::Device(_) => (
+                        theme_icon(icon, size, muted, windows),
+                        format!("pc-phone-{}-{}", pane.0, items.borrow().len()),
+                    ),
                 };
                 let tile = h_flex()
-                    .id(SharedString::from(format!(
-                        "pc-{}-{}",
-                        pane.0,
-                        root.display()
-                    )))
+                    .id(SharedString::from(tile_id))
                     .max_w(gpui::relative(1.))
                     .flex_none()
                     .px(rem_px(6.))
@@ -305,8 +424,8 @@ impl App {
                     .rounded_sm()
                     .cursor_pointer()
                     .text_color(fg)
-                    .when(selected.as_ref() == Some(&root), |s| s.bg(selected_bg))
-                    .when(selected.as_ref() != Some(&root), |s| {
+                    .when(selected.as_ref() == Some(&item), |s| s.bg(selected_bg))
+                    .when(selected.as_ref() != Some(&item), |s| {
                         s.hover(move |s| s.bg(hover))
                     });
                 let tile = match mode {
@@ -316,19 +435,15 @@ impl App {
                         .child(image)
                         .child(div().truncate().child(label)),
                     PcView::Details => {
-                        let size_text = |bytes| {
-                            if drive.total_bytes == 0 {
-                                "—".to_owned()
-                            } else {
-                                format_size(bytes)
-                            }
+                        let size_text = |bytes: Option<u64>| {
+                            bytes.map(format_size).unwrap_or_else(|| "—".to_owned())
                         };
                         tile.w_full()
                             .h(rem_px(30.))
                             .child(image)
                             .child(div().flex_1().min_w(px(0.)).truncate().child(label))
-                            .child(detail_cell(size_text(drive.total_bytes)))
-                            .child(detail_cell(size_text(drive.available_bytes)))
+                            .child(detail_cell(size_text(total)))
+                            .child(detail_cell(size_text(free)))
                     }
                     PcView::Icons => tile
                         .flex_col()
@@ -344,8 +459,9 @@ impl App {
                             .min_w(px(0.))
                             .gap(rem_px(2.))
                             .child(div().truncate().text_color(fg).child(label));
-                        let capacity = if drive.total_bytes > 0 {
-                            let used = drive.used_fraction();
+                        let capacity = if let Some((total, free)) = total.zip(free) {
+                            let used = (total.saturating_sub(free) as f64 / total as f64)
+                                .clamp(0., 1.) as f32;
                             let fill = if used >= 0.90 {
                                 gpui::hsla(0., 0.78, 0.53, 1.)
                             } else {
@@ -363,8 +479,8 @@ impl App {
                             );
                             rust_i18n::t!(
                                 "pc_capacity",
-                                free = format_size(drive.available_bytes),
-                                total = format_size(drive.total_bytes)
+                                free = format_size(free),
+                                total = format_size(total)
                             )
                             .to_string()
                         } else {
@@ -381,9 +497,9 @@ impl App {
                     }
                 };
                 let index = items.borrow().len();
-                items.borrow_mut().push((root.clone(), Bounds::default()));
+                items.borrow_mut().push((item.clone(), Bounds::default()));
                 let geometry = items.clone();
-                let left = root.clone();
+                let left = item.clone();
                 tiles = tiles.child(
                     tile.on_prepaint_child(move |bounds, _, _| {
                         geometry.borrow_mut()[index].1 = bounds
@@ -397,7 +513,7 @@ impl App {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |app, ev, window, cx| {
-                            app.pc_mouse(pane, Some(root.clone()), ev, window, cx)
+                            app.pc_mouse(pane, Some(item.clone()), ev, window, cx)
                         }),
                     ),
                 );
@@ -428,4 +544,15 @@ fn detail_cell(text: String) -> gpui::Div {
         .truncate()
         .text_right()
         .child(text)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn portable_tile_selection_cannot_become_a_drive_operation() {
+    let path = r"D:\";
+    let drive = PcItem::Drive(PathBuf::from(path));
+    let device = PcItem::Device(path.into());
+    assert!(drive != device);
+    assert_eq!(device.drive_path(), None);
+    assert_eq!(drive.drive_path(), Some(PathBuf::from(path)));
 }

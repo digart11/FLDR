@@ -145,6 +145,8 @@ impl App {
         self.permanent_delete = None;
         self.network_editor = None;
         self.pc_panes.clear();
+        #[cfg(windows)]
+        { self.portable = Default::default(); }
         // Tile IDs are local to a profile's tree. A retained input would
         // copy its text back into the new pane on its first render.
         self.search_inputs.clear();

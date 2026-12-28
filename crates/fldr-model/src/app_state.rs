@@ -48,6 +48,8 @@ pub enum BgResult {
     RevealEntry { tab: TabId, op_id: u64, path: PathBuf, entry: Option<FileEntry> },
     FolderCompared { generation: u64, result: crate::folder_compare::Comparison },
     PreviewDelayElapsed { tab: TabId, request: crate::preview_cache::PreviewRequest, generation: u64 },
+    BranchProgress { tab: TabId, op_id: u64, files: usize, folders: usize },
+    BranchListed { tab: TabId, op_id: u64, entries: Vec<FileEntry> },
     DirListTiming { tab: crate::pane::TabId, op_id: u64, elapsed: std::time::Duration },
     /// Created/accessed stamps of a listing, for grouping by those dates.
     GroupTimes { tab: TabId, version: u64, times: Vec<crate::grouping::EntryTimes> },

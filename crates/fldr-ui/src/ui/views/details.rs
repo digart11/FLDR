@@ -48,6 +48,10 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(windows)]
+        if let Some(fldr_model::location::Location::Portable(path)) = self.tab_data_for(pane_id).map(|t| &t.location) {
+            return self.render_portable_pane(pane_id, path.clone(), window, cx);
+        }
         if let Some(fldr_model::location::Location::Network(id, path)) = self.tab_data_for(pane_id).map(|t| &t.location) {
             return self.render_network_pane(pane_id, id.clone(), path.clone(), window, cx);
         }
@@ -171,6 +175,17 @@ impl App {
         let reserve = crate::ui::status_layout::clearance(width, window, self.state.focused_tile == pane_id);
         v_flex().size_full().min_h_0()
             .when(matches!(self.tab_data_for(pane_id).map(|t| &t.location), Some(fldr_model::location::Location::Directory(_))), |body| {
+                #[cfg(windows)]
+                let body = body.on_drop(cx.listener(move |app, drag: &crate::ui::views::portable::PortableDrag, window, cx| {
+                    let modifiers = window.modifiers();
+                    if !modifiers.shift && !modifiers.alt {
+                        if let Some(dest) = app.portable_local_destination(pane_id, window.mouse_position()) {
+                            app.portable_drop(dest, drag, cx);
+                            return;
+                        }
+                    }
+                    app.toast_error(rust_i18n::t!("dnd_intent_blocked").into_owned());
+                }));
                 body.on_drop(cx.listener(move |app, drag: &crate::ui::network::NetworkDrag, _, cx| {
                     app.network_drop(pane_id, drag, cx);
                 }))

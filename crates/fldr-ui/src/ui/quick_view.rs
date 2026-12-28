@@ -86,6 +86,8 @@ enum Reader {
 }
 
 struct Viewer {
+    #[cfg(windows)]
+    _portable_cache: Option<tempfile::TempDir>,
     reader: Option<Reader>,
     owner: WeakEntity<App>,
     page: u32,
@@ -183,6 +185,31 @@ impl App {
             return;
         };
         let entries = ts.entries.clone();
+        self.open_viewer(tile, entries, cells, order, pos, #[cfg(windows)] None, window, cx);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn preview_portable_file(&mut self, tile: TileId, dir: tempfile::TempDir,
+        path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.focused_tile != tile || self.active_portable_device(tile).is_none()
+            || self.tab_closing.contains_key(&tile) || self.pane_closing.contains_key(&tile)
+        {
+            return;
+        }
+        if let Some(old) = self.quick_view.take() {
+            let _ = old.update(cx, |_, w, _| w.remove_window());
+        }
+        let entry = fldr_model::file_entry::FileEntryData {
+            name: path.file_name().unwrap_or_default().to_string_lossy().to_string().into(),
+            path, kind: fldr_model::file_entry::FileKind::File, size: None, modified: None,
+            _is_hidden: false, _is_symlink: false, archive_root: None, recycle_info: None,
+        }.into();
+        self.open_viewer(tile, Arc::from([entry]), Arc::new(vec![0]), vec![0], 0, Some(dir), window, cx);
+    }
+
+    fn open_viewer(&mut self, tile: TileId, entries: Arc<[FileEntry]>, cells: Arc<Vec<usize>>,
+        order: Vec<usize>, pos: usize, #[cfg(windows)] portable_cache: Option<tempfile::TempDir>,
+        window: &mut Window, cx: &mut Context<Self>) {
         let rt = self.rt.clone();
         let prefs = self.state.settings.quick_view_media;
         let font = self.state.settings.font_family.clone();
@@ -249,6 +276,8 @@ impl App {
                 cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
                     .detach();
                 let mut this = Viewer {
+                    #[cfg(windows)]
+                    _portable_cache: portable_cache,
                     reader: None,
                     owner: owner.downgrade(),
                     page: 0,
@@ -805,6 +834,9 @@ impl Render for Viewer {
                     "pageup" if this.page>0=>this.change_page(-1,w,cx),
                     "pagedown" if this.active.as_ref().is_some_and(|f|f.pages>0)=>this.change_page(1,w,cx),
                     "enter" if !event.is_held=>{
+                        // The disposable copy must never become a launch or edit target.
+                        #[cfg(windows)]
+                        if this._portable_cache.is_some() { cx.stop_propagation(); return; }
                         let path=this.path();
                         if !fldr_core::vault::live::is_private(&path) && !fldr_core::vault::is_private_path(&path) {
                             let _=this.owner.update(cx,|app,_|app.process_actions([crate::input::action::Action::Open(vec![path])]));

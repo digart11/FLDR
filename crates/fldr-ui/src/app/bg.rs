@@ -322,6 +322,26 @@ impl App {
                     continue;
                 }
                 DndEvent::DropIn(p) => p,
+                DndEvent::PortableCopy { path, paths, x, y } => {
+                    use crate::ui::drag_hover::{portable_upload_allowed, DragHoverDropCommand};
+                    // OLE may have returned after a tab switch or a disconnect.
+                    // Never reinterpret a queued device copy as a local transfer.
+                    let current = self.drag_hover_drop_command_at(x, y);
+                    self.cancel_dropzone_file_drag();
+                    if matches!(current, Some(DragHoverDropCommand::PortableUpload(live)) if live == path)
+                        && portable_upload_allowed(&path, &paths, false)
+                    {
+                        self.mark_drag_committed();
+                        self.drag_hover.clear();
+                        self.active_external_drag = None;
+                        self.portable_upload(&path, paths);
+                    } else {
+                        self.drag_hover_external_left();
+                        self.toast_error(rust_i18n::t!("dnd_intent_blocked").into_owned());
+                    }
+                    had = true;
+                    continue;
+                }
                 DndEvent::NetworkCopy{id,path,paths}=>{
                     self.mark_drag_committed();
                     self.drag_hover.clear();
@@ -354,6 +374,10 @@ impl App {
                 }
                 DndEvent::ClipboardChanged { sequence, cut_paths } => {
                     if sequence != crate::dnd::windows::ole_clipboard::sequence() { continue; }
+                    // Provider copies do not change the system clipboard. A
+                    // delayed notification for the same generation is harmless.
+                    if !self.has_portable_clip() { self.clear_portable_clip(); }
+                    if !self.net.has_clip_at(sequence) { self.net.clear_clip(); }
                     if self.state.ops.clipboard.as_ref().is_some_and(|clip| clip.system_sequence == Some(sequence)) {
                         continue;
                     }
@@ -416,7 +440,11 @@ impl App {
                 had = true;
                 continue;
             }
-            if hover_command.as_ref().is_some_and(|command| crate::ui::drag_hover::drop_is_structurally_blocked(command, &p.paths, p.ctrl, p.shift)) {
+            // A generic DropIn may contain materialized virtual files or have
+            // been released before the device pane appeared. Only PortableCopy
+            // carries a checked device destination and a real CF_HDROP payload.
+            if matches!(hover_command, Some(crate::ui::drag_hover::DragHoverDropCommand::PortableUpload(_)))
+                || hover_command.as_ref().is_some_and(|command| crate::ui::drag_hover::drop_is_structurally_blocked(command, &p.paths, p.ctrl, p.shift)) {
                 self.toast_error(rust_i18n::t!("dnd_intent_blocked").into_owned());
                 self.cancel_dropzone_file_drag();
                 self.drag_hover_external_left();
@@ -799,6 +827,10 @@ impl App {
                 }
                 _ => {}
             }
+            // Only the dedicated worker has already checked every parent
+            // and leaf against private namespaces. All other sources still
+            // go through the full listing filter.
+            let branch = matches!(result, BgResult::BranchListed { .. });
             match result {
                 BgResult::FlatSortReady { tab, nav, version, order, entries } => {
                     let Some(state) = self.state.tab_states.get_mut(&tab) else { continue; };
@@ -846,6 +878,9 @@ impl App {
                                 ts.partition_hidden(&mut entries, self.state.settings.show_hidden);
                             }
                             self.file_filter_projections.remove(&tab);
+                            if let Some((files, _)) = &mut ts.branch_progress {
+                                *files = (*files).max(entries.len());
+                            }
                             ts.set_entries(entries.into());
                             super::fs_sync::nav_trace("preview_applied", op_id, ts.entries.len(), handled_at.elapsed().as_millis());
                             info.notify_panes.push(tab);
@@ -889,6 +924,15 @@ impl App {
                         info.notify_panes.push(tab);
                     }
                 }
+                BgResult::BranchProgress { tab, op_id, files, folders } => {
+                    if self.listing_current(tab, op_id) {
+                        if let Some(state) = self.state.tab_states.get_mut(&tab)
+                            .filter(|s| s.branch_progress.is_some() && s.load_state == LoadState::Loading) {
+                            state.branch_progress = Some((files, folders));
+                            info.notify_panes.push(tab);
+                        }
+                    }
+                }
                 BgResult::DirListTiming { tab, op_id, elapsed } => {
                     if let Some(state) = self.state.tab_states.get_mut(&tab).filter(|state| state.last_nav_op_id == op_id) {
                         state.listing_elapsed = Some(elapsed);
@@ -904,11 +948,8 @@ impl App {
                         info.notify_panes.push(tab);
                     }
                 }
-                BgResult::DirListed {
-                    tab,
-                    op_id,
-                    entries,
-                } => {
+                BgResult::BranchListed { tab, op_id, entries }
+                | BgResult::DirListed { tab, op_id, entries } => {
                     if !self.listing_current(tab, op_id)
                         || self.tab_closing.contains_key(&tab)
                         || self.pane_closing.contains_key(&tab)
@@ -922,7 +963,7 @@ impl App {
                     }
                     let handled_at = std::time::Instant::now();
                     super::fs_sync::nav_trace("final_received", op_id, entries.len(), 0);
-                    let mut entries = if self.ordinary_flat_parent(tab).is_some() && fldr_core::vault::public_listing(&entries) {
+                    let mut entries = if branch || self.ordinary_flat_parent(tab).is_some() && fldr_core::vault::public_listing(&entries) {
                         entries
                     } else {
                         self.private_folder_entries(entries)
@@ -976,6 +1017,7 @@ impl App {
                                 ts.mutate_preserving_selection(is_tree, |ts| ts.set_directory_entries(entries));
                             }
                             ts.network_listing_pending = false;
+                            ts.branch_progress = None;
                             ts.load_state = LoadState::Loaded;
                             super::fs_sync::nav_trace("final_applied", op_id, ts.entries.len(), handled_at.elapsed().as_millis());
                             if !self.startup_listing_logged && tab == self.state.focused_tile {
@@ -1245,6 +1287,9 @@ impl App {
                         let Some(Tile::Pane(tab)) = self.state.pane_tree.tiles.get(id) else { continue; };
                         let (sort_col, sort_dir, folder_order) =
                             (tab.sort_col.clone(), tab.sort_dir.clone(), tab.folder_order);
+                        // A direct-child delta can insert directories into a
+                        // file-only recursive snapshot. Refresh it explicitly.
+                        if tab.is_branch_view { continue; }
                         let listing = tab.location.fs_dir() == Some(directory.as_path());
                         let affected = listing
                             || self.state.tab_states.get(&id).is_some_and(|ts| {
@@ -1318,6 +1363,7 @@ impl App {
                         .collect();
                     for tile_id in to_refresh {
                         if let Some(Tile::Pane(p)) = self.state.pane_tree.tiles.get(tile_id) {
+                            if p.is_branch_view { continue; }
                             if let Some(path) = p.location.fs_dir().map(|p| p.to_path_buf()) {
                                 let col = p.sort_col.clone();
                                 let dir = p.sort_dir.clone();
@@ -1775,15 +1821,15 @@ impl App {
                             let _ = cb.clear();
                         }
                     }
-                    if report.cancelled && !report.completed.is_empty() {
-                        self.toast_error(
-                            rust_i18n::t!("op_cancelled_partial", done = report.completed.len())
-                                .into_owned(),
-                        );
-                    }
-                    if !report.cancelled && (!report.skipped.is_empty() || !report.errors.is_empty()) {
+                    if report.cancelled {
+                        if report.completed.is_empty() {
+                            self.toast_info(rust_i18n::t!("op_cancelled").into_owned());
+                        } else {
+                            self.toast_error(rust_i18n::t!("op_cancelled_partial", done = report.completed.len()).into_owned());
+                        }
+                    } else if !report.skipped.is_empty() || !report.errors.is_empty() {
                         self.toast_info(rust_i18n::t!("op_transfer_summary", done = report.completed.len(), skipped = report.skipped.len(), failed = report.errors.len()).into_owned());
-                    } else if !report.cancelled && !report.completed.is_empty() {
+                    } else if !report.completed.is_empty() {
                         self.toast_info(
                             rust_i18n::t!("op_transfer_complete", count = report.completed.len())
                                 .into_owned(),
@@ -1941,6 +1987,8 @@ impl App {
                     info.notify_all = true;
                 }
                 BgResult::DevicesChanged => {
+                    #[cfg(windows)]
+                    { self.portable.request_discovery(); info.notify_all = true; }
                     fldr_core::fs::udisks::invalidate();
                     self.request_volume_snapshot();
                 }

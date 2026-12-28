@@ -25,7 +25,7 @@ pub mod fs_sync;
 pub(crate) mod icon_loader;
 pub mod nav;
 #[cfg(windows)]
-mod clipboard_file;
+pub(crate) mod clipboard_file;
 pub mod ops;
 pub mod pane_ops;
 pub mod profiles;
@@ -447,6 +447,8 @@ pub struct App {
     #[cfg(windows)]
     pub(crate) manager_enabled: bool,
     pub(crate) watching_pc_drives: bool,
+    #[cfg(windows)]
+    pub(crate) portable: crate::ui::views::portable::PortableState,
     pub(crate) pc_panes: HashMap<TileId, crate::ui::views::this_pc::PcPane>,
     /// User-facing order for Details metadata columns. Name stays fixed first.
     pub(crate) details_column_order: [DetailsColumn; 5],
@@ -1147,6 +1149,9 @@ pub struct RenameEdit {
 /// In-flight rubber-band selection.
 pub struct RubberDrag {
     pub(crate) target: RubberTarget,
+    /// A device listing owns its selection independently of the filesystem tab.
+    #[cfg(windows)]
+    pub(crate) portable: Option<crate::ui::views::portable::Marquee>,
     pub(crate) target_bounds: gpui::Bounds<gpui::Pixels>,
     pub(crate) origin: gpui::Point<gpui::Pixels>,
     pub(crate) current: gpui::Point<gpui::Pixels>,

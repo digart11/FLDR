@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "660f78e2b4bcc2a75cb2741fc6476eeec6473cdbd7ceea904dbc060ed2c19f47",
+  "cargoLockSha256": "464949d36eff9902fae675e87dff23bb7de3935a6693f160ae017e68edff8efb",
   "coverage": "All-feature workspace metadata, default Windows release graph, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -4038,7 +4038,7 @@
     },
     {
       "name": "fldr",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -4076,7 +4076,7 @@
     },
     {
       "name": "fldr-core",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -4114,7 +4114,7 @@
     },
     {
       "name": "fldr-model",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -4171,7 +4171,7 @@
     },
     {
       "name": "fldr-ui",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -15499,8 +15499,8 @@
   "missingNotices": [],
   "textCount": 483,
   "inputHashes": {
-    "Cargo.lock": "660f78e2b4bcc2a75cb2741fc6476eeec6473cdbd7ceea904dbc060ed2c19f47",
+    "Cargo.lock": "464949d36eff9902fae675e87dff23bb7de3935a6693f160ae017e68edff8efb",
     "legal/assets.json": "fbb105ad315e49569f16aedb2b7cf15f5525947ac0e93ab7c0d179a216cc8df6",
-    "legal/notice-overrides.json": "d9072126432eeb6ec00afd40ae439dae2f14a79b7b25adb9c4e408d21d58ace3"
+    "legal/notice-overrides.json": "b9bbbe74ec06090af661026a29c0e7f4052518d1379e9fd29eb80949e4e98dd9"
   }
 }

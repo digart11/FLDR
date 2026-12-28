@@ -1,6 +1,6 @@
 use fldr_model::pane::FolderOrder;
 use crate::app::App;
-use fldr_core::fs::list::{entries_for_paths, list_branch_dir_with_preview, list_dir, list_dir_with_preview_cancellable};
+use fldr_core::fs::list::{entries_for_paths, list_branch_cancellable, list_dir, list_dir_with_preview_cancellable};
 use fldr_model::app_state::BgResult;
 use fldr_model::layout_tree::{Tile, TileId};
 use fldr_model::location::Location;
@@ -262,7 +262,8 @@ impl App {
         ts.collect_hidden = self.state.settings.folder_header && !is_branch_view;
         if !ts.collect_hidden { ts.omitted.clear(); }
         ts.cancel_listing();
-        let ticket = if is_branch_view { Default::default() } else { ts.start_listing() };
+        let ticket = ts.start_listing();
+        ts.branch_progress = is_branch_view.then_some((0, 0));
         let watcher = restore.as_ref().map(|_| {
             let (start, wait_for_start) = oneshot::channel();
             let (ready, wait_for_ready) = oneshot::channel();
@@ -312,19 +313,27 @@ impl App {
             let preview_tx = tx.clone();
             let preview_ticket = ticket.clone();
             let res = if is_branch_view {
-                list_branch_dir_with_preview(
+                let progress_tx = tx.clone();
+                let progress_ticket = ticket.clone();
+                list_branch_cancellable(
                     &path,
                     show_hidden,
                     sort_col,
                     sort_dir,
+                    ticket.clone(),
                     move |entries| {
-                        if !preview_needed { return; }
+                        if preview_ticket.cancelled() || !preview_needed { return; }
                         nav_trace("preview_queued", op_id, entries.len(), requested_at.elapsed().as_millis());
                         let _ = preview_tx.send(BgResult::DirListPreview {
                             tab: tab_id,
                             op_id,
                             entries,
                         });
+                    },
+                    move |files, folders| {
+                        if !progress_ticket.cancelled() {
+                            let _ = progress_tx.send(BgResult::BranchProgress { tab: tab_id, op_id, files, folders });
+                        }
                     },
                 )
                 .await
@@ -358,7 +367,11 @@ impl App {
                     }
                     let empty = entries.is_empty();
                     if !ticket.cancelled() {
-                        let _ = tx.send(BgResult::DirListed { tab: tab_id, op_id, entries });
+                        let _ = tx.send(if is_branch_view {
+                            BgResult::BranchListed { tab: tab_id, op_id, entries }
+                        } else {
+                            BgResult::DirListed { tab: tab_id, op_id, entries }
+                        });
                     }
                     if !ticket.cancelled() {
                         let has_excluded_items = has_excluded_directory_items(&path, show_hidden || collect_hidden, empty).await;
@@ -417,7 +430,8 @@ impl App {
 
     pub(crate) fn is_flat_sort(&self, tab: TileId, column: &fldr_model::file_entry::SortColumn) -> bool {
         use fldr_model::{file_entry::SortColumn, settings::ViewMode};
-        !matches!(column, SortColumn::Size | SortColumn::Folders | SortColumn::Files)
+        (!matches!(column, SortColumn::Size | SortColumn::Folders | SortColumn::Files)
+            || self.tab_data_for(tab).is_some_and(|t| t.is_branch_view))
             && self.tab_data_for(tab).is_some_and(|data| matches!(data.view_mode,
                 ViewMode::Details | ViewMode::List | ViewMode::Grid))
             && self.state.tab_states.get(&tab).is_some_and(|state|

@@ -217,20 +217,16 @@ pub(super) fn cut_clipboard_paths(sequence: u32) -> Arc<Vec<PathBuf>> {
 }
 
 fn read_clipboard_files(only_cut: bool) -> Option<ClipboardContents> {
-    unsafe {
-        let obj = OleGetClipboard().ok()?;
-        let preferred = read_u32_format(&obj, cf_preferred_drop_effect()).unwrap_or(0);
-        let preferred_move = preferred & DROPEFFECT_MOVE.0 != 0;
-        if only_cut && !preferred_move { return None; }
-        let paths = read_cf_hdrop(&obj);
-        if paths.is_empty() {
-            return None;
-        }
-        Some(ClipboardContents {
-            paths,
-            preferred_move,
-        })
-    }
+    let obj = unsafe { OleGetClipboard() }.ok()?;
+    let preferred = unsafe { read_u32_format(&obj, cf_preferred_drop_effect()) };
+    let preferred_move = preferred.unwrap_or(0) & DROPEFFECT_MOVE.0 != 0;
+    if only_cut && !preferred_move { return None; }
+    read_paths(&obj, preferred_move)
+}
+
+fn read_paths(data: &IDataObject, preferred_move: bool) -> Option<ClipboardContents> {
+    let paths = unsafe { read_cf_hdrop(data) };
+    (!paths.is_empty()).then_some(ClipboardContents { paths, preferred_move })
 }
 
 /// After successfully pasting files cut in another app: report
@@ -309,6 +305,45 @@ fn use_virtual_files(has_paths: bool, offers: impl FnOnce(u16) -> bool) -> bool 
     !has_paths && offers(super::clipboard_formats::cf_file_descriptor_w())
 }
 
+pub(crate) enum FilePaste {
+    Paths(ClipboardContents),
+    VirtualCopy,
+}
+
+/// Some providers advertise CF_HDROP but cannot render a path list. Decide
+/// before submitting any transfer, while the same OLE object is still in hand.
+pub(crate) fn files_for_paste() -> Option<FilePaste> {
+    let data = unsafe { OleGetClipboard() }.ok()?;
+    file_offer(&data, available)
+}
+
+fn file_offer(data: &IDataObject, offers: impl FnOnce(u16) -> bool) -> Option<FilePaste> {
+    let preferred = unsafe { read_u32_format(data, cf_preferred_drop_effect()) };
+    let preferred_move = preferred.unwrap_or(0) & DROPEFFECT_MOVE.0 != 0;
+    if let Some(files) = read_paths(data, preferred_move) {
+        return Some(FilePaste::Paths(files));
+    }
+    let descriptor = super::clipboard_formats::cf_file_descriptor_w();
+    if !offers(descriptor) || !allows_virtual_copy(data, preferred) {
+        return None;
+    }
+    // Probe the descriptor format only. The destination Shell handler owns
+    // all stream reads, including delayed rendering and directory entries.
+    (unsafe { data.QueryGetData(&fmt_u32(descriptor)) } == windows::Win32::Foundation::S_OK)
+        .then_some(FilePaste::VirtualCopy)
+}
+
+fn allows_virtual_copy(data: &IDataObject, preferred: Option<u32>) -> bool {
+    match preferred {
+        Some(effect) => effect & DROPEFFECT_COPY.0 != 0,
+        // A missing preference allows a copy. An advertised preference that
+        // failed to render could be a cut and must not be silently downgraded.
+        None => unsafe {
+            data.QueryGetData(&fmt_u32(cf_preferred_drop_effect())) != windows::Win32::Foundation::S_OK
+        },
+    }
+}
+
 #[test]
 fn rc2_virtual_paste_routing() {
     let descriptor = super::clipboard_formats::cf_file_descriptor_w();
@@ -316,6 +351,48 @@ fn rc2_virtual_paste_routing() {
     assert!(use_virtual_files(false, |id| id == descriptor));
     assert!(!use_virtual_files(true, |_| panic!("path paste must take priority")));
     assert!(!use_virtual_files(false, |_| false));
+}
+
+#[test]
+fn mixed_paste_prefers_rendered_paths_and_preserves_cut() {
+    let path = PathBuf::from(r"C:\Clipboard fixture\Žluťoučký (2).txt");
+    for effect in [DROPEFFECT_COPY, DROPEFFECT_MOVE] {
+        let data = FldrDataObject::new(std::slice::from_ref(&path), effect, Arc::default()).unwrap();
+        let Some(FilePaste::Paths(files)) = file_offer(&data, |_| panic!("already have real paths")) else {
+            panic!("expected the path transfer pipeline");
+        };
+        assert_eq!(files.paths, std::slice::from_ref(&path));
+        assert_eq!(files.preferred_move, effect == DROPEFFECT_MOVE);
+    }
+}
+
+#[test]
+fn mixed_paste_requires_a_descriptor_and_copy_permission_when_hdrop_is_empty() {
+    use windows::Win32::{Foundation::HGLOBAL, System::Com::STGMEDIUM, UI::Shell::FILEDESCRIPTORW};
+    let descriptor = super::clipboard_formats::cf_file_descriptor_w();
+    let offers = |id| id == descriptor;
+    // An empty DROPFILES list and a descriptor for one empty file. Exercise
+    // real IDataObject format negotiation without touching the user clipboard.
+    let mut bytes = vec![0u8; 4 + std::mem::size_of::<FILEDESCRIPTORW>()];
+    bytes[..4].copy_from_slice(&1u32.to_le_bytes());
+    let start = 4 + std::mem::offset_of!(FILEDESCRIPTORW, cFileName);
+    for (slot, unit) in bytes[start..].chunks_exact_mut(2).zip("virtual.txt".encode_utf16()) {
+        slot.copy_from_slice(&unit.to_le_bytes());
+    }
+    for effect in [DROPEFFECT_COPY, DROPEFFECT_MOVE] {
+        let data = FldrDataObject::new(&[PathBuf::new()], effect, Arc::default()).unwrap();
+        assert!(file_offer(&data, offers).is_none(), "missing descriptor on the OLE object");
+        unsafe {
+            let mut medium: STGMEDIUM = std::mem::zeroed();
+            medium.tymed = TYMED_HGLOBAL.0 as u32;
+            medium.u.hGlobal = HGLOBAL(super::data_object::build_bytes_hglobal(&bytes) as *mut _);
+            data.SetData(&fmt_u32(descriptor), &medium, true).unwrap();
+        }
+        assert!(file_offer(&data, |_| false).is_none(), "offer was withdrawn");
+        assert_eq!(matches!(file_offer(&data, offers), Some(FilePaste::VirtualCopy)),
+            effect == DROPEFFECT_COPY);
+        assert!(!allows_virtual_copy(&data, None), "advertised effect failed to render");
+    }
 }
 
 pub(crate) fn paste_virtual_files(dest: &Path, expected: u32) -> windows::core::Result<()> {
@@ -337,11 +414,14 @@ fn drop_virtual_files(dest: &Path, expected: u32, data: &IDataObject) -> windows
         System::{Ole::IDropTarget, SystemServices::{MK_CONTROL, MK_LBUTTON}},
         UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName},
     };
-    let current = || expected != 0 && sequence() == expected && virtual_files_only();
+    // A mixed offer already failed path extraction before reaching this STA.
+    // Recheck its generation and descriptors without requesting CF_HDROP again.
+    let current = || expected != 0 && sequence() == expected
+        && available(super::clipboard_formats::cf_file_descriptor_w());
     if !current() { return Err(Error::from(DV_E_FORMATETC)); }
     unsafe {
-        let preferred = read_u32_format(data, cf_preferred_drop_effect()).unwrap_or(DROPEFFECT_COPY.0);
-        if preferred & DROPEFFECT_COPY.0 == 0 { return Err(Error::from(DV_E_FORMATETC)); }
+        let preferred = read_u32_format(data, cf_preferred_drop_effect());
+        if !allows_virtual_copy(data, preferred) { return Err(Error::from(DV_E_FORMATETC)); }
         let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dest.as_os_str()), None)?;
         let target: IDropTarget = folder.BindToHandler(None, &BHID_SFUIObject)?;
         let mut effect = DROPEFFECT_COPY;

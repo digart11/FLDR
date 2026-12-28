@@ -64,10 +64,13 @@ pub struct TabData {
     pub group_by: crate::grouping::GroupBy,
     #[serde(default)]
     pub collapsed_groups: std::collections::BTreeSet<String>,
+    #[serde(serialize_with = "persist_location")]
     pub location: Location,
     pub sort_col: SortColumn,
     pub sort_dir: SortDir,
+    #[serde(serialize_with = "persist_history")]
     pub history: Vec<Location>,
+    #[serde(serialize_with = "persist_history")]
     pub history_forward: Vec<Location>,
     #[serde(default)]
     pub view_mode: ViewMode,
@@ -132,6 +135,16 @@ struct TabDataRaw {
 enum LocationOrPath {
     Location(Location),
     Path(PathBuf),
+}
+
+// WPD handles and transient device history are valid only in this window.
+fn persist_location<S: serde::Serializer>(loc: &Location, serializer: S) -> Result<S::Ok, S::Error> {
+    let saved = if matches!(loc, Location::Portable(_)) { &Location::ThisPc } else { loc };
+    serde::Serialize::serialize(saved, serializer)
+}
+
+fn persist_history<S: serde::Serializer>(items: &[Location], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(items.iter().filter(|l| !matches!(l, Location::Portable(_))))
 }
 
 fn deser_history<'de, D>(d: D) -> Result<Vec<Location>, D::Error>
@@ -280,6 +293,28 @@ mod tests {
         assert_eq!(FolderOrder::FoldersFirst.next(), FolderOrder::FoldersLast);
         assert_eq!(FolderOrder::FoldersLast.next(), FolderOrder::Mixed);
         assert_eq!(FolderOrder::Mixed.next(), FolderOrder::FoldersFirst);
+    }
+
+    #[test]
+    fn portable_tabs_do_not_persist_attachment_ids_or_history() {
+        let mut tab = TabData::with_view("/files".into(), ViewMode::Grid, 128.0, false);
+        let local = tab.location.clone();
+        tab.location = Location::Portable(crate::location::PortablePath {
+            device: "WPD-TEST-ID".into(),
+            name: "Personal phone".into(),
+            folders: vec!["Internal storage".into(), "DCIM".into()],
+        });
+        tab.history = vec![local.clone(), tab.location.clone()];
+        tab.history_forward = vec![tab.location.clone()];
+        let json = serde_json::to_string(&tab).unwrap();
+        for private in ["WPD-TEST-ID", "Personal phone", "DCIM"] {
+            assert!(!json.contains(private));
+        }
+        let restored: TabData = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.location, Location::ThisPc);
+        assert_eq!(restored.history, vec![local]);
+        assert!(restored.history_forward.is_empty());
+        assert_eq!(restored.view_mode, ViewMode::Grid);
     }
 
     #[test]

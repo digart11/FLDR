@@ -2,7 +2,7 @@ use crate::app::GridHitModel;
 use std::collections::HashSet;
 
 /// Rows intersecting a positive-area content span; work is proportional to hits.
-pub(super) fn row_span(top: f32, bottom: f32, height: f32, count: usize) -> std::ops::Range<usize> {
+pub(crate) fn row_span(top: f32, bottom: f32, height: f32, count: usize) -> std::ops::Range<usize> {
     if height <= 0.0 || bottom <= top {
         return 0..0;
     }

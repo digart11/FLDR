@@ -2,8 +2,8 @@
 //!
 //! # Formats offered (Phase 1 — real files)
 //! - `CF_HDROP`                — HGLOBAL with `DROPFILES` + UTF-16 path list
-//! - `CFSTR_SHELLIDLIST`       — CIDA for link-enabled right drags
-//! - `CFSTR_PREFERREDDROPEFFECT` — copy or move preference for other transfers
+//! - `CFSTR_SHELLIDLIST`       — CIDA for link-enabled filesystem drags
+//! - `CFSTR_PREFERREDDROPEFFECT` — explicit clipboard or single-effect intent
 //! - `AtlasInternalSource`       — HGLOBAL with single `0u32` (signals intra-FLDR)
 //!
 //! # Formats consumed (written by target)
@@ -325,14 +325,15 @@ impl FldrDataObject {
 
         let mut formats = vec![FormatEntry::new_hglobal(CF_HDROP.0, 0)];
         if allowed.contains(DROPEFFECT_LINK) {
-            // Right drag: let the Shell menu choose the effect without preferring Move.
             let id = cf_shell_id_list();
             if id != 0 {
                 formats.push(FormatEntry::new_hglobal(id, 0));
             }
-        } else {
-            let preferred = if allowed.contains(DROPEFFECT_MOVE) { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
-            let hg = unsafe { build_u32_hglobal(preferred.0) };
+        }
+        // A Move preference overrides the Shell's cross-volume Copy default.
+        // Only publish an intent for clipboard Cut/Copy or a restricted source.
+        if allowed == DROPEFFECT_COPY || allowed == DROPEFFECT_MOVE {
+            let hg = unsafe { build_u32_hglobal(allowed.0) };
             if hg != 0 {
                 formats.push(FormatEntry::new_hglobal(cf_preferred_drop_effect(), hg));
             }

@@ -35,6 +35,10 @@ pub(crate) fn file_label<'a>(name: &'a str, is_dir: bool, show_extensions: bool)
 #[cfg(feature = "ui-lab")]
 pub mod chrome_diagnostic;
 pub mod details;
+#[cfg(windows)]
+pub(crate) mod portable;
+#[cfg(windows)]
+mod portable_art;
 pub(crate) mod this_pc;
 pub mod details_dg;
 pub mod details_element;
@@ -101,17 +105,8 @@ pub(super) fn pane_background_interactions(
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
             let pos = ev.position;
             menu_view.update(cx, |this, cx| {
-                if this.is_network_server_pane(pane_id) {
-                    this.activate_tab(pane_id);
-                    this.open_background_ctx_menu(None, pos, window, cx);
-                    cx.stop_propagation();
-                } else if let Some(path) = this
-                    .tab_data_for(pane_id)
-                    .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()))
-                {
-                    this.open_background_ctx_menu(Some(path), pos, window, cx);
-                    cx.notify();
-                }
+                this.details_right_mouse_down(pane_id, None, pos, window, cx);
+                cx.stop_propagation();
             });
         })
         .on_drop::<DraggedFiles>(move |d, window, cx| {

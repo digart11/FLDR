@@ -7,6 +7,8 @@ use crate::delete_diagnostics::{self as diag, Key};
 #[path = "fast_recycle.rs"]
 mod fast_recycle;
 pub(crate) use fast_recycle::prewarm_quota;
+// Keep the direct NTFS implementation available to its backend tests only.
+#[cfg(test)]
 #[path = "native_transfer.rs"]
 mod native_transfer;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -632,6 +634,17 @@ fn record_transfer_batch_error(report: &mut fldr_model::ops::TransferReport, pat
     }
 }
 
+// Shell can report the new directory before copying its children. An interruption
+// can then end the batch without a failure callback for that directory. Never
+// consume a Cut source on the strength of this provisional result.
+fn confirmed_after_interruption(kind: TransferKind, source: &Path, destination: &Path) -> bool {
+    match kind {
+        TransferKind::Copy => destination.symlink_metadata().is_ok_and(|m| !m.is_dir()),
+        TransferKind::Move => source.symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+    }
+}
+
 /// Queueing can itself take a long time on remote locations. Once cancellation
 /// is observed, discard the uncommitted queue even if a prefix was prepared.
 /// None means the caller should report cancellation without querying the Shell
@@ -730,6 +743,7 @@ fn transfer_sta(
                     skips.entry(root).or_default().push(path);
                 }
             }
+            let mut group_completed = Vec::new();
             let mut unreported = Vec::new();
             for (item, state, _sink) in queued {
                 let mut state = state.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -756,7 +770,7 @@ fn transfer_sta(
                 }
                 if state.failure.is_none() && state.result.is_some_and(shell_completed) {
                     if let Some(destination) = &state.destination {
-                        report.completed.push((item.pair.src.clone(), destination.clone()));
+                        group_completed.push((item.pair.src.clone(), destination.clone()));
                         continue;
                     }
                 }
@@ -770,9 +784,11 @@ fn transfer_sta(
             }
             // Aborted alone can mean Skip, a failure, or cancellation. Never
             // turn it into a successful result or erase completed earlier items.
-            if aborted.as_ref().is_ok_and(|value| value.as_bool())
-                && (!unreported.is_empty() || (report.skipped.is_empty() && report.errors.is_empty())) { report.cancelled = true; }
-            if cancel.load(Ordering::Relaxed) && !unreported.is_empty() { report.cancelled = true; }
+            let interrupted = aborted.as_ref().is_ok_and(|value| value.as_bool()) || batch_error.is_some();
+            if (interrupted && batch_error.is_none() && report.skipped.is_empty() && report.errors.is_empty())
+                || (cancel.load(Ordering::Relaxed) && (interrupted || !unreported.is_empty())) {
+                report.cancelled = true;
+            }
             for path in unreported {
                 if !report.cancelled {
                     report.errors.push(OpError { path, kind: batch_error.as_ref().map(error_kind)
@@ -783,6 +799,10 @@ fn transfer_sta(
                 // The Shell can report a real failure and mark the batch aborted.
                 record_transfer_batch_error(&mut report, &group[0].pair.src, error_kind(&error));
             }
+            if report.cancelled || interrupted {
+                group_completed.retain(|(source, destination)| confirmed_after_interruption(kind, source, destination));
+            }
+            report.completed.extend(group_completed);
             if report.cancelled { break; }
         }
         Ok(())
@@ -809,7 +829,9 @@ pub(crate) async fn transfer_native(
     let progress = Some((id, tx.clone()));
     let mut report = tokio::task::spawn_blocking(move || {
         std::thread::Builder::new().name("fileop-native-transfer".into())
-            .spawn(move || native_transfer::transfer(items, kind, owner, cancel, progress))
+            // The caller has settled external ownership. Give Shell the entire
+            // remaining request: CopyFile2/handle renames have no Explorer UI.
+            .spawn(move || transfer_sta(items, kind, owner, cancel, true, progress))
             .map_err(|error| error.to_string())?
             .join().map_err(|_| "Windows Shell transfer worker failed".to_owned())
     }).await.unwrap_or_else(|error| Err(error.to_string())).unwrap_or_else(|error| {
@@ -922,13 +944,17 @@ fn trace_fast_recycle(outcome: &str, elapsed: std::time::Duration) {
     }
 }
 
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().replace('/', "\\").to_uppercase()
+}
+
 fn independent_delete_roots(paths: &[PathBuf]) -> bool {
     let selected: std::collections::HashSet<_> = paths.iter()
-        .map(|path| native_transfer::path_key(path)).collect();
+        .map(|path| path_key(path)).collect();
     if selected.len() != paths.len() { return false; }
     let parents: std::collections::HashSet<_> = paths.iter().filter_map(|path| path.parent()).collect();
     parents.into_iter().all(|parent| parent.ancestors()
-        .all(|ancestor| !selected.contains(&native_transfer::path_key(ancestor))))
+        .all(|ancestor| !selected.contains(&path_key(ancestor))))
 }
 
 fn permanent_delete_batch(
@@ -1282,6 +1308,114 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_dispatch_uses_shell_progress_for_ordinary_local_transfers() {
+        use fldr_model::app_state::BgResult;
+        for kind in [TransferKind::Copy, TransferKind::Move] {
+            let fixture = Fixture::new();
+            let dest = fixture.0.join("dest");
+            std::fs::create_dir(&dest).unwrap();
+            let sources: Vec<_> = (0..8).map(|index| {
+                let path = fixture.0.join(format!("{index}.bin"));
+                std::fs::write(&path, [index; 4096]).unwrap();
+                path
+            }).collect();
+            let req = request(sources.clone(), dest.clone(), kind, ConflictPolicy::Ask);
+            let (tx, rx) = flume::unbounded();
+            transfer_native(plan_transfer(&req).unwrap(), kind, req.origin, 17, tx,
+                Arc::new(AtomicBool::new(false)), Vec::new(), None, None).await;
+            let mut completions = 0;
+            let mut shell_progress = false;
+            for event in rx.try_iter() {
+                match event {
+                    BgResult::OpProgress { id: 17, current_file, bytes_done, bytes_total, .. } => {
+                        // The advised Shell sink reports work points, never CopyFile2 byte counts.
+                        assert!(current_file.as_os_str().is_empty() && bytes_done == 0 && bytes_total == 0,
+                            "{kind:?} bypassed the Shell progress sink");
+                        shell_progress = true;
+                    }
+                    BgResult::TransferComplete { id: 17, report, .. } => {
+                        assert!(report.fully_completed_sources(&sources), "{report:?}");
+                        completions += 1;
+                    }
+                    _ => panic!("unexpected native dispatch event"),
+                }
+            }
+            assert!(shell_progress, "{kind:?} produced no Shell work estimates");
+            assert_eq!(completions, 1);
+            assert_eq!(std::fs::read_dir(&dest).unwrap().count(), sources.len());
+            for (index, source) in sources.iter().enumerate() {
+                assert_eq!(source.exists(), kind == TransferKind::Copy);
+                assert_eq!(std::fs::read(dest.join(source.file_name().unwrap())).unwrap(), [index as u8; 4096]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FILEOP_TEST_SECOND_VOLUME_TEMP on another volume and interactive Windows Shell"]
+    async fn interrupted_folder_paste_preserves_every_untransferred_source() {
+        use fldr_model::app_state::BgResult;
+        use std::{fs, time::{Duration, Instant}};
+        let second = PathBuf::from(std::env::var_os("FILEOP_TEST_SECOND_VOLUME_TEMP").unwrap());
+        for kind in [TransferKind::Copy, TransferKind::Move] {
+            let fixture = Fixture::new();
+            let dest = tempfile::tempdir_in(&second).unwrap();
+            assert!(!fldr_core::fs::paths::same_volume(&fixture.0, dest.path()));
+            let source = fixture.0.join("tree");
+            let target = dest.path().join("tree");
+            fs::create_dir(&source).unwrap();
+            const COUNT: usize = 512;
+            let payload = |i: usize| format!("FLDR paste fixture {i}").repeat(256);
+            for i in 0..COUNT {
+                fs::write(source.join(i.to_string()), payload(i)).unwrap();
+            }
+            let req = request(vec![source.clone()], dest.path().into(), kind, ConflictPolicy::Ask);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let output = target.clone();
+            let monitor = std::thread::spawn(move || {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(15) {
+                    if fs::read_dir(&output).is_ok_and(|entries| entries.take(8).count() == 8) {
+                        flag.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                panic!("did not observe a transfer in progress");
+            });
+            let (tx, rx) = flume::unbounded();
+            transfer_native(plan_transfer(&req).unwrap(), kind, req.origin, 31, tx, cancel,
+                Vec::new(), None, Some(123)).await;
+            monitor.join().unwrap();
+            let mut reports = rx.try_iter().filter_map(|event| match event {
+                BgResult::TransferComplete { report, .. } => Some(report),
+                _ => None,
+            });
+            let report = reports.next().unwrap();
+            assert!(reports.next().is_none());
+            assert!(report.cancelled && report.completed.is_empty(), "{report:?}");
+            assert!(!report.fully_completed_sources(&req.sources));
+            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
+            let copied = fs::read_dir(&target).unwrap().count();
+            assert!((1..COUNT).contains(&copied), "{kind:?}: {copied}");
+            let mut retained = 0;
+            for i in 0..COUNT {
+                let from = source.join(i.to_string());
+                let to = target.join(i.to_string());
+                if kind == TransferKind::Copy || from.try_exists().unwrap() {
+                    assert_eq!(fs::read(&from).unwrap(), payload(i).as_bytes());
+                    retained += 1;
+                } else {
+                    assert_eq!(fs::read(&to).unwrap(), payload(i).as_bytes());
+                }
+            }
+            assert!(retained >= COUNT - copied);
+            assert_eq!(fs::read_dir(&source).unwrap().count(), retained);
+            assert_eq!(fs::read_dir(&target).unwrap().count(), copied);
+        }
+    }
+
+    #[tokio::test]
     async fn native_dispatch_completion_keeps_paste_drop_and_menu_context_even_on_cancel() {
         let fixture = Fixture::new();
         let source = fixture.0.join("preserve");
@@ -1532,6 +1666,21 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_directory_creation_does_not_confirm_a_partial_copy_or_cut() {
+        let fixture = Fixture::new();
+        let source = fixture.0.join("source");
+        let dest = fixture.0.join("dest");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(source.join("remaining"), b"source").unwrap();
+        std::fs::write(dest.join("copied"), b"target").unwrap();
+        assert!(!confirmed_after_interruption(TransferKind::Copy, &source, &dest));
+        assert!(!confirmed_after_interruption(TransferKind::Move, &source, &dest));
+        assert!(confirmed_after_interruption(TransferKind::Copy, &source.join("copied"), &dest.join("copied")));
+        assert!(confirmed_after_interruption(TransferKind::Move, &source.join("copied"), &dest.join("copied")));
+    }
+
+    #[test]
     fn native_cancellation_during_batch_retains_completed_items_and_refreshable_partial_results() {
         let fixture = Fixture::new();
         let source = fixture.0.join("source");
@@ -1610,6 +1759,47 @@ mod tests {
         }
         assert!(other.canonicalize().unwrap().starts_with(&resolved_root));
         std::fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FILEOP_TEST_SECOND_VOLUME_TEMP on a second local NTFS volume"]
+    async fn cross_volume_cut_keeps_watched_folder_and_later_sibling_in_one_shell_batch() {
+        use fldr_win_space::directory::DirectoryWatcher;
+        use std::fs;
+        let fixture = Fixture::new();
+        let dest = tempfile::tempdir_in(std::env::var_os("FILEOP_TEST_SECOND_VOLUME_TEMP").unwrap()).unwrap();
+        assert!(!fldr_core::fs::paths::same_volume(&fixture.0, dest.path()));
+        let tree = fixture.0.join("watched");
+        let sibling = fixture.0.join("later.txt");
+        fs::create_dir_all(tree.join("nested/empty")).unwrap();
+        fs::write(tree.join("nested/data.txt"), b"tree data").unwrap();
+        fs::write(&sibling, b"sibling").unwrap();
+        let _pane = DirectoryWatcher::watch(&tree, |_| {}).unwrap();
+        let _stats = DirectoryWatcher::statistics(&tree, |_| {}).unwrap();
+        let sources = vec![tree, sibling];
+        #[cfg(feature = "external-transfer-lab")]
+        {
+            use fldr_win_space::external_copy::{dispatch, Dispatch};
+            // A stop flag prevents submission even if the routing guard regresses.
+            let receipts = fixture.0.join("receipts");
+            let owner = dispatch(&receipts, sources.clone(), dest.path().into(), true, &AtomicBool::new(true));
+            assert!(matches!(owner, Dispatch::Native));
+        }
+        let req = request(sources.clone(), dest.path().into(), TransferKind::Move, ConflictPolicy::Ask);
+        let (tx, rx) = flume::unbounded();
+        transfer_native(plan_transfer(&req).unwrap(), req.kind, req.origin, 42, tx,
+            Arc::new(AtomicBool::new(false)), Vec::new(), None, Some(123)).await;
+        let reports: Vec<_> = rx.try_iter().filter_map(|event| match event {
+            fldr_model::app_state::BgResult::TransferComplete { report, .. } => Some(report),
+            _ => None,
+        }).collect();
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].fully_completed_sources(&sources), "{reports:?}");
+        assert!(sources.iter().all(|source| !source.try_exists().unwrap()));
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 2);
+        assert_eq!(fs::read(dest.path().join("watched/nested/data.txt")).unwrap(), b"tree data");
+        assert!(dest.path().join("watched/nested/empty").is_dir());
+        assert_eq!(fs::read(dest.path().join("later.txt")).unwrap(), b"sibling");
     }
 
     #[test]

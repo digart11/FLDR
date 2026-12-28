@@ -42,6 +42,34 @@ pub(crate) fn tab_outline_margins(
     }).absolute().top_0().left_0().w_full().h(height)
 }
 
+fn tab_outline_width(window: &Window) -> f32 {
+    1.5 * f32::from(window.rem_size()) / crate::ui::BASE_PX
+}
+
+fn inactive_outline_color(active: Hsla) -> Hsla {
+    active.opacity(0.25)
+}
+
+pub(crate) fn paint_inactive_tab_outlines<'a>(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    paths: impl Iterator<Item = &'a super::tab_shape::OpenContour>,
+    active_color: Hsla,
+) {
+    let mut paths = paths.peekable();
+    if paths.peek().is_none() { return; }
+    let mut edge = gpui::PathBuilder::stroke(px(tab_outline_width(window)));
+    let at = |&(x, y): &super::tab_shape::Point| bounds.origin + gpui::point(px(x), px(y));
+    for path in paths {
+        let mut points = path.iter();
+        if let Some(p) = points.next() { edge.move_to(at(p)); }
+        for p in points { edge.line_to(at(p)); }
+    }
+    if let Ok(path) = edge.build() {
+        window.paint_path(path, inactive_outline_color(active_color));
+    }
+}
+
 /// The strip and the reserved caption area meet at a physical pixel boundary.
 /// Use the same open stroke and pixel alignment on both sides of that boundary.
 pub(crate) fn paint_tab_outline(
@@ -50,12 +78,12 @@ pub(crate) fn paint_tab_outline(
     active: Option<&[super::tab_shape::Point]>,
     color: Hsla,
 ) {
-    let scale = window.scale_factor();
+    let width = tab_outline_width(window);
     let points = super::tab_shape::outline(
         bounds.left().into(), bounds.top().into(), bounds.right().into(),
-        bounds.bottom().into(), active, scale,
+        bounds.bottom().into(), active, width * 0.5,
     );
-    let mut edge = gpui::PathBuilder::stroke(px(1.0 / scale));
+    let mut edge = gpui::PathBuilder::stroke(px(width));
     edge.move_to(gpui::point(px(points[0].0), px(points[0].1)));
     for &(x, y) in &points[1..] {
         edge.line_to(gpui::point(px(x), px(y)));
@@ -342,6 +370,17 @@ fn control(action: Control, maximized: bool, foreground: Hsla, hover: Hsla) -> i
 mod tests {
     use super::*;
     use gpui::{point, size};
+
+    #[test]
+    fn inactive_tab_ink_keeps_the_active_tone_at_quarter_opacity() {
+        for foreground in [gpui::black(), gpui::white(), gpui::hsla(0.4, 0.7, 0.6, 0.85)] {
+            let active = tab_outline_color(foreground);
+            let mut expected = active;
+            expected.alpha *= 0.25;
+            assert_eq!(inactive_outline_color(active), expected);
+            assert_eq!(active.alpha, 0.29);
+        }
+    }
 
     #[test]
     fn corner_reserves_space_only_in_the_overlapping_top_pane() {

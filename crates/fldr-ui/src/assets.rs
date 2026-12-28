@@ -60,6 +60,7 @@ fn app_icon(path: &str) -> Option<&'static [u8]> {
         return Some(bytes);
     }
     match path {
+        "icons/phone.svg" => Some(include_bytes!("../assets/icons/phone.svg")),
         "icons/folder-compare.svg" => Some(include_bytes!("../assets/icons/folder-compare.svg")),
         "icons/providers/dropbox.svg" => Some(include_bytes!("../assets/icons/providers/dropbox.svg")),
         "icons/providers/seafile.svg" => Some(include_bytes!("../assets/icons/providers/seafile.svg")),
@@ -177,7 +178,7 @@ impl AssetSource for FldrAssets {
             PHOSPHOR_PATHS
                 .iter()
                 .chain(QUICK_VIEW_ICONS.iter().map(|(name, _)| name))
-                .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", "icons/providers/dropbox.svg", "icons/providers/seafile.svg", "icons/providers/google-drive.svg", "icons/providers/onedrive.svg", VAULT_FOLDER_ART].iter())
+                .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", "icons/phone.svg", "icons/providers/dropbox.svg", "icons/providers/seafile.svg", "icons/providers/google-drive.svg", "icons/providers/onedrive.svg", VAULT_FOLDER_ART].iter())
                 .filter(|name| name.starts_with(path))
                 .map(|name| SharedString::from(*name)),
         );
@@ -197,7 +198,7 @@ mod tests {
         for path in PHOSPHOR_PATHS
             .iter()
             .chain(QUICK_VIEW_ICONS.iter().map(|(name, _)| name))
-            .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", "icons/providers/dropbox.svg", "icons/providers/seafile.svg", "icons/providers/google-drive.svg", "icons/providers/onedrive.svg", VAULT_FOLDER_ART].iter())
+            .chain(["icons/fldr-logo.png", "icons/fileop-folder-size.svg", "icons/folder-compare.svg", "icons/phone.svg", "icons/providers/dropbox.svg", "icons/providers/seafile.svg", "icons/providers/google-drive.svg", "icons/providers/onedrive.svg", VAULT_FOLDER_ART].iter())
         {
             let bytes = registry
                 .load(path)

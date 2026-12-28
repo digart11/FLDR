@@ -157,14 +157,36 @@ pub async fn list_branch_dir_with_preview(
     sort_dir: SortDir,
     preview: impl Fn(Vec<FileEntry>) + Send + 'static,
 ) -> anyhow::Result<Vec<FileEntry>> {
+    list_branch_cancellable(path, show_hidden, sort_col, sort_dir, Default::default(), preview, |_, _| {}).await
+}
+
+/// Send one small sorted preview. Later updates are counters only, even if
+/// the UI cannot drain its queue during a long filesystem operation.
+pub async fn list_branch_cancellable(
+    path: &Path,
+    show_hidden: bool,
+    sort_col: SortColumn,
+    sort_dir: SortDir,
+    ticket: fldr_model::tab::ListingTicket,
+    preview: impl FnOnce(Vec<FileEntry>) + Send + 'static,
+    progress: impl Fn(usize, usize) + Send + 'static,
+) -> anyhow::Result<Vec<FileEntry>> {
     let dir = crate::fs::paths::normalize_wsl_unc_path(path.to_path_buf());
     anyhow::ensure!(!crate::vault::is_private_path(&dir), "vault_access_denied");
     let entries = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<FileEntry>> {
+        let mut preview = Some(preview);
+        let mut folders = 0;
+        let mut last = std::time::Instant::now();
         let mut entries = Vec::new();
         let mut queue = VecDeque::new();
         queue.push_back(dir);
 
         while let Some(current_dir) = queue.pop_front() {
+            check_listing(&ticket)?;
+            if last.elapsed().as_millis() >= 125 {
+                progress(entries.len(), folders);
+                last = std::time::Instant::now();
+            }
             if super::scan_policy::is_scan_excluded(&current_dir)
                 || super::preview::is_cloud_placeholder(&current_dir) { continue; }
             let directory = fldr_model::file_entry::EntryDirectory::new(current_dir.clone());
@@ -173,15 +195,25 @@ pub async fn list_branch_dir_with_preview(
                 Err(_) => continue,
             };
 
+            folders += 1;
             for raw in read_dir {
+                check_listing(&ticket)?;
+                if last.elapsed().as_millis() >= 125 {
+                    progress(entries.len(), folders);
+                    last = std::time::Instant::now();
+                }
                 let Ok(de) = raw else { continue };
                 let path = de.path();
-                if !show_hidden && crate::util::display::is_hidden(&path) {
+                let is_hidden = crate::util::display::is_hidden(&path);
+                if !show_hidden && is_hidden {
                     continue;
                 }
                 let Ok(ft) = de.file_type() else { continue };
                 if ft.is_dir() {
-                    if ft.is_symlink() {
+                    // Windows junctions can point to an ancestor without being symlinks.
+                    if ft.is_symlink() { continue; }
+                    #[cfg(windows)]
+                    if de.metadata().map_or(true, |m| cached_attributes(Some(&m)) & 0x400 != 0) {
                         continue;
                     }
                     queue.push_back(path);
@@ -207,7 +239,10 @@ pub async fn list_branch_dir_with_preview(
                     |n| n.to_string_lossy().to_string(),
                 );
 
-                let is_hidden = crate::util::display::is_hidden(&path);
+                // scan_policy already checked the parent. Exclude reserved leaf names
+                // on the worker too, so no per-file private-path I/O is needed in render.
+                if crate::vault::is_private_path(Path::new(&name))
+                    || crate::vault::live::is_private(Path::new(&name)) { continue; }
                 entries.push(FileEntry::in_directory(fldr_model::file_entry::FileEntryData {
                     name: name.into(),
                     path,
@@ -219,14 +254,19 @@ pub async fn list_branch_dir_with_preview(
                     archive_root: None,
                     recycle_info: None,
                 }, directory.clone()).with_native_metadata(cached_attributes(meta.as_ref()), 0));
-                if entries.len() % 256 == 0 {
-                    let mut snapshot = entries.clone();
-                    sort_entries(&mut snapshot, &sort_col, &sort_dir, false);
-                    preview(snapshot);
+                if entries.len() == 256 {
+                    if let Some(send) = preview.take() {
+                        let mut snapshot = entries.clone();
+                        sort_entries(&mut snapshot, &sort_col, &sort_dir, false);
+                        send(snapshot);
+                    }
                 }
             }
         }
+        check_listing(&ticket)?;
+        progress(entries.len(), folders);
         sort_entries(&mut entries, &sort_col, &sort_dir, false);
+        check_listing(&ticket)?;
         Ok(entries)
     })
     .await??;
@@ -902,11 +942,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn branch_view_streams_previews_every_256() {
+    async fn branch_view_bounds_previews_and_cancels_mid_scan() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("sub")).unwrap();
-        for i in 0..300 {
+        for i in 0..768 {
             std::fs::File::create(root.join("sub").join(format!("item_{i:03}.txt"))).unwrap();
         }
 
@@ -923,8 +963,34 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(entries.len(), 300);
+        assert_eq!(entries.len(), 768);
         let preview_len = rx.recv().unwrap();
         assert_eq!(preview_len, 256);
+        assert!(rx.try_recv().is_err());
+
+        let mut tab = fldr_model::tab::TabState::default();
+        let ticket = tab.start_listing();
+        let cancelled = list_branch_cancellable(
+            root, true, SortColumn::Name, SortDir::Desc, ticket,
+            move |_| tab.begin_navigation(), |_, _| {},
+        ).await.unwrap_err();
+        assert!(cancelled.is::<ListingCancelled>());
+    }
+
+    #[tokio::test]
+    async fn branch_progress_counts_folders_and_filtered_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        for name in ["a", "sub/b", "sub/.hidden"] {
+            std::fs::File::create(root.join(name)).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let rows = list_branch_cancellable(root, false, SortColumn::Name, SortDir::Desc,
+            Default::default(), |_| panic!("small listing"), move |n, d| tx.send((n, d)).unwrap()
+        ).await.unwrap();
+        assert_eq!(rx.iter().last(), Some((2, 2)));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name.as_str(), "b");
     }
 }

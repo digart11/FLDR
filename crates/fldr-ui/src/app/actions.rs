@@ -568,6 +568,8 @@ impl App {
                     self.palette_host = None;
                 }
                 Action::Refresh(tab_id) => {
+                    #[cfg(windows)]
+                    self.refresh_portable_devices(tab_id);
                     fldr_core::fs::mounts::refresh_drives();
                     #[cfg(windows)]
                     { self.places_refresh_requested = true; }
@@ -775,7 +777,9 @@ impl App {
                                 },
                             ));
                         }
-                        if matches!(loc, fldr_model::location::Location::NetworkServer(_)) {
+                        let loaded_branch = pane.is_branch_view && self.state.tab_states.get(&self.state.focused_tile)
+                            .is_some_and(|s| s.load_state == fldr_model::tab::LoadState::Loaded);
+                        if loaded_branch || matches!(loc, fldr_model::location::Location::NetworkServer(_)) {
                             let tile = self.state.focused_tile;
                             let folders = self.tab_data_for(tile).map(|tab| tab.folder_order).unwrap_or_default();
                             self.resort_entries_in_place(tile, &sort_col, &sort_dir, folders);
@@ -818,6 +822,9 @@ impl App {
                             self.toast_error(rust_i18n::t!("err_clipboard", e = e.to_string()).into_owned());
                             continue;
                         }
+                        #[cfg(windows)]
+                        self.clear_portable_clip();
+                        self.net.clear_clip();
                         self.state.ops.clipboard = Some(fldr_model::ops::ClipboardState {
                             archive_source: Some(archive),
                             paths: std::sync::Arc::new(paths),
@@ -1257,6 +1264,8 @@ impl App {
                     self.spawn_terminal_elevated(&dir);
                 }
                 Action::Paste { dest } => {
+                    #[cfg(windows)]
+                    if self.try_portable_paste(&dest) { continue; }
                     if self.is_network_server_pane(self.state.focused_tile)
                         || fldr_model::location::network_server_root(&dest).is_some()
                     {

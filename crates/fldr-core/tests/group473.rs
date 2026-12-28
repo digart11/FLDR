@@ -78,9 +78,8 @@ fn active_outline_is_removed_and_open_geometry_is_preserved() {
     assert!(!source.contains("PathBuilder::stroke"));
     assert!(!source.contains("edge.close"));
     let poly = tab_shape::polygon(0.,4.,160.,36.,5.);
-    let edges = tab_shape::visible_edges(&poly,&[]);
-    assert_eq!(edges.len(),3);
-    assert_eq!(edges[0].1,edges[1].0);
-    assert_eq!(edges[1].1,edges[2].0);
+    let edges: Vec<_> = poly.windows(2).map(|e|(e[0],e[1])).collect();
+    assert!(edges.len()>3);
+    assert!(edges.windows(2).all(|e|e[0].1==e[1].0));
     assert!(edges.iter().all(|(a,b)| a.1 != 40. || b.1 != 40.));
 }

@@ -96,6 +96,8 @@ pub struct SidebarPanel {
     /// fingerprint gates the expensive retained-element rebuild: split/hover
     /// updates that do not change sidebar-visible state do not notify this view.
     sidebar_fingerprint: u64,
+    #[cfg(windows)]
+    devices_collapsed: bool,
 }
 
 impl SidebarPanel {
@@ -206,6 +208,8 @@ impl SidebarPanel {
             // `new` is called while App is leased by its root render, so the
             // initial value is filled by the first observer callback.
             sidebar_fingerprint: 0,
+            #[cfg(windows)]
+            devices_collapsed: false,
         }
     }
 }
@@ -222,6 +226,8 @@ fn sidebar_fingerprint(app: &FldrApp) -> u64 {
 
     serde_json::to_string(&state.profiles.active().scoped::<fldr_model::places::PlacesFeature>()).unwrap_or_default().hash(&mut hasher);
     serde_json::to_string(&state.profiles.active().scoped::<fldr_model::places::SidebarFeature>()).unwrap_or_default().hash(&mut hasher);
+    #[cfg(windows)]
+    app.portable_devices().hash(&mut hasher);
     state.settings.sidebar_collapsed.hash(&mut hasher);
     state.settings.places_layout.hash(&mut hasher);
     state.settings.drop_zone_expanded.hash(&mut hasher);
@@ -1558,6 +1564,24 @@ impl Render for SidebarPanel {
         let mut navigation = v_flex().w_full().h_auto().flex_none().p_2().gap(crate::ui::rem_px(3.)).child(fixed);
         let mut middle = v_flex().w_full().h_auto().flex_none();
         let mut rendered_sections = false;
+        // Drives finish the fixed navigation stack. Keep transient devices first
+        // in the scrollable area, without creating a saved profile section.
+        #[cfg(windows)]
+        if !app.read(cx).portable_devices().is_empty() {
+            rendered_sections = true;
+            let open = !self.devices_collapsed;
+            let header = sidebar_disclosure_header(
+                "sidebar-devices".into(), "sidebar-chevron-devices".into(),
+                "Devices", open, muted, hover,
+            ).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.devices_collapsed = !this.devices_collapsed;
+                cx.notify();
+            }));
+            let body = div().w_full().flex().flex_col().gap_1()
+                .children(portable_rows(&app, style, current_location.as_ref(), false, cx));
+            middle = middle.child(v_flex().w_full().h_auto().flex_none().child(header)
+                .child(crate::ui::reveal::DisclosureBody::new("sidebar-devices-body", open, body)));
+        }
         for (idx, section) in sections {
             if section.hidden { continue; }
             if section.kind == SectionKind::Linux { continue; }
@@ -2389,8 +2413,16 @@ fn render_collapsed_sections(
     } = style;
     let sections = crate::ui::sidebar_network::sections(app.read(cx));
     let mut drew_section = false;
+    #[cfg(windows)]
+    let mut devices = portable_rows(app, style, current_location, true, cx);
     for (_, section) in sections {
         if section.hidden { continue; }
+        #[cfg(windows)]
+        if !matches!(section.kind, SectionKind::Places | SectionKind::Drives) && !devices.is_empty() {
+            if drew_section { col = col.child(collapsed_divider()); }
+            col = col.children(devices.drain(..));
+            drew_section = true;
+        }
         let before = drew_section;
         let mut section_has_items = false;
         match section.kind {
@@ -2559,6 +2591,11 @@ fn render_collapsed_sections(
             }
         }
         drew_section |= section_has_items;
+    }
+    #[cfg(windows)]
+    if !devices.is_empty() {
+        if drew_section { col = col.child(collapsed_divider()); }
+        col = col.children(devices);
     }
     col
 }
@@ -3046,6 +3083,68 @@ fn collapsed_tag_row(
                 Box::new(SidebarDeleteTag { tag: id }),
             )
         })
+}
+
+#[cfg(windows)]
+fn portable_rows(
+    app: &Entity<FldrApp>,
+    style: SidebarStyle,
+    current: Option<&Location>,
+    compact: bool,
+    cx: &App,
+) -> Vec<AnyElement> {
+    use crate::ui::rem_px;
+    use fldr_core::util::display::format_size;
+
+    app.read(cx).portable_devices().iter().enumerate().map(|(index, device)| {
+        let app = app.clone();
+        let interface = device.id().to_owned();
+        let active = matches!(current, Some(Location::Portable(p)) if p.device.eq_ignore_ascii_case(&interface));
+        let color = if active { style.active_fg } else { style.fg };
+        let mut ink = RowInk::new(
+            if compact { String::new() } else { device.name.clone() },
+            RowIcon::Theme(FldrIcon::Phone, color), color, style.windows_theme,
+        );
+        let mut tooltip = device.name.clone();
+        let space = device.capacity.zip(device.free);
+        if let Some((total, free)) = space {
+            tooltip.push('\n');
+            tooltip.push_str(&rust_i18n::t!("pc_capacity", free = format_size(free), total = format_size(total)));
+            if !compact {
+                let used = (total.saturating_sub(free) as f64 / total as f64) as f32;
+                let bar = if used > 0.9 { hsla(0., 0.70, 0.55, 1.) } else { style.accent };
+                let gb = free as f64 / 1_073_741_824.;
+                ink = ink.detail(rust_i18n::t!("sidebar_free_space", gb = format!("{gb:.0}")).to_string(),
+                    style.muted, false).progress(used, bar);
+            }
+        }
+        if compact { ink = ink.centered(); }
+        let height = if compact { 32. } else if space.is_some() { 44. } else { 28. };
+        v_flex()
+            .id(("sidebar-device", index))
+            .block_mouse_except_scroll()
+            .w_full()
+            .h(rem_px(height))
+            .when(!compact, |s| s.px_2())
+            .rounded(px(if compact { 9. } else { 7. }))
+            .cursor_pointer()
+            .when(active, |s| s.bg(style.active_bg))
+            .when(!active, |s| s.hover(|h| h.bg(style.hover)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(ink.into_element())
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                app.update(cx, |app, cx| {
+                    // The snapshot can change before a retained row is replaced.
+                    let device = app.portable_devices().iter()
+                        .find(|d| d.id().eq_ignore_ascii_case(&interface)).cloned();
+                    if let Some(device) = device {
+                        app.open_portable_device(app.state.focused_tile, device, window, cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .into_any_element()
+    }).collect()
 }
 
 fn collapsed_drive_row(
@@ -3866,25 +3965,17 @@ fn removable_device_row(
     row.into_any_element()
 }
 
-fn section_header(
-    idx: usize,
-    section_count: usize,
-    section: &SidebarSection,
-    app: &Entity<FldrApp>,
+fn sidebar_disclosure_header(
+    id: SharedString,
+    chevron_id: SharedString,
+    label: &str,
+    open: bool,
     muted: Hsla,
     hover: Hsla,
-    _cx: &Context<SidebarPanel>,
-) -> impl IntoElement {
-    let label = sidebar_label(&section.kind);
-    let app_click = app.clone();
-    // Disclosure chevron on the right (Figma "Section Header").
-    let chevron = crate::ui::reveal::chevron(
-        SharedString::from(format!("sidebar-chevron-{:?}", section.kind)), !section.collapsed, muted,
-    );
-    let menu_kind = section.kind.clone();
-    let menu_collapsed = section.collapsed;
+) -> gpui::Stateful<gpui::Div> {
+    let chevron = crate::ui::reveal::chevron(chevron_id, open, muted);
     h_flex()
-        .id(SharedString::from(format!("sidebar-section-{idx}")))
+        .id(id)
         .block_mouse_except_scroll()
         .w_full()
         .mt(crate::ui::rem_px(10.))
@@ -3903,6 +3994,26 @@ fn section_header(
         .text_size(crate::ui::rem_px(crate::ui::typography::UI_COMPACT))
         .child(RowInk::new(label.to_uppercase(), RowIcon::None, muted, false).into_element())
         .child(chevron)
+}
+
+fn section_header(
+    idx: usize,
+    section_count: usize,
+    section: &SidebarSection,
+    app: &Entity<FldrApp>,
+    muted: Hsla,
+    hover: Hsla,
+    _cx: &Context<SidebarPanel>,
+) -> impl IntoElement {
+    let label = sidebar_label(&section.kind);
+    let app_click = app.clone();
+    let menu_kind = section.kind.clone();
+    let menu_collapsed = section.collapsed;
+    sidebar_disclosure_header(
+        SharedString::from(format!("sidebar-section-{idx}")),
+        SharedString::from(format!("sidebar-chevron-{:?}", section.kind)),
+        &label, !section.collapsed, muted, hover,
+    )
         .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
             app_click.update(cx, |this, cx| {
                 this.process_actions(vec![Action::ToggleSidebarSection(idx)]);

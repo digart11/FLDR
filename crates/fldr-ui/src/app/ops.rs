@@ -719,6 +719,27 @@ impl App {
         self.set_clipboard_full(paths, None, is_cut, remote_id);
     }
 
+    /// A device copy is private to this window. Retire older FLDR selections
+    /// without altering the clipboard that other Windows applications see.
+    #[cfg(windows)]
+    pub(crate) fn clear_other_clips_for_portable(&mut self) {
+        self.net.clear_clip();
+        self.state.ops.clipboard = None;
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn can_paste_local_to_portable(&self) -> bool {
+        use crate::dnd::windows::ole_clipboard as clip;
+        let sequence = clip::sequence();
+        // Rendering must not request a foreign data object's contents. The
+        // command checks the actual drop effect and paths before uploading.
+        can_offer_device_upload(
+            sequence,
+            self.has_portable_clip() || self.net.has_clip_at(sequence),
+            self.state.ops.clipboard.as_ref(),
+        ) && clip::has_file_format()
+    }
+
     fn set_clipboard_full(
         &mut self,
         paths: Vec<PathBuf>,
@@ -726,7 +747,6 @@ impl App {
         is_cut: bool,
         remote_id: Option<String>,
     ) {
-        self.net.clear_clip();
         if remote_id.is_none() && paths.iter().any(|path| is_network_root(path)) { return; }
         #[cfg(windows)]
         let paths = if remote_id.is_none() { fldr_core::fs::paths::normalize_wsl_unc_paths(paths) } else { paths };
@@ -765,6 +785,10 @@ impl App {
                 }
             }
         }
+        // A failed publication must leave the previous internal copy usable.
+        #[cfg(windows)]
+        self.clear_portable_clip();
+        self.net.clear_clip();
         self.state.ops.clipboard = Some(fldr_model::ops::ClipboardState {
             archive_source: None,
             paths,
@@ -777,6 +801,8 @@ impl App {
     }
 
     pub(crate) fn paste_files(&mut self, dest: PathBuf) {
+        #[cfg(windows)]
+        if self.try_portable_paste(&dest) { return; }
         if self.defer_network_paste(&dest) {return;}
         if network_server_root(&dest).is_some() || self.is_network_server_pane(self.state.focused_tile) {
             return;
@@ -792,12 +818,18 @@ impl App {
         }
         #[cfg(windows)]
         let source = {
+            use crate::dnd::windows::ole_clipboard::{files_for_paste, FilePaste};
+
             if let Some(clip) = self.state.ops.clipboard.as_ref().filter(|clip|
                 sequence != 0 && clip.system_sequence == Some(sequence))
             {
                 Some((clip.paths.as_ref().clone(), clip.target_names.clone(), clip.is_cut, TransferOrigin::Paste))
-            } else { match crate::dnd::windows::ole_clipboard::get_clipboard_files() {
-                Some(c) => {
+            } else { match files_for_paste() {
+                Some(FilePaste::VirtualCopy) => {
+                    self.paste_virtual_files(dest, sequence);
+                    return;
+                }
+                Some(FilePaste::Paths(c)) => {
                     let origin = if c.preferred_move {
                         TransferOrigin::PasteExternalCut
                     } else {
@@ -1298,6 +1330,52 @@ impl App {
             self.toast_error("Redo rejected: a fresh ownership manifest is required".into());
         }
     }
+}
+
+#[cfg(windows)]
+fn can_offer_device_upload(
+    sequence: u32,
+    provider_owns_clip: bool,
+    local: Option<&fldr_model::ops::ClipboardState>,
+) -> bool {
+    if sequence == 0 || provider_owns_clip { return false; }
+    let Some(clip) = local else { return true; };
+    if clip.remote_id.is_some() { return false; }
+    // A new Windows copy may precede its clipboard-change notification.
+    if clip.system_sequence != Some(sequence) { return true; }
+    !clip.is_cut && clip.archive_source.is_none() && clip.target_names.is_none() && !clip.paths.is_empty()
+}
+
+#[cfg(windows)]
+#[test]
+fn portable_upload_uses_only_the_current_local_copy() {
+    use fldr_model::ops::ClipboardState;
+    let mut clip = ClipboardState {
+        archive_source: None,
+        paths: std::sync::Arc::new(vec![PathBuf::from(r"C:\photo.jpg")]),
+        target_names: None,
+        is_cut: false,
+        system_sequence: Some(7),
+        remote_id: None,
+    };
+    assert!(can_offer_device_upload(7, false, Some(&clip)));
+    assert!(can_offer_device_upload(7, false, None));
+    assert!(!can_offer_device_upload(0, false, None));
+    assert!(!can_offer_device_upload(7, true, None));
+    assert!(!can_offer_device_upload(7, true, Some(&clip)));
+    clip.is_cut = true;
+    assert!(!can_offer_device_upload(7, false, Some(&clip)));
+    clip.is_cut = false;
+    clip.target_names = Some(vec!["restored.jpg".into()]);
+    assert!(!can_offer_device_upload(7, false, Some(&clip)));
+    clip.target_names = None;
+    clip.archive_source = Some(PathBuf::from(r"C:\photos.zip"));
+    assert!(!can_offer_device_upload(7, false, Some(&clip)));
+    assert!(can_offer_device_upload(8, false, Some(&clip)));
+    clip.archive_source = None;
+    clip.remote_id = Some("remote".into());
+    clip.system_sequence = None;
+    assert!(!can_offer_device_upload(8, false, Some(&clip)));
 }
 
 #[cfg(all(windows, feature = "external-transfer-lab"))]

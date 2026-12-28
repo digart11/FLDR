@@ -25,13 +25,29 @@ use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYME
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
     IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, DROPEFFECT,
-    DROPEFFECT_COPY, DROPEFFECT_NONE,
+    DROPEFFECT_COPY, DROPEFFECT_NONE, MK_ALT,
 };
-use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper};
 
 use super::clipboard_formats::{cf_fldr_source, cf_file_contents, cf_file_descriptor_w};
 use crate::dnd::DropZones;
+use crate::ui::drag_hover::DragHoverDropCommand;
+
+fn portable_drop_effect(
+    path: &fldr_model::location::PortablePath,
+    paths: &[PathBuf],
+    allowed: DROPEFFECT,
+    keys: MODIFIERKEYS_FLAGS,
+) -> DROPEFFECT {
+    if allowed.contains(DROPEFFECT_COPY) && keys.0 & MK_ALT == 0
+        && crate::ui::drag_hover::portable_upload_allowed(path, paths, keys.contains(MK_SHIFT))
+    {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_NONE
+    }
+}
 
 // ─── Payload sent to the App ─────────────────────────────────────────────────
 
@@ -163,113 +179,171 @@ pub(super) unsafe fn is_fldr_source(data_obj: &IDataObject) -> bool {
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
     };
-    data_obj.QueryGetData(&fmt).is_ok()
+    // Some Shell implementations answer S_FALSE or advertise data they
+    // cannot supply. Verify the actual DWORD published by FldrDataObject.
+    fmt.cfFormat != 0 && data_obj.QueryGetData(&fmt) == windows::Win32::Foundation::S_OK
+        && super::ole_clipboard::read_u32_format(data_obj, fmt.cfFormat) == Some(0)
 }
 
 /// Extract virtual-file paths from `CFSTR_FILEDESCRIPTORW` + `CFSTR_FILECONTENTS`.
 ///
-/// Each virtual file is extracted to `%TEMP%\fldr-dnd\<session_id>\<name>`.
+/// Keep descriptor hierarchy and original stream indices in a fresh staging directory.
 /// Returns real paths to the extracted temporaries.
 pub(super) unsafe fn read_virtual_files(data_obj: &IDataObject) -> Vec<PathBuf> {
-    use windows::Win32::Foundation::HGLOBAL;
-    use windows::Win32::System::Com::TYMED_ISTREAM;
+    use windows::Win32::System::Com::{STGMEDIUM, TYMED_ISTREAM};
     use windows::Win32::UI::Shell::FILEDESCRIPTORW;
-
-    let desc_fmt = FORMATETC {
-        cfFormat: cf_file_descriptor_w(),
-        ptd: std::ptr::null_mut(),
-        dwAspect: DVASPECT_CONTENT.0,
-        lindex: -1,
-        tymed: TYMED_HGLOBAL.0 as u32,
-    };
-    let Ok(mut desc_medium) = data_obj.GetData(&desc_fmt) else {
-        return Vec::new();
-    };
-    if desc_medium.u.hGlobal.is_invalid() {
-        return Vec::new();
+    struct Medium(STGMEDIUM);
+    impl Drop for Medium {
+        fn drop(&mut self) {
+            unsafe {
+                ReleaseStgMedium(&mut self.0);
+            }
+        }
     }
-
-    // The HGLOBAL holds a FILEGROUPDESCRIPTORW: u32 cItems + cItems * FILEDESCRIPTORW.
-    let ptr = GlobalLock(desc_medium.u.hGlobal) as *const u8;
+    let request = |cf, index, tymed| {
+        data_obj
+            .GetData(&FORMATETC {
+                cfFormat: cf,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: index,
+                tymed,
+            })
+            .ok()
+            .map(Medium)
+    };
+    let Some(descriptors) = request(cf_file_descriptor_w(), -1, TYMED_HGLOBAL.0 as u32) else {
+        return vec![];
+    };
+    if descriptors.0.tymed != TYMED_HGLOBAL.0 as u32 {
+        return vec![];
+    }
+    let handle = descriptors.0.u.hGlobal;
+    let bytes = GlobalSize(handle);
+    if bytes < 4 {
+        return vec![];
+    }
+    let ptr = GlobalLock(handle).cast::<u8>();
     if ptr.is_null() {
-        ReleaseStgMedium(&mut desc_medium);
-        return Vec::new();
+        return vec![];
     }
-
-    let count = (ptr as *const u32).read() as usize;
-    let first_desc = ptr.add(std::mem::size_of::<u32>()) as *const FILEDESCRIPTORW;
-
-    // Prepare the temp directory.
-    let session_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_micros())
-        .unwrap_or(0);
-    let tmp_dir = std::env::temp_dir()
-        .join("fldr-dnd")
-        .join(session_id.to_string());
-    let _ = std::fs::create_dir_all(&tmp_dir);
-
-    let mut result = Vec::with_capacity(count);
-    for i in 0..count {
-        // FILEDESCRIPTORW is packed; copy cFileName to a local buffer before
-        // taking any reference to avoid misaligned-reference UB.
-        let desc_ptr = first_desc.add(i);
-        let file_name_buf: [u16; 260] =
-            std::ptr::read_unaligned(std::ptr::addr_of!((*desc_ptr).cFileName));
-        let name = String::from_utf16_lossy(
-            file_name_buf
-                .iter()
-                .copied()
-                .take_while(|&c| c != 0)
-                .collect::<Vec<u16>>()
-                .as_slice(),
-        );
-        if name.is_empty() {
+    let count = ptr.cast::<u32>().read_unaligned() as usize;
+    let mut items = vec![];
+    if count <= (bytes - 4) / std::mem::size_of::<FILEDESCRIPTORW>() && count <= 65536 {
+        for i in 0..count {
+            let d = ptr.add(4).cast::<FILEDESCRIPTORW>().add(i).read_unaligned();
+            let chars = d.cFileName;
+            let Some(end) = chars.iter().position(|&c| c == 0) else {
+                break;
+            };
+            let Ok(name) = String::from_utf16(&chars[..end]) else {
+                break;
+            };
+            if !valid_relative_name(&name) {
+                break;
+            }
+            let folder = d.dwFlags & 4 != 0 && d.dwFileAttributes & 16 != 0;
+            let len = (d.dwFlags & 64 != 0)
+                .then_some((u64::from(d.nFileSizeHigh) << 32) | u64::from(d.nFileSizeLow));
+            items.push((PathBuf::from(name), folder, len));
+        }
+    }
+    let _ = GlobalUnlock(handle);
+    drop(descriptors);
+    if items.len() != count || count == 0 {
+        return vec![];
+    }
+    // Build the hierarchy before returning any roots. A failed child cancels
+    // the entire drop, and the outer transfer never sees a partial selection.
+    let Ok(staging) = tempfile::Builder::new().prefix("fldr-dnd-").tempdir() else {
+        return vec![];
+    };
+    let mut roots = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (i, (name, folder, len)) in items.into_iter().enumerate() {
+        let dst = staging.path().join(&name);
+        let Some(root) = name.components().next() else {
+            return vec![];
+        };
+        if seen.insert(root.as_os_str().to_string_lossy().to_lowercase()) {
+            roots.push(staging.path().join(root));
+        }
+        if std::fs::create_dir_all(if folder { &dst } else { dst.parent().unwrap() }).is_err() {
+            return vec![];
+        }
+        if folder {
             continue;
         }
-
-        // Request the stream for this item.
-        let content_fmt = FORMATETC {
-            cfFormat: cf_file_contents(),
-            ptd: std::ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT.0,
-            lindex: i as i32,
-            tymed: TYMED_HGLOBAL.0 as u32 | TYMED_ISTREAM.0 as u32,
+        let mut file = match std::fs::File::create_new(&dst) {
+            Ok(f) => f,
+            Err(_) => return vec![],
         };
-        let Ok(mut content_medium) = data_obj.GetData(&content_fmt) else {
+        if len == Some(0) {
             continue;
-        };
-
-        let dst = tmp_dir.join(&name);
-
-        // Prefer ISTREAM (streaming, avoids loading everything into RAM).
-        if content_medium.tymed == TYMED_ISTREAM.0 as u32 {
-            if let Some(stream) = &*content_medium.u.pstm {
-                if write_stream_to_file(stream, &dst).is_ok() {
-                    result.push(dst);
-                }
-            }
-        } else if content_medium.tymed == TYMED_HGLOBAL.0 as u32
-            && !content_medium.u.hGlobal.is_invalid()
-        {
-            let hg = HGLOBAL(content_medium.u.hGlobal.0);
-            let src = GlobalLock(hg) as *const u8;
-            if !src.is_null() {
-                let size = GlobalSize(hg);
-                let data = std::slice::from_raw_parts(src, size);
-                if std::fs::write(&dst, data).is_ok() {
-                    result.push(dst);
-                }
-                let _ = GlobalUnlock(hg);
-            }
         }
-
-        ReleaseStgMedium(&mut content_medium);
+        let Some(content) = request(
+            cf_file_contents(),
+            i as i32,
+            TYMED_HGLOBAL.0 as u32 | TYMED_ISTREAM.0 as u32,
+        ) else {
+            return vec![];
+        };
+        if content.0.tymed == TYMED_ISTREAM.0 as u32 {
+            let Some(stream) = &*content.0.u.pstm else {
+                return vec![];
+            };
+            if write_stream_to_file(stream, &mut file).is_err() {
+                return vec![];
+            }
+        } else if content.0.tymed == TYMED_HGLOBAL.0 as u32 {
+            use std::io::Write;
+            let hg = content.0.u.hGlobal;
+            let cap = GlobalSize(hg);
+            let n = len.unwrap_or(cap as u64);
+            if n > cap as u64 || n > isize::MAX as u64 {
+                return vec![];
+            }
+            let raw = GlobalLock(hg).cast::<u8>();
+            if raw.is_null() {
+                return vec![];
+            }
+            let written = file.write_all(std::slice::from_raw_parts(raw, n as usize));
+            let _ = GlobalUnlock(hg);
+            if written.is_err() {
+                return vec![];
+            }
+        } else {
+            return vec![];
+        }
+        if len.is_some_and(|size| file.metadata().map(|m| m.len()).ok() != Some(size)) {
+            return vec![];
+        }
     }
+    let _ = staging.keep();
+    roots
+}
 
-    let _ = GlobalUnlock(desc_medium.u.hGlobal);
-    ReleaseStgMedium(&mut desc_medium);
-    result
+fn valid_relative_name(name: &str) -> bool {
+    name.split(['\\', '/']).all(|part| {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
+        !part.is_empty()
+            && !part.ends_with([' ', '.'])
+            && !part
+                .chars()
+                .any(|c| c.is_control() || r#":*?"<>|"#.contains(c))
+            && !matches!(
+                stem.as_str(),
+                "AUX" | "CON" | "PRN" | "NUL" | "CONOUT$" | "CONIN$"
+            )
+            && !((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem[3..].chars().count() == 1
+                && stem.ends_with(['1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³']))
+    })
 }
 
 // ─── FldrDropTarget ─────────────────────────────────────────────────────────
@@ -292,7 +366,7 @@ pub struct FldrDropTarget {
     /// Last computed effect (used in DragOver to remember decision).
     last_effect: std::cell::Cell<DROPEFFECT>,
     right_button: std::cell::Cell<bool>,
-    right_allowed: std::cell::Cell<DROPEFFECT>,
+    source_allowed: std::cell::Cell<DROPEFFECT>,
     // Clone the Rust owner, never call COM AddRef with the slot borrowed.
     active_data: std::cell::RefCell<Option<std::rc::Rc<IDataObject>>>,
     tooltip_guard: std::cell::RefCell<Option<crate::ui::tooltips::NativeFileDragTooltipGuard>>,
@@ -332,7 +406,7 @@ impl FldrDropTarget {
             helper,
             last_effect: std::cell::Cell::new(DROPEFFECT_NONE),
             right_button: std::cell::Cell::new(false),
-            right_allowed: std::cell::Cell::new(DROPEFFECT_NONE),
+            source_allowed: std::cell::Cell::new(DROPEFFECT_NONE),
             active_data: Default::default(),
             tooltip_guard: Default::default(),
             description_target: Default::default(),
@@ -354,37 +428,39 @@ impl FldrDropTarget {
         (p.x as f32 / scale, p.y as f32 / scale)
     }
 
-    fn update_description(&self, x: f32, y: f32, ctrl: bool, shift: bool) -> DROPEFFECT {
-        if self.right_button.get() {
-            let eligible = self.zones.lock().or_else(fldr_model::sync::recover).ok()
-                .and_then(|zones| {
-                    let command = zones.hover_snapshot.as_ref()?.command_at(x, y)?;
-                    Some(zones.right_drop_selection.as_ref()?.choices(&command).any())
-                })
-                .unwrap_or(false);
-            return if eligible { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-        }
-        let network_upload = self.zones.lock()
+    // The Shell helper displays the first effect. OLE receives the second.
+    // A visual local move must never instruct the source to remove files.
+    fn update_description(&self, x: f32, y: f32, keys: MODIFIERKEYS_FLAGS) -> (DROPEFFECT, DROPEFFECT) {
+        let ctrl = keys.0 & 0x0008 != 0;
+        let shift = keys.contains(MK_SHIFT);
+        let copy_only = self.zones.lock()
             .or_else(fldr_model::sync::recover).ok()
-            .is_some_and(|zones| {
-                zones.hover_snapshot.as_ref()
-                    .and_then(|snapshot| snapshot.command_at(x, y))
-                    .is_some_and(|command| {
-                        matches!(&command, crate::ui::drag_hover::DragHoverDropCommand::UploadTo(..))
-                            && !zones.paths.is_empty()
-                            && !crate::ui::drag_hover::drop_is_structurally_blocked(
-                                &command, &zones.paths, ctrl, shift)
-                    })
+            .and_then(|zones| {
+                let command = zones.hover_snapshot.as_ref()?.command_at(x, y)?;
+                if let DragHoverDropCommand::PortableUpload(path) = &command {
+                    return Some(portable_drop_effect(path, &zones.paths, self.source_allowed.get(), keys));
+                }
+                if self.right_button.get() {
+                    return zones.right_drop_selection.as_ref()?.choices(&command).any().then_some(DROPEFFECT_COPY);
+                }
+                (matches!(&command, DragHoverDropCommand::UploadTo(..))
+                    && !zones.paths.is_empty()
+                    && !crate::ui::drag_hover::drop_is_structurally_blocked(
+                        &command, &zones.paths, ctrl, shift)).then_some(DROPEFFECT_COPY)
             });
 
-        if network_upload {
+        if self.right_button.get() {
+            let effect = copy_only.unwrap_or(DROPEFFECT_NONE);
+            return (effect, effect);
+        }
+        if let Some(effect) = copy_only {
             if self.description_target.take().is_some() {
                 let object = self.active_data.borrow().clone();
                 if let Some(object) = object {
                     super::drop_description::publish(&object, None, None);
                 }
             }
-            return DROPEFFECT_COPY;
+            return (effect, effect);
         }
 
         let target = self.zones.lock().or_else(fldr_model::sync::recover).ok().and_then(|zones| {
@@ -401,11 +477,12 @@ impl FldrDropTarget {
                 super::drop_description::publish(object, target.as_ref().map(|t| t.0), target.as_ref().map(|t| t.1.as_path()));
             }
         }
-        match target.map(|(effect, _)| effect) {
+        let visual = match target.map(|(effect, _)| effect) {
             Some(crate::dnd::DropEffect::Move) => windows::Win32::System::Ole::DROPEFFECT_MOVE,
             Some(crate::dnd::DropEffect::Copy) => DROPEFFECT_COPY,
             None => DROPEFFECT_NONE,
-        }
+        };
+        (visual, self.last_effect.get())
     }
 
     fn queue_motion(&self, x: f32, y: f32) {
@@ -431,7 +508,7 @@ impl FldrDropTarget {
         drop(self.tooltip_guard.take());
         self.last_effect.set(DROPEFFECT_NONE);
         self.right_button.set(false);
-        self.right_allowed.set(DROPEFFECT_NONE);
+        self.source_allowed.set(DROPEFFECT_NONE);
         let snapshot = self.zones.lock().or_else(fldr_model::sync::recover).ok().and_then(|mut zones| {
             zones.drag_active = false;
             zones.cursor = None;
@@ -517,7 +594,7 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
         self.tooltip_guard.replace(Some(crate::ui::tooltips::NativeFileDragTooltipGuard::begin()));
         self.last_effect.set(effect);
         self.right_button.set(right_button);
-        self.right_allowed.set(if right_button { allowed } else { DROPEFFECT_NONE });
+        self.source_allowed.set(allowed);
         drop(self.active_data.replace(Some(std::rc::Rc::new(data_obj.clone()))));
         if right_button {
             super::drop_description::hide_right_drop_description(data_obj);
@@ -534,8 +611,8 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
         }
         self.queue_motion(x, y);
 
-        let visual_effect = self.update_description(x, y, grfkeystate.0 & 0x0008 != 0, grfkeystate.0 & 0x0004 != 0);
-        unsafe { *pdweffect = if right_button { visual_effect } else { effect } };
+        let (visual_effect, reported) = self.update_description(x, y, grfkeystate);
+        unsafe { *pdweffect = reported };
         if let Some(helper) = &self.helper {
             unsafe {
                 match helper.DragEnter(self.hwnd, data_obj, &POINT { x: pt.x, y: pt.y }, visual_effect) {
@@ -562,8 +639,8 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
         if effect == DROPEFFECT_NONE { return Ok(()); }
 
         let (x, y) = self.to_logical(pt);
-        let visual_effect = self.update_description(x, y, grfkeystate.0 & 0x0008 != 0, grfkeystate.0 & 0x0004 != 0);
-        if self.right_button.get() { unsafe { *pdweffect = visual_effect }; }
+        let (visual_effect, reported) = self.update_description(x, y, grfkeystate);
+        unsafe { *pdweffect = reported };
         if let Some(helper) = &self.helper {
             unsafe {
                 let _ = helper.DragOver(&POINT { x: pt.x, y: pt.y }, visual_effect);
@@ -598,7 +675,7 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
     ) -> Result<()> {
         let accepted = self.last_effect.get() != DROPEFFECT_NONE;
         let right_button = self.right_button.get();
-        let allowed = self.right_allowed.get();
+        let allowed = self.source_allowed.get();
         let snapshot = self.clear_drag_state();
         if !accepted {
             unsafe { *pdweffect = DROPEFFECT_NONE };
@@ -617,14 +694,36 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
         let shift = grfkeystate.0 & 0x0004 != 0;
         let from_self = unsafe { is_fldr_source(data_obj) };
 
+        let command = snapshot.and_then(|snapshot| snapshot.command_at(lx, ly));
+        if let Some(DragHoverDropCommand::PortableUpload(path)) = command {
+            // Never extract virtual descriptors into temporary files for WPD.
+            // Both buttons are copy-only, including drags from another FLDR window.
+            let paths = unsafe { read_cf_hdrop(data_obj) };
+            let mut effect = portable_drop_effect(&path, &paths, allowed & unsafe { *pdweffect }, grfkeystate);
+            if effect == DROPEFFECT_COPY {
+                if let Some(mut q) = self.action_queue.lock().or_else(fldr_model::sync::recover).ok() {
+                    q.push(super::DndEvent::PortableCopy { path, paths, x: lx, y: ly });
+                    crate::ui_wake::wake();
+                } else {
+                    effect = DROPEFFECT_NONE;
+                }
+            }
+            if effect == DROPEFFECT_NONE { self.queue_leave(); }
+            unsafe { *pdweffect = effect };
+            if let Some(helper) = &self.helper {
+                let _ = unsafe { helper.Drop(data_obj, &POINT { x: pt.x, y: pt.y }, effect) };
+            }
+            return Ok(());
+        }
+
         if right_button {
-            use crate::ui::drag_hover::{right_drop_choices, DragHoverDropCommand};
+            use crate::ui::drag_hover::right_drop_choices;
             unsafe { *pdweffect = DROPEFFECT_NONE };
             if let Some(helper) = &self.helper { let _ = unsafe { helper.DragLeave() }; }
             let event = (|| {
                 // FLDR performs the chosen operation asynchronously. Acknowledge
                 // accepted files as COPY so the OLE source never also deletes them.
-                let command = snapshot?.command_at(lx, ly)?;
+                let command = command?;
                 let paths = unsafe { read_cf_hdrop(data_obj) };
                 let choices = right_drop_choices(&command, &paths, allowed);
                 if !choices.any() { return None; }
@@ -650,18 +749,14 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
             return Ok(());
         }
 
-        // Try virtual format first (WinRAR, 7-Zip, Outlook attachments…).
+        // Prefer real Shell paths (including mixed selections). Only
+        // materialize descriptors when there is no filesystem selection.
         let paths = unsafe {
-            let virt = read_virtual_files(data_obj);
-            if !virt.is_empty() {
-                virt
-            } else {
-                read_cf_hdrop(data_obj)
-            }
+            let real = read_cf_hdrop(data_obj);
+            if real.is_empty() { read_virtual_files(data_obj) } else { real }
         };
 
-        let blocked = paths.is_empty() || snapshot
-            .and_then(|snapshot| snapshot.command_at(lx, ly))
+        let blocked = paths.is_empty() || command
             .is_some_and(|command| crate::ui::drag_hover::drop_is_structurally_blocked(
                 &command, &paths, ctrl, shift,
             ));
@@ -699,12 +794,12 @@ impl IDropTarget_Impl for FldrDropTarget_Impl {
 /// Copy an `IStream` to a file path on disk.
 unsafe fn write_stream_to_file(
     stream: &windows::Win32::System::Com::IStream,
-    dst: &std::path::Path,
+    file: &mut std::fs::File,
 ) -> std::io::Result<()> {
     use windows::Win32::System::Com::STREAM_SEEK_SET;
     // Rewind.
     let _ = stream.Seek(0, STREAM_SEEK_SET, None);
-    let mut file = std::fs::File::create(dst)?;
+
     let mut buf = vec![0u8; 64 * 1024]; // 64 KiB chunks
     loop {
         let mut read: u32 = 0;
@@ -713,14 +808,210 @@ unsafe fn write_stream_to_file(
             buf.len() as u32,
             Some(&mut read),
         );
+        hr.ok().map_err(std::io::Error::other)?;
         if read == 0 {
             break;
         }
         use std::io::Write;
-        file.write_all(&buf[..read as usize])?;
-        if hr.is_err() {
+        file.write_all(
+            buf.get(..read as usize)
+                .ok_or(std::io::ErrorKind::InvalidData)?,
+        )?;
+        if hr.0 == 1 {
             break;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod virtual_drop_tests {
+    use super::super::data_object::{build_bytes_hglobal, FldrDataObject};
+    use super::*;
+    use windows::Win32::{Foundation::HGLOBAL, System::Com::STGMEDIUM, UI::Shell::FILEDESCRIPTORW};
+
+    #[test]
+    fn portable_drop_only_accepts_copyable_local_paths_below_storage() {
+        use windows::Win32::System::{Ole::{DROPEFFECT_LINK, DROPEFFECT_MOVE}, SystemServices::MK_CONTROL};
+        let path = fldr_model::location::PortablePath {
+            device: "device".into(), name: "Phone".into(), folders: vec!["Internal storage".into()],
+        };
+        let files = [PathBuf::from(r"C:\Photos\Степь 1.jpg"), PathBuf::from(r"D:\Audio")];
+        let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        for keys in [MK_LBUTTON, MK_LBUTTON | MK_CONTROL, MK_RBUTTON] {
+            assert_eq!(portable_drop_effect(&path, &files, allowed, keys), DROPEFFECT_COPY);
+            assert_eq!(portable_drop_effect(&path, &files, DROPEFFECT_MOVE, keys), DROPEFFECT_NONE);
+            assert_eq!(portable_drop_effect(&path, &files, DROPEFFECT_LINK, keys), DROPEFFECT_NONE);
+            assert_eq!(portable_drop_effect(&path, &files, allowed, keys | MK_SHIFT), DROPEFFECT_NONE);
+            assert_eq!(portable_drop_effect(&path, &files, allowed, keys | MODIFIERKEYS_FLAGS(MK_ALT)), DROPEFFECT_NONE);
+            assert_eq!(portable_drop_effect(&path.at_depth(0), &files, allowed, keys), DROPEFFECT_NONE);
+            assert_eq!(portable_drop_effect(&path, &[], allowed, keys), DROPEFFECT_NONE);
+        }
+        let private = format!(r"C:\{}opaque\file", fldr_core::vault::PREFIX);
+        for unsupported in [r"relative", r"remote:drive/test", r"\\server\share\file", r"C:\",
+            r"C:\$Recycle.Bin\test", &private, r"C:\file\..\item"] {
+            let mixed = [files[0].clone(), unsupported.into()];
+            assert_eq!(portable_drop_effect(&path, &mixed, allowed, MK_LBUTTON), DROPEFFECT_NONE);
+        }
+    }
+
+    unsafe fn offer(obj: &IDataObject, id: u16, index: i32, bytes: &[u8]) {
+        let fmt = FORMATETC {
+            cfFormat: id,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: index,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        };
+        let mut medium: STGMEDIUM = std::mem::zeroed();
+        medium.tymed = fmt.tymed;
+        medium.u.hGlobal = HGLOBAL(build_bytes_hglobal(bytes) as *mut _);
+        obj.SetData(&fmt, &medium, true).unwrap();
+    }
+
+    #[test]
+    fn virtual_names_stay_under_staging() {
+        for bad in [r"..\a", r"C:\a", r"\a", "a/../b", "a:stream", "CON", "a//b"] {
+            assert!(!valid_relative_name(bad));
+        }
+    }
+    #[test]
+    fn virtual_folder_preserves_empty_children_and_stream_indices() {
+        unsafe {
+            let obj =
+                FldrDataObject::new(&[PathBuf::from("unused")], DROPEFFECT_COPY, Arc::default())
+                    .unwrap();
+            let mut group = 3u32.to_le_bytes().to_vec();
+            for (index, name) in ["album", r"album\empty", r"album\file.txt"]
+                .iter()
+                .enumerate()
+            {
+                let mut d = FILEDESCRIPTORW::default();
+                d.dwFlags = 4 | 64;
+                d.dwFileAttributes = if index < 2 { 16 } else { 128 };
+                d.nFileSizeLow = if index < 2 { 0 } else { 3 };
+                let mut chars = [0u16; 260];
+                for (dst, ch) in chars.iter_mut().zip(name.encode_utf16()) {
+                    *dst = ch;
+                }
+                d.cFileName = chars;
+                group.extend_from_slice(std::slice::from_raw_parts(
+                    std::ptr::addr_of!(d).cast::<u8>(),
+                    std::mem::size_of_val(&d),
+                ));
+            }
+            offer(&obj, cf_file_descriptor_w(), -1, &group);
+            offer(&obj, cf_file_contents(), 2, b"abc");
+            let roots = read_virtual_files(&obj);
+            assert_eq!(roots.len(), 1);
+            assert!(roots[0].join("empty").is_dir());
+            assert_eq!(std::fs::read(roots[0].join("file.txt")).unwrap(), b"abc");
+            std::fs::remove_dir_all(&roots[0]).unwrap();
+            let _ = std::fs::remove_dir(roots[0].parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn shell_and_fldr_drop_targets_accept_real_folder_and_multi_file_objects() {
+        use windows::core::HSTRING;
+        use windows::Win32::{
+            System::{
+                Ole::{OleInitialize, OleUninitialize},
+                SystemServices::MK_CONTROL,
+            },
+            UI::Shell::{
+                BHID_DataObject, BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName,
+            },
+        };
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { OleUninitialize() }
+            }
+        }
+        unsafe {
+            OleInitialize(None).unwrap();
+            let _com = Apartment;
+            let temp = tempfile::tempdir().unwrap();
+            let album = temp.path().join("Album");
+            let file = temp.path().join("notes.txt");
+            let dest = temp.path().join("Drop");
+            std::fs::create_dir_all(album.join("empty")).unwrap();
+            std::fs::create_dir(&dest).unwrap();
+            std::fs::write(album.join("page.txt"), b"hello").unwrap();
+            std::fs::write(&file, b"world").unwrap();
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(album.as_os_str()), None).unwrap();
+            let shell: IDataObject = item.BindToHandler(None, &BHID_DataObject).unwrap();
+            let paths = vec![album.clone(), file.clone()];
+            let fldr = FldrDataObject::new(&paths, DROPEFFECT_COPY, Arc::default()).unwrap();
+            let queue: super::super::DndQueue = Default::default();
+            let receiver: IDropTarget = FldrDropTarget {
+                hwnd: Default::default(),
+                scale_factor: 1.,
+                zones: Default::default(),
+                action_queue: queue.clone(),
+                helper: None,
+                last_effect: std::cell::Cell::new(DROPEFFECT_NONE),
+                right_button: Default::default(),
+                source_allowed: std::cell::Cell::new(DROPEFFECT_NONE),
+                active_data: Default::default(),
+                tooltip_guard: Default::default(),
+                description_target: Default::default(),
+            }
+            .into();
+            let drop_copy = |target: &IDropTarget, data: &IDataObject| {
+                let mut effect = DROPEFFECT_COPY;
+                target
+                    .DragEnter(
+                        data,
+                        MK_LBUTTON | MK_CONTROL,
+                        POINTL::default(),
+                        &mut effect,
+                    )
+                    .unwrap();
+                assert!(effect.contains(DROPEFFECT_COPY));
+                target
+                    .Drop(data, MK_CONTROL, POINTL::default(), &mut effect)
+                    .unwrap();
+                effect
+            };
+            assert_eq!(drop_copy(&receiver, &shell), DROPEFFECT_COPY);
+            assert_eq!(drop_copy(&receiver, &fldr), DROPEFFECT_COPY);
+            let events = queue.lock().unwrap();
+            let drops: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    super::super::DndEvent::DropIn(p) => Some((&p.paths, p.ctrl, p.from_self)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                drops,
+                vec![(&vec![album], true, false), (&paths, true, true)]
+            );
+            drop(events);
+            let target: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(dest.as_os_str()), None).unwrap();
+            let target: IDropTarget = target.BindToHandler(None, &BHID_SFUIObject).unwrap();
+            // A Shell-owned transfer may return NONE. Check all bytes,
+            // empty children and retained sources, independent of its hint.
+            let effect = drop_copy(&target, &fldr);
+            assert!(effect == DROPEFFECT_NONE || effect == DROPEFFECT_COPY);
+            for _ in 0..100 {
+                if dest.join("notes.txt").exists() && dest.join("Album/empty").is_dir() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(
+                std::fs::read(dest.join("Album/page.txt")).unwrap(),
+                b"hello"
+            );
+            assert_eq!(std::fs::read(dest.join("notes.txt")).unwrap(), b"world");
+            assert!(dest.join("Album/empty").is_dir());
+            assert_eq!(std::fs::read(file).unwrap(), b"world");
+            assert_eq!(std::fs::read(temp.path().join("Album/page.txt")).unwrap(), b"hello");
+        }
+    }
 }

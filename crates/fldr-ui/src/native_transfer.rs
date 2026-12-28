@@ -1,6 +1,6 @@
 use super::{
     fast_recycle::{self, tree},
-    transfer_sta, NativeTransfer,
+    path_key, transfer_sta, NativeTransfer,
 };
 use fldr_model::{
     app_state::BgResult,
@@ -28,10 +28,6 @@ use windows::{
         Storage::FileSystem::{CreateDirectoryExW, SetFileTime},
     },
 };
-
-pub(super) fn path_key(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").to_uppercase()
-}
 
 fn independent(items: &[NativeTransfer]) -> bool {
     let mut from = HashSet::new();

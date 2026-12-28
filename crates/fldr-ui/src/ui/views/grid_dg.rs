@@ -1750,7 +1750,7 @@ fn is_thumbnailable(entry: &fldr_model::file_entry::FileEntry) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn is_windows_shell_thumbnail_ext(ext: &str) -> bool {
+pub(super) fn is_windows_shell_thumbnail_ext(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),
         "3fr"

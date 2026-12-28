@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fldr_model::ext_model::CommandRef;
+use fldr_model::file_entry::{SortColumn, SortDir};
 use fldr_model::settings::{PcView, ViewMode};
 
 use crate::ui::dg::{motion::RetainedSpring, DgTextInputState};
@@ -44,6 +45,7 @@ pub(crate) struct UiNativeItem {
 
 // Shell command ids are bounded; reserve one local id for the combined group.
 const OPEN_WITH_GROUP: u32 = 0x10000;
+const SORT_GROUP: u32 = 0x10004;
 const VIEW_GROUP: u32 = 0x10001;
 
 const MORE_GROUP: u32 = 0x10002;
@@ -172,7 +174,6 @@ enum FldrCmd {
     OpenTerminal,
     Refresh,
     SelectAll,
-    SortShares,
 }
 
 fn archive_files(paths: &[PathBuf]) -> bool {
@@ -190,7 +191,7 @@ fn archive_files(paths: &[PathBuf]) -> bool {
 
 impl FldrCmd {
     fn allowed_at_server(self, background: bool) -> bool {
-        matches!(self, Self::Refresh | Self::SelectAll | Self::SaveNetworkLocation | Self::SortShares)
+        matches!(self, Self::Refresh | Self::SelectAll | Self::SaveNetworkLocation)
             || if background { self == Self::CopyCurrentPath }
             else { matches!(self, Self::Open | Self::CopyPath) }
     }
@@ -199,7 +200,6 @@ impl FldrCmd {
         match self {
             Self::AddPlace => "Add to Places".into(),
             Self::SaveNetworkLocation => "Save to Network".into(),
-            Self::SortShares => "Sort by Name".into(),
             Self::Park => rust_i18n::t!("file_dock_park").into_owned(),
             Self::DiskCleanup => rust_i18n::t!("cleanup_open").to_string(),
             Self::ProtectFolder => rust_i18n::t!("vault_context_protect").to_string(),
@@ -231,7 +231,6 @@ impl FldrCmd {
         match self {
             Self::AddPlace => Some(FldrIcon::Folder),
             Self::SaveNetworkLocation => Some(FldrIcon::GlobeSimple),
-            Self::SortShares => Some(FldrIcon::ArrowsVertical),
             Self::Park => Some(FldrIcon::TrayArrowDown),
             Self::DiskCleanup => Some(FldrIcon::HardDrive),
             Self::ProtectFolder | Self::UnlockFolder => Some(FldrIcon::Lock),
@@ -260,7 +259,6 @@ impl FldrCmd {
         match self {
             Self::AddPlace => "places.add",
             Self::SaveNetworkLocation => "network.save-location",
-            Self::SortShares => "network.sort-shares",
             Self::Park => "files.park-in-dock",
             Self::DiskCleanup => "disk.cleanup",
             Self::ProtectFolder => "vault.protect",
@@ -290,7 +288,61 @@ impl FldrCmd {
     }
 }
 
-/// Explorer-style "View" submenu entries on the background menu.
+// Match the Details header, including Type's extension ordering.
+const SORT_COLUMNS: [SortColumn; 4] = [
+    SortColumn::Name, SortColumn::Size, SortColumn::Modified, SortColumn::Extension,
+];
+
+fn sort_label(col: &SortColumn) -> String {
+    match col {
+        SortColumn::Name => rust_i18n::t!("column_name").into_owned(),
+        SortColumn::Size => rust_i18n::t!("column_size").into_owned(),
+        SortColumn::Modified => "Date modified".into(),
+        SortColumn::Extension => rust_i18n::t!("column_type").into_owned(),
+        _ => unreachable!("only browser sort columns are offered"),
+    }
+}
+
+// Shared by every normal menu before adding selection-specific commands.
+// A right-drag operation returns its own rows before this point.
+fn browser_controls(
+    expanded: &HashSet<u32>,
+    view: ViewPreset,
+    server: bool,
+    flat_only: bool,
+    current: Option<(&SortColumn, &SortDir)>,
+) -> Vec<CtxRow> {
+    let group = |id, title, disabled| CtxRow::Native {
+        id, title, icon: None, depth: 0, submenu: true,
+        expanded: expanded.contains(&id), disabled, is_default: false,
+    };
+    let mut rows = vec![group(VIEW_GROUP, rust_i18n::t!("ctx_view").to_string(), false)];
+    if expanded.contains(&VIEW_GROUP) {
+        let mut add_view = |preset| rows.push(CtxRow::View {
+            preset, active: view == preset, depth: 1,
+            enabled: !flat_only || !matches!(preset, ViewPreset::Tree | ViewPreset::Columns),
+        });
+        if matches!(view, ViewPreset::Pc(_)) {
+            for mode in PcView::ALL { add_view(ViewPreset::Pc(mode)); }
+        } else {
+            for &preset in VIEW_PRESETS { add_view(preset); }
+        }
+    }
+    let pc = matches!(view, ViewPreset::Pc(_));
+    rows.push(group(SORT_GROUP, "Sort".into(), pc || current.is_none()));
+    if let Some((selected, dir)) = current.filter(|_| expanded.contains(&SORT_GROUP) && !pc) {
+        for column in SORT_COLUMNS {
+            rows.push(CtxRow::Sort {
+                enabled: !server || column == SortColumn::Name,
+                current: (&column == selected).then(|| dir.clone()),
+                column,
+            });
+        }
+    }
+    rows
+}
+
+/// Explorer-style View presets shared by item and background menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewPreset {
     Pc(PcView),
@@ -444,10 +496,16 @@ enum CtxRow {
         app: fldr_core::fs::desktop_apps::DesktopApp,
         depth: u8,
     },
+    Sort {
+        column: SortColumn,
+        current: Option<SortDir>,
+        enabled: bool,
+    },
     View {
         preset: ViewPreset,
         active: bool,
         depth: u8,
+        enabled: bool,
     },
 }
 
@@ -459,7 +517,8 @@ impl CtxRow {
                 | CtxRow::Ext { .. }
                 | CtxRow::Native { disabled: false, .. }
                 | CtxRow::DesktopApp { .. }
-                | CtxRow::View { .. }
+                | CtxRow::Sort { enabled: true, .. }
+                | CtxRow::View { enabled: true, .. }
         )
     }
 }
@@ -805,9 +864,7 @@ impl App {
         let Some(state) = self.ctx_menu.as_ref() else {
             return Vec::new();
         };
-        let is_recycle_bin = self
-            .state
-            .active_tab_data()
+        let is_recycle_bin = self.tab_data_for(state.origin)
             .is_some_and(|t| matches!(t.location, fldr_model::location::Location::RecycleBin));
         #[cfg(windows)]
         if let Some(drop) = &state.right_drop {
@@ -842,7 +899,7 @@ impl App {
             return rows;
         }
 
-        let pc_background = state.background && self.is_pc_pane(self.state.focused_tile);
+        let pc_background = state.background && self.is_pc_pane(state.origin);
         let mut fldr_items = if pc_background {
             &[(FldrCmd::Refresh, true), (FldrCmd::Properties, false)][..]
         } else if state.background {
@@ -852,7 +909,11 @@ impl App {
         } else {
             FLDR_ITEMS
         }.to_vec();
-        let server = self.is_network_server_pane(self.state.focused_tile)
+        // Virtual backgrounds have no filesystem destination for Paste or New.
+        if state.background && state.paths.is_empty() && !pc_background {
+            fldr_items.retain(|(cmd, _)| matches!(cmd, FldrCmd::Refresh | FldrCmd::SelectAll));
+        }
+        let server = self.is_network_server_pane(state.origin)
             || (state.background && state.paths.iter().any(|path|
                 fldr_model::location::network_server_root(path).is_some()));
         let network_items = !state.background && state.paths.iter()
@@ -871,17 +932,17 @@ impl App {
                 (FldrCmd::CopyPath, false),
                 (FldrCmd::Properties, false),
             ];
-            if self.is_pc_pane(self.state.focused_tile) && fldr_core::fs::mounts::list_drives().iter()
+            if self.is_pc_pane(state.origin) && fldr_core::fs::mounts::list_drives().iter()
                 .any(|drive| drive.mount_point == state.paths[0] && drive.is_network) {
                 fldr_items.retain(|(cmd, _)| *cmd != FldrCmd::DiskCleanup);
             }
         }
         fldr_items.retain(|(cmd, _)| match cmd {
-            FldrCmd::CopyPath => !is_recycle_bin && (drive_root || server || network_items || self.state.active_tab_data().is_some_and(|t|
+            FldrCmd::CopyPath => !is_recycle_bin && (drive_root || server || network_items || self.tab_data_for(state.origin).is_some_and(|t|
                 matches!(t.location, fldr_model::location::Location::Directory(_))))
                 && fldr_model::file_presentation::copy_path(&state.paths).is_some(),
             FldrCmd::CopyCurrentPath => server || crate::input::shortcuts::current_path_copy_action(
-                self.state.active_tab_data().map(|tab| &tab.location),
+                self.tab_data_for(state.origin).map(|tab| &tab.location),
             ).is_some(),
             _ => true,
         });
@@ -889,7 +950,7 @@ impl App {
             if state.private {
                 fldr_items = vec![(FldrCmd::UnlockFolder, false)];
             } else if state.folder
-                && self.state.active_tab_data().is_some_and(|t| !t.location.is_archive()) {
+                && self.tab_data_for(state.origin).is_some_and(|t| !t.location.is_archive()) {
                 fldr_items.insert(2, (FldrCmd::ProtectFolder, false));
                 if !fldr_core::vault::live::is_private(&state.paths[0]) {
                     fldr_items.insert(1, (FldrCmd::OpenTerminal, false));
@@ -897,7 +958,7 @@ impl App {
             }
         }
 
-        if !self.state.active_tab_data().is_some_and(|tab| matches!(tab.location, fldr_model::location::Location::Directory(_))) {
+        if !self.tab_data_for(state.origin).is_some_and(|tab| matches!(tab.location, fldr_model::location::Location::Directory(_))) {
             fldr_items.retain(|(cmd, _)| *cmd != FldrCmd::Park);
         }
         if can_add_place && !is_recycle_bin {
@@ -907,13 +968,12 @@ impl App {
         if server || network_items {
             fldr_items.retain(|(cmd, _)| cmd.allowed_at_server(state.background));
             if server {
-                fldr_items.push((FldrCmd::SortShares, false));
                 if !state.background {
                     fldr_items.push((FldrCmd::Refresh, false));
                 }
             }
         }
-        if self.state.active_tab_data().is_some_and(|t| t.location.is_archive()) {
+        if self.tab_data_for(state.origin).is_some_and(|t| t.location.is_archive()) {
             fldr_items.retain(|(cmd, _)| matches!(cmd, FldrCmd::Open | FldrCmd::Copy | FldrCmd::Refresh | FldrCmd::SelectAll));
         } else if !state.background && !is_recycle_bin && !server && !network_items
             && state.archives && !can_add_place
@@ -921,31 +981,20 @@ impl App {
         {
             fldr_items.splice(1..1, [(FldrCmd::ExtractHere, false), (FldrCmd::ExtractFolder, true)]);
         }
-        let current_view = self
-            .tab_data_for(state.origin)
-            .map_or(ViewPreset::Details, |tab| ViewPreset::current(&tab.view_mode, tab.thumbnail_size));
-
+        let pane = self.tab_data_for(state.origin);
+        let current_view = if self.is_pc_pane(state.origin) {
+            ViewPreset::Pc(self.state.settings.pc_view)
+        } else {
+            pane.map_or(ViewPreset::Details, |tab| ViewPreset::current(&tab.view_mode, tab.thumbnail_size))
+        };
+        #[cfg(feature = "provider-host")]
+        let flat_only = pane.is_some_and(|tab| matches!(tab.location, fldr_model::location::Location::Remote { .. }));
+        #[cfg(not(feature = "provider-host"))]
+        let flat_only = false;
         let rows = {
-            let mut rows = Vec::new();
-            let view = |rows: &mut Vec<CtxRow>| {
-                let expanded = state.expanded.contains(&VIEW_GROUP);
-                rows.push(CtxRow::Native { id: VIEW_GROUP, title: rust_i18n::t!("ctx_view").to_string(), icon: None,
-                    depth: 0, submenu: true, expanded, disabled: false, is_default: false });
-                if expanded {
-                    if self.is_pc_pane(state.origin) {
-                        for mode in PcView::ALL {
-                            rows.push(CtxRow::View { preset: ViewPreset::Pc(mode),
-                                active: mode == self.state.settings.pc_view, depth: 1 });
-                        }
-                    } else {
-                        for preset in VIEW_PRESETS {
-                            rows.push(CtxRow::View { preset: *preset, active: *preset == current_view, depth: 1 });
-                        }
-                    }
-                }
-                rows.push(CtxRow::Separator);
-            };
-            view(&mut rows);
+            let mut rows = browser_controls(&state.expanded, current_view, server, flat_only,
+                pane.map(|t| (&t.sort_col, &t.sort_dir)));
+            rows.push(CtxRow::Separator);
             for (cmd, sep_after) in &fldr_items {
                 #[cfg(windows)]
                 if *cmd == FldrCmd::PasteShortcut && !self.can_paste_shortcuts() {
@@ -1158,6 +1207,8 @@ impl App {
                     item.label = title.clone().into();
                     item.icon = if matches!(*id, OPEN_WITH_GROUP | CHOOSE_APP) {
                         Some(MenuIcon::Theme(FldrIcon::Grid))
+                    } else if *id == SORT_GROUP {
+                        Some(MenuIcon::Theme(FldrIcon::ArrowsVertical))
                     } else if *id == VIEW_GROUP {
                         Some(MenuIcon::Theme(FldrIcon::Eye))
                     } else {
@@ -1177,7 +1228,17 @@ impl App {
                     item.disabled = *disabled;
                     item.emphasized = *is_default;
                 }
-                CtxRow::View { preset, active, depth } => {
+                CtxRow::Sort { column, current, enabled } => {
+                    item.label = sort_label(column).into();
+                    item.depth = 1;
+                    item.disabled = !enabled;
+                    item.emphasized = current.is_some();
+                    if let Some(dir) = current {
+                        item.shortcut = Some(if *dir == SortDir::Asc { "↑" } else { "↓" }.into());
+                    }
+                }
+                CtxRow::View { preset, active, depth, enabled } => {
+                    item.disabled = !enabled;
                     item.label = if *depth == 0 { format!("{} {}", rust_i18n::t!("ctx_view"), preset.label()) } else { preset.label() }.into();
                     item.icon = Some(MenuIcon::Theme(preset.icon()));
                     item.depth = *depth;
@@ -1487,7 +1548,7 @@ impl App {
                 if expand {
                     m.expanded.insert(*id);
                     // Lazy children: ask the worker if not loaded.
-                    let need = submenu_children_missing(&m.native, *id);
+                    let need = !matches!(*id, VIEW_GROUP | SORT_GROUP) && submenu_children_missing(&m.native, *id);
                     #[cfg(windows)]
                     if need {
                         if let Some(handle) = &self.shell_menu {
@@ -1576,7 +1637,20 @@ impl App {
                 let app = app.clone();
                 self.run_ctx_desktop_app(&app, cx);
             }
-            CtxRow::View { preset, .. } => self.run_ctx_view(*preset, cx),
+            CtxRow::Sort { column, enabled: true, .. } => {
+                let Some(pane) = self.ctx_menu.as_ref().map(|m|m.origin) else {return};
+                self.close_ctx_menu(cx);
+                let Some(tab) = self.tab_data_for(pane) else {return};
+                let dir = if tab.sort_col == *column && tab.sort_dir == SortDir::Asc {
+                    SortDir::Desc
+                } else { SortDir::Asc };
+                self.activate_tab(pane);
+                if self.state.focused_tile != pane { return; }
+                self.process_actions([Action::SetSort { col: column.clone(), dir }]);
+                self.flush_dirty_panes(cx);
+                cx.notify();
+            }
+            CtxRow::View { preset, enabled: true, .. } => self.run_ctx_view(*preset, cx),
             _ => {}
         }
     }
@@ -1585,6 +1659,7 @@ impl App {
         let Some(pane) = self.ctx_menu.as_ref().map(|menu| menu.origin) else { return };
         self.close_ctx_menu(cx);
         if self.tab_data_for(pane).is_none() { return; }
+        self.activate_tab(pane);
         if let ViewPreset::Pc(mode) = preset {
             self.set_pc_view(mode);
             self.notify_all_panes(cx);
@@ -1666,20 +1741,6 @@ impl App {
                     menu_paths
                 };
                 self.bookmark_network_locations(paths);
-            }
-            FldrCmd::SortShares => {
-                use fldr_model::file_entry::{SortColumn, SortDir};
-                if let Some(tab) = self.state.active_tab_data().filter(|tab|
-                    matches!(tab.location, fldr_model::location::Location::NetworkServer(_)))
-                {
-                    let dir = if tab.sort_col == SortColumn::Name && tab.sort_dir == SortDir::Asc {
-                        SortDir::Desc
-                    } else {
-                        SortDir::Asc
-                    };
-                    self.process_actions([Action::SetSort { col: SortColumn::Name, dir }]);
-                    self.flush_dirty_panes(cx);
-                }
             }
             FldrCmd::AddPlace => {
                 let paths = if menu_paths.is_empty() {
@@ -1947,10 +2008,10 @@ impl App {
             cx.notify();
             return;
         }
-        if id == VIEW_GROUP {
+        if matches!(id, VIEW_GROUP | SORT_GROUP) {
             if let Some(menu) = self.ctx_menu.as_mut() {
-                if !menu.expanded.remove(&VIEW_GROUP) {
-                    menu.expanded.insert(VIEW_GROUP);
+                if !menu.expanded.remove(&id) {
+                    menu.expanded.insert(id);
                 }
                 menu.scroll_to_selected = true;
             }
@@ -2102,6 +2163,7 @@ fn ctx_row_height(row: &CtxRow) -> f32 {
         | CtxRow::Ext { .. }
         | CtxRow::Native { .. }
         | CtxRow::DesktopApp { .. }
+        | CtxRow::Sort { .. }
         | CtxRow::View { .. } => 30.0,
     }
 }
@@ -2410,6 +2472,28 @@ fn raw_icon_to_texture(raw: crate::shell_menu::RawIcon) -> Option<Arc<RenderImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_groups_and_available_sort_columns() {
+        let sort = Some((&SortColumn::Name, &SortDir::Desc));
+        for (view, server, count) in [
+            (ViewPreset::Details, false, 4),
+            (ViewPreset::List, true, 1),
+            (ViewPreset::Pc(PcView::Details), false, 0),
+        ] {
+            let rows = browser_controls(&HashSet::from([SORT_GROUP]), view, server, false, sort);
+            assert!(matches!(rows[0], CtxRow::Native { id: VIEW_GROUP, depth: 0, .. }));
+            assert!(matches!(rows[1], CtxRow::Native { id: SORT_GROUP, depth: 0, disabled, .. } if disabled == (count == 0)));
+            assert_eq!(rows[2..].iter().filter(|r| r.selectable()).count(), count);
+            if count > 0 {
+                assert_eq!(rows.len(), 6);
+                assert!(matches!(rows[2], CtxRow::Sort { column: SortColumn::Name, current: Some(SortDir::Desc), .. }));
+            }
+        }
+        let rows = browser_controls(&HashSet::from([VIEW_GROUP]), ViewPreset::List, false, true, sort);
+        assert_eq!(rows.iter().filter(|r| matches!(r, CtxRow::View { active: true, .. })).count(), 1);
+        assert_eq!(rows.iter().filter(|r| !r.selectable()).count(), 2);
+    }
 
     #[cfg(windows)]
     #[test]

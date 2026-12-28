@@ -123,6 +123,26 @@ impl App {
             tools = tools.child(crate::ui::loading_spinner::loading_spinner(muted,
                 !self.state.settings.disable_animations && !cx.reduce_motion()));
         }
+        if let Some((files, folders)) = self.state.tab_states.get(&pane_id)
+            .filter(|s| s.load_state == fldr_model::tab::LoadState::Loading)
+            .and_then(|s| s.branch_progress) {
+            let app = view.clone();
+            tools = tools.child(gpui_component::button::Button::new(
+                SharedString::from(format!("stop-branch-{}", pane_id.0)))
+                .ghost().small().label(format!("{files} files · {folders} folders  ×"))
+                .tooltip("Cancel Flat View and return to this folder")
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    app.update(cx, |this, cx| {
+                        if this.state.tab_states.get(&pane_id).is_some_and(|s| s.branch_progress.is_some())
+                            && this.tab_data_for(pane_id).is_some_and(|t| t.is_branch_view) {
+                            this.process_actions([Action::ToggleBranchView(pane_id)]);
+                            this.notify_pane(pane_id, cx);
+                            cx.notify();
+                        }
+                    });
+                }));
+        }
         if watcher_failed || share_list_failed {
             let app = view.clone();
             tools = tools.child(gpui_component::button::Button::new(
@@ -162,13 +182,22 @@ impl App {
                 && clip.system_sequence == Some(crate::dnd::windows::ole_clipboard::sequence()));
         #[cfg(not(windows))]
         let has_clipboard = self.state.ops.clipboard.as_ref().is_some_and(|clipboard| !clipboard.paths.is_empty());
+        #[cfg(windows)]
+        let device = self.portable_tools(pane_id);
+        #[cfg(windows)]
+        let (device_copy, device_edit, device_write, device_paste, device_delete) =
+            (device.copy, device.rename, device.write, device.paste, device.delete);
+        #[cfg(not(windows))]
+        let (device_copy, device_edit, device_write, device_paste, device_delete) = (false, false, false, false, false);
+        #[cfg(windows)]
+        let has_clipboard = has_clipboard || self.has_portable_clip();
         let actions = vec![
-            ("copy", "toolbar_copy", "files.copy", FldrIcon::Copy, can_copy, Action::Copy(Vec::new()), false),
+            ("copy", "toolbar_copy", "files.copy", FldrIcon::Copy, can_copy || device_copy, Action::Copy(Vec::new()), false),
             ("cut", "toolbar_cut", "files.cut", FldrIcon::Scissors, has_selection, Action::Cut(Vec::new()), false),
-            ("paste", "toolbar_paste", "files.paste", FldrIcon::Clipboard, writable && has_clipboard, Action::Paste { dest: local_dir.clone().unwrap_or_default() }, false),
-            ("rename", "cmd_files_rename_title", "files.rename", FldrIcon::PencilSimple, has_selection, Action::RenameFocused, false),
-            ("delete", "toolbar_delete", "files.trash", FldrIcon::Trash, has_selection, Action::Delete { paths: Vec::new(), to_trash: true }, false),
-            ("new-folder", "cmd_files_create_folder_title", "files.create-folder", FldrIcon::Folder, writable, Action::CreateFolderFocused, false),
+            ("paste", "toolbar_paste", "files.paste", FldrIcon::Clipboard, (writable && has_clipboard) || device_paste, Action::Paste { dest: local_dir.clone().unwrap_or_default() }, false),
+            ("rename", "cmd_files_rename_title", "files.rename", FldrIcon::PencilSimple, has_selection || device_edit, Action::RenameFocused, false),
+            ("delete", "toolbar_delete", "files.trash", FldrIcon::Trash, has_selection || device_delete, Action::Delete { paths: Vec::new(), to_trash: true }, false),
+            ("new-folder", "cmd_files_create_folder_title", "files.create-folder", FldrIcon::Folder, writable || device_write, Action::CreateFolderFocused, false),
             ("new-text-file", "toolbar_new_text", "files.create-text-file", FldrIcon::File, writable, Action::CreateTextFileFocused, false),
             ("properties", "root_properties", "files.properties", FldrIcon::Gear, writable || self.is_pc_pane(pane_id), Action::OpenPropertiesFocused, false),
             ("terminal", "cmd_files_open_terminal_title", "files.open-terminal", FldrIcon::TerminalWindow, terminal_dir.is_some(), Action::OpenTerminal { dir: terminal_dir.clone().unwrap_or_default() }, false),
@@ -221,6 +250,8 @@ impl App {
                     else if id == "terminal" { format!("{tip}\nShift+click: open elevated (UAC)") }
                     else if id == "split" { format!("{tip}\n{}", rust_i18n::t!("toolbar_split_hint")) } else { tip };
                 let enabled = *enabled;
+                #[cfg(windows)]
+                let device_action = id.clone();
                 let action = action.clone();
                 let terminal = id == "terminal";
                 let app = view.clone();
@@ -241,6 +272,8 @@ impl App {
                         if !enabled { return; }
                         app.update(cx, |this, cx| {
                             this.activate_tab(pane_id);
+                            #[cfg(windows)]
+                            if this.portable_tool(pane_id, &device_action, window, cx) {return;}
                             let chosen = match &action {
                                 Action::Copy(_) => Action::Copy(this.selected_paths_for_pane(pane_id)),
                                 Action::Cut(_) => Action::Cut(this.selected_paths_for_pane(pane_id)),
@@ -339,16 +372,28 @@ impl App {
         let is_glass = active_theme.ends_with(" Glass");
         let button_hover = control_hover(fg);
 
-        if let Some(Location::Directory(dir)) = pane_location.as_ref() {
-            let trail = self.tab_data_for(pane_id).and_then(|tab| tab.breadcrumb_trail.as_deref());
-            let mut segments = crate::ui::chrome_dg::path_with_ghost_segments(dir, trail);
+        if let Some(loc @ (Location::Directory(_) | Location::Portable(_))) = pane_location.as_ref() {
+            let mut segments = match loc {
+                Location::Portable(p) => (0..=p.folders.len()).map(|i| {
+                    let path = p.at_depth(i);
+                    crate::ui::chrome_dg::DgCrumbSeg {
+                        label: path.label().to_owned(), location: Location::Portable(path),
+                        parent_dir: None, is_ghost: false,
+                    }
+                }).collect(),
+                Location::Directory(dir) => {
+                    let trail = self.tab_data_for(pane_id).and_then(|tab| tab.breadcrumb_trail.as_deref());
+                    crate::ui::chrome_dg::path_with_ghost_segments(dir, trail)
+                }
+                _ => unreachable!(),
+            };
             #[cfg(windows)]
             segments.insert(0, crate::ui::chrome_dg::DgCrumbSeg {
                 label: String::new(), location: Location::ThisPc, parent_dir: None, is_ghost: false,
             });
             let segments = std::sync::Arc::new(segments);
             let is_bookmarked = self.state.profiles.active().bookmarks.iter()
-                .any(|bookmark| bookmark.path == *dir);
+                .any(|bookmark| Some(bookmark.path.as_path()) == loc.fs_dir());
             let breadcrumb = crate::ui::chrome_dg::DgChromeElement::new(
                 pane_id,
                 view.downgrade(),
@@ -617,19 +662,22 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement) {
+        // WPD rows, their visible projection and selection live in the device
+        // session. Never query a previous directory's filesystem list or cache.
+        let portable = self.is_portable_pane(pane_id);
+
         // Mirror the per-tab toggles into the TabState so its cached filtering
         // (and the counts below) pick them up.
         let (folder_order, show_files, show_folders, is_branch_view) = self
             .tab_data_for(pane_id)
             .map(|td| (td.folder_order, td.show_files, td.show_folders, td.is_branch_view))
             .unwrap_or((fldr_model::pane::FolderOrder::default(), true, true, false));
-        if let Some(ts) = self.state.tab_states.get_mut(&pane_id) {
+        if let Some(ts) = self.state.tab_states.get_mut(&pane_id).filter(|_| !portable) {
             ts.set_visibility(show_files, show_folders);
             ts.is_branch_view = is_branch_view;
             ts.refresh_miller_visibility();
         }
         let remote = self.tab_data_for(pane_id).is_some_and(|d| matches!(d.location, Location::Network(..)));
-        let flat_counts = if remote { self.net.visible_counts(pane_id) } else { self.flat_visible_counts(pane_id) };
 
         let initial = self
             .state
@@ -665,7 +713,19 @@ impl App {
                 needs_refresh = true;
             }
         }
-        if needs_refresh {
+        // Synchronize the input before counting. Projecting only on a change
+        // lets the device renderer and status bar use the same visible rows.
+        #[cfg(windows)]
+        let device_counts = portable.then(|| {
+            self.update_portable_filter(pane_id, cx);
+            self.portable_counts(pane_id)
+        });
+        #[cfg(not(windows))]
+        let device_counts: Option<(fldr_model::tab::VisibleCounts, usize)> = None;
+        let flat_counts = if let Some((counts, _)) = device_counts { counts }
+            else if remote { self.net.visible_counts(pane_id) }
+            else { self.flat_visible_counts(pane_id) };
+        if needs_refresh && !portable {
             self.refresh_search_in_place(pane_id);
         }
 
@@ -674,13 +734,13 @@ impl App {
             .tab_states
             .get_mut(&pane_id)
             .map(|ts| {
-                (
-                    ts.search.active,
-                    ts.search.recursive,
-                    ts.search.status,
-                    ts.visible_indices().len(),
-                    ts.search.error.clone(),
-                )
+                if portable {
+                    (ts.search.active, false, fldr_model::tab::SearchStatus::Ready,
+                        flat_counts.folders_shown + flat_counts.files_shown, None)
+                } else {
+                    (ts.search.active, ts.search.recursive, ts.search.status,
+                        ts.visible_indices().len(), ts.search.error.clone())
+                }
             })
             .unwrap_or_default();
         let filtering = active && !value.trim().is_empty();
@@ -720,36 +780,35 @@ impl App {
         let focused = self.state.focused_tile == pane_id;
 
         // ── Left pill: fuzzy filter (lone magnifier until active) ──
-        let selected = self.context_selection(pane_id);
-        self.sync_context_metadata(pane_id, &selected);
+        let selected = if portable { Default::default() } else { self.context_selection(pane_id) };
+        if !portable { self.sync_context_metadata(pane_id, &selected); }
         let zoom = f32::from(window.rem_size()) / crate::ui::BASE_PX;
         let pane_width = self.pane_layout_bounds.get(&pane_id).map_or(640.0, |bounds| f32::from(bounds.size.width) / zoom);
-        let calculated_size_text = self.folder_size_text(pane_id);
-        let pane_mode = self.tab_data_for(pane_id).map(|tab| tab.view_mode.clone()).unwrap_or_default();
-        let (counts, _listing_elapsed) = self.state.tab_states.get_mut(&pane_id).map(|tab| {
-            tab.refresh_miller_visibility();
-            let counts = if !remote && pane_mode == ViewMode::Miller {
-                tab.miller.columns.get(tab.miller.focused).map_or(Default::default(), |column|
+        let scan_tip = if portable { None } else { self.folder_size_text(pane_id) };
+        let counts = if !portable && !remote && self.tab_data_for(pane_id).is_some_and(|t| t.view_mode == ViewMode::Miller) {
+            self.state.tab_states.get_mut(&pane_id).and_then(|tab| {
+                tab.refresh_miller_visibility();
+                tab.miller.columns.get(tab.miller.focused).map(|column|
                     column.visible_counts(&tab.filter, tab.show_files, tab.show_folders))
-            } else { flat_counts };
-            (counts, tab.listing_elapsed)
-        }).unwrap_or_default();
-        let total = if remote {
-            self.net.selection_total(pane_id)
+            }).unwrap_or_default()
+        } else { flat_counts };
+        let total = if portable { None } else if remote {
+            Some(self.net.selection_total(pane_id))
         } else {
-            self.context_selection_total(pane_id, &selected)
+            Some(self.context_selection_total(pane_id, &selected))
         };
         let status_height = PILL_HEIGHT;
         let placement = crate::ui::status_layout::placement(pane_width, focused);
-        let selection_count = if remote { self.net.selection_count(pane_id) } else { selected.len() };
+        let selection_count = if let Some((_, selected)) = device_counts { selected }
+            else if remote { self.net.selection_count(pane_id) }
+            else { selected.len() };
         let compact_status = pane_width < 480.0 && selection_count > 0;
         let selector_open = self.open_view_selectors.contains(&pane_id);
-        let metadata = self.context_media_details(pane_id, &selected);
-        let size = fldr_core::util::display::format_size_state(total.bytes, total.complete, total.cached);
-        let selection_text = if total.show() {
+        let metadata = if portable { None } else { self.context_media_details(pane_id, &selected) };
+        let selection_text = if let Some(total) = total.filter(|total| total.show()) {
+            let size = fldr_core::util::display::format_size_state(total.bytes, total.complete, total.cached);
             format!("{} ({size})", rust_i18n::t!("info_selection", count = selection_count))
         } else { rust_i18n::t!("info_selection", count = selection_count).into_owned() };
-        let scan_tip = calculated_size_text.clone();
         let inspect = view.clone();
         let native_selection = self.tab_data_for(pane_id).is_some_and(|tab| matches!(tab.location, fldr_model::location::Location::Directory(_)));
         let extension = fldr_model::file_presentation::selected_extension(&selected, native_selection).map(|s| format!(".{s}"));
@@ -757,7 +816,9 @@ impl App {
         // essential text to truncate. Completion cannot alter this width budget.
         let essential_max = (pane_width - placement.right - 8.
             - if extension.is_some() { 108. } else { 0. } - 24.).max(80.);
-        let details_tip = self.context_details(pane_id, &selected).map(|(_, tip)| tip).unwrap_or_default();
+        let details_tip = if portable { String::new() } else {
+            self.context_details(pane_id, &selected).map(|(_, tip)| tip).unwrap_or_default()
+        };
         let file_tip = Some(format!("{} · {}\n{}\n{}",
             rust_i18n::t!("footer_dirs", shown = counts.folders_shown, total = counts.folders_total),
             rust_i18n::t!("footer_files", shown = counts.files_shown, total = counts.files_total),
@@ -835,8 +896,13 @@ impl App {
                     cx.stop_propagation();
                 })
                 .capture_key_down(
-                    cx.listener(move |this, ev: &gpui::KeyDownEvent, _window, cx| {
+                    cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                         let handled = match ev.keystroke.key.as_str() {
+                            #[cfg(windows)]
+                            "enter" | "up" | "down" if portable => {
+                                this.portable_key(ev, false, window, cx);
+                                true
+                            }
                             "escape" => {
                                 this.activate_tab(pane_id);
                                 this.process_actions(vec![Action::CloseSearchInPlace]);
@@ -888,7 +954,7 @@ impl App {
                             .into_any_element()
                     }
                 })
-                .child({
+                .when(!portable, |pill| pill.child({
                     let branch_view_action = view.clone();
                     div()
                         .id(SharedString::from(format!("filter-branch-{}", pane_id.0)))
@@ -917,7 +983,7 @@ impl App {
                                 cx.notify();
                             });
                         })
-                })
+                }))
                 .children(status_text.map(|t| {
                     let tip = error.clone();
                     div()
@@ -1095,6 +1161,11 @@ impl App {
         let split_tip = self.command_shortcut_string("pane.toggle-split").map_or_else(
             || rust_i18n::t!("toolbar_split_hint").into_owned(),
             |keys| format!("{} ({keys})", rust_i18n::t!("toolbar_split_hint")));
+        let visibility_tip = |count: String, visible: String| {
+            if portable { format!("{count}\n{visible}") } else {
+                format!("{count}\n{visible}\n{}", rust_i18n::t!(if self.state.settings.show_hidden { "footer_hidden_included" } else { "footer_hidden_excluded" }))
+            }
+        };
         let controls_pill = h_flex()
             .id(SharedString::from(format!("controls-pill-{}", pane_id.0)))
             .max_w(crate::ui::rem_px((pane_width - 16.).max(60.)))
@@ -1127,9 +1198,8 @@ impl App {
                     FldrIcon::Folder,
                     !show_folders,
                     accent,
-                    format!("{}\n{}\n{}", rust_i18n::t!("footer_dirs", shown = counts.folders_shown, total = counts.folders_total),
-                        rust_i18n::t!(if show_folders { "footer_dirs_visible" } else { "footer_dirs_hidden" }),
-                        rust_i18n::t!(if self.state.settings.show_hidden { "footer_hidden_included" } else { "footer_hidden_excluded" })),
+                    visibility_tip(rust_i18n::t!("footer_dirs", shown = counts.folders_shown, total = counts.folders_total).into_owned(),
+                        rust_i18n::t!(if show_folders { "footer_dirs_visible" } else { "footer_dirs_hidden" }).into_owned()),
                     Action::ToggleShowFolders(pane_id),
                     view.clone(),
                 ))
@@ -1138,9 +1208,8 @@ impl App {
                     FldrIcon::File,
                     !show_files,
                     accent,
-                    format!("{}\n{}\n{}", rust_i18n::t!("footer_files", shown = counts.files_shown, total = counts.files_total),
-                        rust_i18n::t!(if show_files { "footer_files_visible" } else { "footer_files_hidden" }),
-                        rust_i18n::t!(if self.state.settings.show_hidden { "footer_hidden_included" } else { "footer_hidden_excluded" })),
+                    visibility_tip(rust_i18n::t!("footer_files", shown = counts.files_shown, total = counts.files_total).into_owned(),
+                        rust_i18n::t!(if show_files { "footer_files_visible" } else { "footer_files_hidden" }).into_owned()),
                     Action::ToggleShowFiles(pane_id),
                     view.clone(),
                 ))
@@ -1409,6 +1478,7 @@ fn location_icon(location: &Location) -> FldrIcon {
         Location::Directory(_) => FldrIcon::Folder,
         Location::Archive { .. } => FldrIcon::File,
         Location::Tag(_) => FldrIcon::Tag,
+        Location::Portable(_) => FldrIcon::Phone,
         Location::ThisPc => FldrIcon::Monitor,
         Location::RecycleBin => FldrIcon::Trash,
         Location::Network(..) | Location::NetworkServer(_) => FldrIcon::GlobeSimple,
@@ -1429,6 +1499,7 @@ fn location_label(location: &Location) -> SharedString {
             }
         }
         Location::ThisPc => rust_i18n::t!("this_pc").to_string().into(),
+        Location::Portable(p) => p.label().to_owned().into(),
         Location::Network(_,path) => path.as_str().to_owned().into(),
         Location::Tag(_) | Location::RecycleBin | Location::NetworkServer(_) => display.display().to_string().into(),
         #[cfg(feature = "provider-host")]

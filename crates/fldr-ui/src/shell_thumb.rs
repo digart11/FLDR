@@ -660,6 +660,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn portable_shell_associations_return_visible_windows_artwork() {
+        for extension in [None, Some("txt"), Some("jpg")] {
+            let tiers = shell_association_icon_tiers(extension);
+            assert!(tiers.iter().any(|(pixels, w, h)| {
+                *w > 0 && *h > 0 && pixels.len() == w * h * 4
+                    && pixels.chunks_exact(4).any(|pixel| pixel[3] != 0)
+            }), "Missing Shell artwork for {extension:?}");
+        }
+    }
+
+    #[test]
     fn test_shell_thumbnail_video() {
         let video = Path::new(r"C:\Users\example\Videos\2025-06-30 11-20-28.mp4");
         if !video.exists() {
@@ -894,6 +905,28 @@ fn cloud_overlay_artwork(
 /// Grid-only native file icons: keep the visible artwork at its source resolution.
 /// The three tiers correspond to the Windows 32, 48 and jumbo image lists.
 pub(crate) fn shell_grid_icon_tiers(path: &Path) -> Vec<(Vec<u8>, usize, usize)> {
+    if fldr_core::vault::live::is_private(path) || fldr_core::fs::preview::is_cloud_placeholder(path) {
+        return Vec::new();
+    }
+    image_list_tiers(path.as_os_str(), None)
+}
+
+/// Ask for the registered file type or a generic folder. No device object
+/// names, paths or parsing names go to the Shell.
+pub(crate) fn shell_association_icon_tiers(extension: Option<&str>) -> Vec<(Vec<u8>, usize, usize)> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    let (name, attributes) = match extension {
+        None => ("folder".to_owned(), FILE_ATTRIBUTE_DIRECTORY),
+        Some("") => ("file".to_owned(), FILE_ATTRIBUTE_NORMAL),
+        Some(ext) => (format!("file.{ext}"), FILE_ATTRIBUTE_NORMAL),
+    };
+    image_list_tiers(std::ffi::OsStr::new(&name), Some(attributes))
+}
+
+fn image_list_tiers(
+    name: &std::ffi::OsStr,
+    attributes: Option<windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES>,
+) -> Vec<(Vec<u8>, usize, usize)> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::MAX_PATH;
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -904,25 +937,24 @@ pub(crate) fn shell_grid_icon_tiers(path: &Path) -> Vec<(Vec<u8>, usize, usize)>
         SHGFI_SYSICONINDEX, SHGFI_PIDL, SHGetImageList, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
-    fn extract(path: &Path) -> Option<Vec<(Vec<u8>, usize, usize)>> {
-        if fldr_core::vault::live::is_private(path) || fldr_core::fs::preview::is_cloud_placeholder(path) {
-            return None;
-        }
+    let extract = || -> Option<Vec<(Vec<u8>, usize, usize)>> {
         ensure_com_init();
-        let wide: Vec<u16> = path.as_os_str().encode_wide()
+        let wide: Vec<u16> = name.encode_wide()
             .map(|c| if c == 47 { 92 } else { c }).chain(std::iter::once(0)).collect();
         unsafe {
             let mut info = SHFILEINFOW::default();
             let mut flags = SHGFI_SYSICONINDEX;
             let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
             let mut argument = PCWSTR(wide.as_ptr());
-            if wide.len() > MAX_PATH as usize {
+            if attributes.is_some() {
+                flags |= windows::Win32::UI::Shell::SHGFI_USEFILEATTRIBUTES;
+            } else if wide.len() > MAX_PATH as usize {
                 SHParseDisplayName(argument, None, &mut pidl, 0, None).ok()?;
                 if pidl.is_null() { return None; }
                 argument = PCWSTR(pidl.cast());
                 flags |= SHGFI_PIDL;
             }
-            let result = SHGetFileInfoW(argument, FILE_FLAGS_AND_ATTRIBUTES(0),
+            let result = SHGetFileInfoW(argument, attributes.unwrap_or(FILE_FLAGS_AND_ATTRIBUTES(0)),
                 Some(&mut info), size_of::<SHFILEINFOW>() as u32, flags);
             if !pidl.is_null() { CoTaskMemFree(Some(pidl.cast())); }
             if !info.hIcon.0.is_null() { let _ = DestroyIcon(info.hIcon); }
@@ -969,8 +1001,8 @@ pub(crate) fn shell_grid_icon_tiers(path: &Path) -> Vec<(Vec<u8>, usize, usize)>
             }
             Some(tiers)
         }
-    }
-    extract(path).unwrap_or_default()
+    };
+    extract().unwrap_or_default()
 }
 
 fn shell_overlay_index(path: &Path) -> Option<u8> {

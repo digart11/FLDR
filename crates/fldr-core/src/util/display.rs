@@ -53,58 +53,71 @@ pub fn format_size_state(bytes: u64, complete: bool, cached: bool) -> String {
 }
 
 pub fn format_date(t: SystemTime) -> String {
-    use std::time::UNIX_EPOCH;
-    let secs = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let (y, mo, d, h, mi) = unix_to_ymdhm(secs);
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")
+    #[cfg(windows)]
+    if let Some(text) = shell_date(t) {
+        return text;
+    }
+    chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string()
 }
 
-fn unix_to_ymdhm(secs: u64) -> (u32, u32, u32, u32, u32) {
-    // Simple calendar calculation (no external dep)
-    let mut days = (secs / 86400) as u32;
-    let time_of_day = (secs % 86400) as u32;
-    let h = time_of_day / 3600;
-    let mi = (time_of_day % 3600) / 60;
+/// Pass the original UTC instant to Shell. It applies the user's regional
+/// settings and the offset for that date without opening a file or a COM store.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn shell_date(t: SystemTime) -> Option<String> {
+    use std::time::{Duration, UNIX_EPOCH};
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::UI::Shell::{
+        SHFormatDateTimeW, FDTF_NOAUTOREADINGORDER, FDTF_SHORTDATE, FDTF_SHORTTIME,
+    };
 
-    let mut year = 1970u32;
-    loop {
-        let days_in_year = if is_leap(year) { 366 } else { 365 };
-        if days < days_in_year {
-            break;
-        }
-        days -= days_in_year;
-        year += 1;
-    }
-
-    let leap = is_leap(year);
-    let month_days: [u32; 12] = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let mut month = 1u32;
-    for &md in &month_days {
-        if days < md {
-            break;
-        }
-        days -= md;
-        month += 1;
-    }
-
-    (year, month, days + 1, h, mi)
+    // FILETIME counts 100 ns ticks from 1601, including dates before 1970.
+    let epoch = UNIX_EPOCH.checked_sub(Duration::from_secs(11_644_473_600))?;
+    let ticks = u64::try_from(t.duration_since(epoch).ok()?.as_nanos() / 100).ok()?;
+    let filetime = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut flags = FDTF_SHORTDATE | FDTF_SHORTTIME | FDTF_NOAUTOREADINGORDER;
+    let mut buffer = [0u16; 256];
+    // SAFETY: both inputs are live for the call and the binding supplies the
+    // size of the writable UTF-16 slice. The returned count excludes the NUL.
+    let len = unsafe { SHFormatDateTimeW(&filetime, Some(&mut flags), &mut buffer) };
+    (len > 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
 }
 
-const fn is_leap(y: u32) -> bool {
-    y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400))
+#[cfg(all(test, windows))]
+mod date_tests {
+    use super::*;
+    use std::fs::{File, FileTimes};
+
+    #[test]
+    fn modified_dates_match_windows_shell_properties() {
+        let root = tempfile::tempdir().unwrap();
+        // UTC instants on either side of midnight, both US DST changes, and
+        // a historical date before the 2007 rule change. Use the host's zone.
+        for (index, stamp) in [
+            "2024-01-01T03:00:00Z", "2024-07-01T03:59:00Z",
+            "2024-03-10T06:59:00Z", "2024-03-10T07:00:00Z",
+            "2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z",
+            "2006-03-20T12:00:00Z",
+        ].iter().enumerate() {
+            let time = SystemTime::from(chrono::DateTime::parse_from_rfc3339(stamp).unwrap());
+            let path = root.path().join(format!("{index}.txt"));
+            File::create(&path).unwrap().set_times(FileTimes::new().set_modified(time)).unwrap();
+            let actual = path.metadata().unwrap().modified().unwrap();
+            let (_, _, shell) = fldr_win_space::metadata::named_properties(&path)
+                .into_iter().find(|(key, _, _)| key == "System.DateModified").unwrap();
+            let visible = |s: &str| s.replace(['\u{200e}', '\u{200f}'], "");
+            assert_eq!(visible(&format_date(actual)), visible(&shell), "{stamp}");
+            assert_eq!(actual, time);
+        }
+    }
+
+    #[test]
+    fn dates_before_unix_epoch_are_not_clamped() {
+        let epoch = std::time::UNIX_EPOCH;
+        let earlier = format_date(epoch - std::time::Duration::from_secs(86_400));
+        assert!(!earlier.is_empty());
+        assert_ne!(earlier, format_date(epoch));
+    }
 }
 
 /// Check if a path is hidden (name starts with '.').

@@ -20,6 +20,8 @@ pub mod drop_target;
 pub mod ole_clipboard;
 mod drop_description;
 pub(crate) mod drag_image;
+#[cfg(test)]
+mod outbound_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,6 +53,8 @@ pub enum DndEvent {
     DragLeave,
     /// Something was dropped onto a FLDR window.
     DropIn(DropPayload),
+    /// The device target at release. Check it against the live pane before dispatch.
+    PortableCopy { path: fldr_model::location::PortablePath, paths: Vec<PathBuf>, x: f32, y: f32 },
     NetworkCopy { id: fldr_model::network::ConnectionId, path: fldr_model::network::RemotePath, paths:Vec<PathBuf> },
     RightDropMenuOpened {
         paths: Vec<PathBuf>,
@@ -430,6 +434,12 @@ fn push_event(queue: Option<&DndQueue>, event: DndEvent) {
     }
 }
 
+// Let the destination choose the default from the volumes and modifier keys.
+// Right drag uses the same capabilities, with a different initiating button.
+fn filesystem_drag_effects() -> DROPEFFECT {
+    DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+}
+
 /// Convenience: start a drag and handle the "delete source on move" logic.
 ///
 /// After `DoDragDrop`, if the target reported a MOVE, a [`DndEvent::DragOutMoved`]
@@ -437,10 +447,8 @@ fn push_event(queue: Option<&DndQueue>, event: DndEvent) {
 /// target always reports COPY — see `drop_target.rs` — so a FLDR→FLDR move
 /// never reaches this path and can't double-delete).
 fn start_drag_and_handle(hwnd_raw: isize, paths: Vec<PathBuf>, queue: Option<&DndQueue>, right_button: bool) {
-    let mut allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE;
-    if right_button { allowed |= DROPEFFECT_LINK; }
     let paths = Arc::new(paths);
-    let effect = start_drag_real(hwnd_raw, paths.clone(), allowed, right_button);
+    let effect = start_drag_real(hwnd_raw, paths.clone(), filesystem_drag_effects(), right_button);
 
     if effect == DROPEFFECT_MOVE {
         push_event(

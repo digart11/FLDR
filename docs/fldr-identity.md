@@ -4,7 +4,7 @@ The launcher package is `fldr`. Its binary target remains `FLDR`. The eight othe
 
 ## Version
 
-`[workspace.package].version` in the root Cargo manifest supplies the application, core, model and UI versions. The other tools keep their independent versions. The CLI, About information, crash reports and Windows resource compiler use the same version. `FLDR_RELEASE_VERSION` takes precedence over the legacy `ATLAS_RELEASE_VERSION` build override. FLDR 1.4.0 has Windows version 1.4.0.0 and no prerelease flag.
+`[workspace.package].version` in the root Cargo manifest supplies the application, core, model and UI versions. The other tools keep their independent versions. The CLI, About information, crash reports and Windows resource compiler use the same version. `FLDR_RELEASE_VERSION` takes precedence over the legacy `ATLAS_RELEASE_VERSION` build override. FLDR 1.5.0 has Windows version 1.5.0.0 and no prerelease flag.
 
 ## Compatibility decisions
 

@@ -92,6 +92,7 @@ windows = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # windows-core is a direct dep because the #[implement] macro generates code
@@ -100,6 +101,7 @@ windows-core = "0.61"
 # Raw window handle — exposes HWND via gpui's HasWindowHandle impl.
 # Version 0.6 matches the one gpui already depends on.
 raw-window-handle = "0.6"
+tempfile = "3"
 
 [lints]
 workspace = true

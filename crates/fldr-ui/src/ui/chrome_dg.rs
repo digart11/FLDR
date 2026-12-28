@@ -246,7 +246,7 @@ impl Element for DgChromeElement {
         let show_back = total_w >= 65.0 * zoom;
         let show_forward = total_w >= 110.0 * zoom;
         let show_up = total_w >= 160.0 * zoom;
-        let show_bookmark = total_w >= 220.0 * zoom;
+        let show_bookmark = total_w >= 220.0 * zoom && !self.segments.iter().any(|s| matches!(s.location, Location::Portable(_)));
 
         let mut candidate_buttons = Vec::with_capacity(4);
         if show_back {

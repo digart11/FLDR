@@ -33,7 +33,7 @@ impl TabDropGeometry {
         self.slots
             .iter()
             .find(|(_, slot)| x < slot.x + slot.w * 0.5)
-            .map_or(self.count, |(index, _)| *index)
+            .map_or_else(|| self.slots.last().map_or(self.count, |(i, _)| i + 1), |(index, _)| *index)
     }
 }
 
@@ -109,6 +109,7 @@ fn tab_hover_targets(
     geoms: &[TabGeom],
     bounds: Bounds<Pixels>,
     mask: Bounds<Pixels>,
+    zoom: f32,
 ) -> Vec<DragHoverTarget> {
     let mut order: Vec<_> = (0..tabs.len()).collect();
     // The drag-hover broker searches targets in reverse paint order.
@@ -116,11 +117,12 @@ fn tab_hover_targets(
     order.into_iter().map(|i| (&tabs[i], &geoms[i]))
         .filter(|(tab, geom)| geom.visible && tab.closing.is_none())
         .filter_map(|(tab, geom)| {
-            let bounds = geom.tab.to_bounds(bounds.origin).intersect(&bounds).intersect(&mask);
+            let full = geom.tab.to_bounds(bounds.origin);
+            let bounds = full.intersect(&bounds).intersect(&mask);
             (bounds.size.width > px(0.0) && bounds.size.height > px(0.0)).then(|| DragHoverTarget {
                 id: DragHoverId::Tab(tab.pane_id),
                 bounds,
-                kind: DragHoverKind::Nav,
+                kind: DragHoverKind::Tab { full, radius: px(crate::ui::tab_shape::RADIUS * zoom) },
                 command: DragHoverCommand::Process(Action::FocusTab(tab.pane_id)),
                 // The destination is resolved from the live tab at drop time.
                 drop_command: None,
@@ -129,12 +131,17 @@ fn tab_hover_targets(
         .collect()
 }
 
-fn paint_polygon(window: &mut Window, origin: gpui::Point<Pixels>, points: &[crate::ui::tab_shape::Point], color: Hsla) {
-    if points.len() < 3 { return; }
+// Tessellate adjacent pieces together so their shared edges are internal.
+fn paint_material(window: &mut Window, origin: gpui::Point<Pixels>,
+    pieces: &[Vec<crate::ui::tab_shape::Point>], color: Hsla) {
+    if pieces.is_empty() { return; }
     let mut path = gpui::PathBuilder::fill();
-    path.move_to(origin + point(px(points[0].0), px(points[0].1)));
-    for p in &points[1..] { path.line_to(origin + point(px(p.0), px(p.1))); }
-    path.close();
+    for points in pieces {
+        if points.len() < 3 { continue; }
+        path.move_to(origin + point(px(points[0].0), px(points[0].1)));
+        for p in &points[1..] { path.line_to(origin + point(px(p.0), px(p.1))); }
+        path.close();
+    }
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }
 
@@ -266,8 +273,8 @@ impl Element for TabsBarElement {
         self.font_size = chrome_font_size_tabs(window, self.windows_theme);
         let strip_h = if self.windows_theme { 46.0 } else { 40.0 } * zoom;
         let tab_h = if self.windows_theme { 38.0 } else { 30.0 } * zoom;
-        let tab_min = 160.0 * zoom;
-        let tab_max = 160.0 * zoom;
+        let tab_width = crate::ui::tab_shape::WIDTH * zoom;
+        let overlap = crate::ui::tab_shape::OVERLAP * zoom;
         let gap = 2.0 * zoom;
         let close_sz = if self.windows_theme { 22.0 } else { 18.0 } * zoom;
         let pad_x = 8.0 * zoom;
@@ -284,11 +291,11 @@ impl Element for TabsBarElement {
         let show_add = crate::ui::tab_overflow::add_button_fits(f32::from(bounds.size.width), pad_x, new_sz, gap);
         let avail = (f32::from(bounds.size.width) - pad_x * 2.0 - if show_add { new_sz + gap } else { 0. }).max(0.0);
 
-        let overflow = self.tabs.len() as f32 * (tab_min + gap) - gap > avail;
+        let overflow = self.tabs.len() as f32 * (tab_width - overlap) + overlap > avail;
         let show_pagers = overflow && crate::ui::tab_overflow::pagers_fit(avail, new_sz, gap, zoom);
         let nav_space = if show_pagers { 2.0 * (new_sz + gap) } else { 0.0 };
         let tab_area = (avail - nav_space).max(1.0);
-        let page_size = ((tab_area + gap) / (tab_min + gap)).floor().max(1.0) as usize;
+        let page_size = crate::ui::tab_shape::page_size(tab_area, zoom);
         let page = window.use_keyed_state("tabs-overflow-page", cx, |_, _| (0usize, None::<TabId>, 0usize));
         let first = page.update(cx, |state, _| {
             let active = self.tabs.iter().position(|tab| tab.is_active).unwrap_or(0);
@@ -299,7 +306,7 @@ impl Element for TabsBarElement {
             state.0
         });
         let visible_tabs: Vec<_> = (0..self.tabs.len()).map(|i| i >= first && i < first + page_size).collect();
-        let scale = (tab_area / tab_min).min(1.0);
+        let scale = (tab_area / tab_width).min(1.0);
         let y0 = (strip_h - tab_h) * 0.5;
         let mut slicer = RectCut::new(pad_x + nav_space, y0, tab_area, tab_h);
         let mut geoms = Vec::with_capacity(self.tabs.len());
@@ -330,17 +337,12 @@ impl Element for TabsBarElement {
                 }
                 1.0 - crate::ui::motion::ease_out_quart(t)
             });
-            let tw = tab_min * scale * openness;
-            let mut tab_slot = slicer.cut_left(tw.min(slicer.w.max(0.0)));
-            let advance = tab_slot.w + gap * openness;
-            // The active surface reaches the content edge; label/close geometry stays stable.
+            // The feet overlap, but the outer width includes them. Only a
+            // viewport narrower than one tab limits its visible slot.
+            let advance = (tab_width - overlap) * openness;
+            let mut tab_slot = slicer.cut_left(advance);
+            tab_slot.w = tab_width.min(tab_area) * openness;
             if tab.is_active { tab_slot.h = strip_h - y0; }
-            slicer.cut_left(gap * openness);
-
-            // The logical stride remains stable for paging and reorder. Only the
-            // silhouette grows into its neighbor; content retains safe insets.
-            tab_slot.w = (tab_slot.w + 10.0 * zoom * openness).min(
-                (pad_x + nav_space + tab_area - tab_slot.x).max(0.0));
             let mut tab_cut = RectCut::new(tab_slot.x, tab_slot.y, tab_slot.w, tab_slot.h);
             tab_cut.pad(pad_in * scale.max(0.5), 0.0);
 
@@ -398,7 +400,7 @@ impl Element for TabsBarElement {
                 .collect(),
             count: self.tabs.len(),
         });
-        let viewport = [f32::from(bounds.size.width), tab_max, zoom];
+        let viewport = [f32::from(bounds.size.width), tab_width, zoom];
         let now = std::time::Instant::now();
         let motion = window.use_keyed_state("tabs-neighbor-motion", cx, |_, _| {
             crate::ui::dg::motion::RowMotion::<TabId>::new(0, viewport)
@@ -450,7 +452,7 @@ impl Element for TabsBarElement {
         let previous = show_pagers.then(|| Slot::new(pad_x, y0, new_sz, tab_h));
         let next = show_pagers.then(|| Slot::new(pad_x + new_sz + gap, y0, new_sz, tab_h));
 
-        let targets = tab_hover_targets(&self.tabs, &geoms, bounds, window.content_mask().bounds);
+        let targets = tab_hover_targets(&self.tabs, &geoms, bounds, window.content_mask().bounds, zoom);
         // Native caption hit testing must stop at real controls, just as it did
         // for the old tab chips. During DnD the strip's parent owns the drop, so
         // these foreground hitboxes must not hide that parent's hitbox.
@@ -515,12 +517,15 @@ impl Element for TabsBarElement {
         let mlx = f32::from(mouse.x - origin.x);
         let mly = f32::from(mouse.y - origin.y);
         let zoom = f32::from(window.rem_size()) / crate::ui::BASE_PX;
-        let shape = |g: &TabGeom| crate::ui::tab_shape::polygon(g.tab.x, g.tab.y, g.tab.w, g.tab.h, 5. * zoom);
+        let shape = |g: &TabGeom| crate::ui::tab_shape::polygon(
+            g.tab.x, g.tab.y, g.tab.w, g.tab.h, crate::ui::tab_shape::RADIUS * zoom,
+        );
+        let hit_shapes: Vec<_> = prepaint.geoms.iter().map(shape).collect();
         let mut hit_order: Vec<_> = (0..tabs.len()).collect();
         hit_order.sort_by_key(|i| (!tabs[*i].is_active, std::cmp::Reverse(*i)));
         let hover_i = hit_order.iter().copied().find(|i| prepaint.geoms[*i].visible
             && tabs[*i].closing.is_none()
-            && crate::ui::tab_shape::contains(&shape(&prepaint.geoms[*i]), (mlx,mly)));
+            && crate::ui::tab_shape::contains(&hit_shapes[*i], (mlx,mly)));
         let hover_state = window.use_keyed_state("fileop-tab-hover", cx, |_, _|
             std::collections::HashMap::<TabId, (f32, std::time::Instant)>::new());
         let now = std::time::Instant::now();
@@ -557,17 +562,17 @@ impl Element for TabsBarElement {
             // not just the active tab, so overlap never changes material density.
             let mut paint_order: Vec<_> = (0..tabs.len()).filter(|i| prepaint.geoms[*i].visible).collect();
             paint_order.sort_by_key(|index| tabs[*index].is_active);
-            let silhouettes: Vec<_> = paint_order.iter().map(|i| shape(&prepaint.geoms[*i])).collect();
+            let silhouettes: Vec<_> = paint_order.iter().map(|i| hit_shapes[*i].clone()).collect();
             let bar = vec![(0.,0.), (f32::from(bounds.size.width),0.),
                 (f32::from(bounds.size.width),strip_h), (0.,strip_h)];
-            let (bar_pieces, tab_pieces) = crate::ui::tab_shape::partition(bar, &silhouettes);
-            for piece in bar_pieces { paint_polygon(window, origin, &piece, self.bar_bg); }
-            let active = paint_order.iter().position(|&i| tabs[i].is_active)
-                .map(|layer| silhouettes[layer].as_slice());
+            let partition = crate::ui::tab_shape::partition(bar, &silhouettes);
+            paint_material(window, origin, &partition.bar, self.bar_bg);
+            let active_layer = paint_order.iter().position(|&i| tabs[i].is_active);
+            let active = active_layer.map(|layer| silhouettes[layer].as_slice());
             let line_h = 1.0 / window.scale_factor();
 
             // Paint background tabs first and the active surface last. Pointer
-            // priority uses the reverse order with the same angled silhouette.
+            // priority uses the reverse order with the same curved silhouette.
             for (layer, i) in paint_order.into_iter().enumerate() {
                 let tab = &tabs[i];
                 let g = &prepaint.geoms[i];
@@ -591,7 +596,7 @@ impl Element for TabsBarElement {
                         };
                         // Material density is stable during open/close/overflow fades;
                         // geometry still animates and content keeps its opacity below.
-                        for piece in &tab_pieces[layer] { paint_polygon(window, origin, piece, material); }
+                        paint_material(window, origin, &partition.tabs[layer], material);
                         let icon_opacity = g.opacity * if tab.is_active { 1.0 } else { 0.65 };
                         window.with_element_opacity(Some(icon_opacity), |window| {
                             // Active state is conveyed by the connected navigation material.
@@ -697,7 +702,11 @@ impl Element for TabsBarElement {
                 );
             }
 
-            // Stroke once outside all per-tab clips, after every material coat.
+            // All exposed inactive edges share one faint stroke. Only the
+            // active contour joins the full-width navigation baseline.
+            crate::ui::window_chrome::paint_inactive_tab_outlines(
+                window, bounds, partition.inactive_contours(active_layer), self.outline,
+            );
             crate::ui::window_chrome::paint_tab_outline(window, bounds, active, self.outline);
 
             if prepaint.new_btn.w > 0. {
@@ -757,7 +766,7 @@ impl Element for TabsBarElement {
             let tabs_hit = tabs.clone();
             let active_for_new = self.active;
             let hits = Arc::new(hits);
-            let hit_shapes: Vec<_> = prepaint.geoms.iter().map(shape).collect();
+
             let hit_view = app_entity.clone();
             let press = window.use_keyed_state("tab-drag-press", cx, |_, _| {
                 None::<(gpui::Point<Pixels>, TabId, gpui::Point<Pixels>)>
@@ -993,7 +1002,7 @@ mod tests {
         ];
         let bounds = Bounds::new(point(px(400.0), px(120.0)), size(px(200.0), px(34.0)));
         let mask = Bounds::new(point(px(450.0), px(120.0)), size(px(100.0), px(34.0)));
-        let targets = tab_hover_targets(&tabs, &geoms, bounds, mask);
+        let targets = tab_hover_targets(&tabs, &geoms, bounds, mask, 1.);
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[1].id, DragHoverId::Tab(TileId(1)));
         assert_eq!(targets[1].bounds, Bounds::new(point(px(450.0), px(124.0)), size(px(60.0), px(26.0))));
@@ -1001,6 +1010,19 @@ mod tests {
         assert_eq!(targets[0].bounds, Bounds::new(point(px(520.0), px(124.0)), size(px(30.0), px(26.0))));
         assert!(matches!(targets[0].command, DragHoverCommand::Process(Action::FocusTab(TileId(5)))));
         assert!(targets.iter().all(|target| target.drop_command.is_none()));
+    }
+
+    #[test]
+    fn end_of_overflow_page_is_not_end_of_all_tabs() {
+        use crate::ui::tab_shape::{OVERLAP, WIDTH};
+        let page = TabDropGeometry {count: 10, slots: vec![
+            (2, Slot::new(0.,0.,WIDTH,30.)), (3, Slot::new(WIDTH - OVERLAP,0.,WIDTH,30.))]};
+        assert_eq!(page.boundary_at(89.),2);
+        assert_eq!(page.boundary_at(100.),3);
+        assert_eq!(page.boundary_at(180.),3);
+        assert_eq!(page.boundary_at(264.),3);
+        assert_eq!(page.boundary_at(265.),4);
+        assert_eq!(page.boundary_at(350.),4);
     }
 
     #[test]

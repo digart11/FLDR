@@ -46,7 +46,7 @@ pub fn normalize_wsl_location_path(location: &mut fldr_model::location::Location
         fldr_model::location::Location::Archive { archive, .. } => {
             *archive = normalize_wsl_unc_path(std::mem::take(archive));
         }
-        fldr_model::location::Location::Network(..) | fldr_model::location::Location::Tag(_) | fldr_model::location::Location::RecycleBin
+        fldr_model::location::Location::Portable(_) | fldr_model::location::Location::Network(..) | fldr_model::location::Location::Tag(_) | fldr_model::location::Location::RecycleBin
         | fldr_model::location::Location::ThisPc | fldr_model::location::Location::NetworkServer(_) => {}
         #[cfg(feature = "provider-host")]
         fldr_model::location::Location::Remote { .. } => {}

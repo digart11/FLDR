@@ -649,6 +649,35 @@ pub enum Dispatch {
 }
 
 /// The local intent precedes submission. After any ambiguous Submit, only query or cancel.
+// Transfer.v2 can retire a watched folder and then fail before subsequent
+// items on a different drive. Choose one owner for the whole batch *before*
+// submission. Never fall back on a partial or ambiguous manager reply.
+fn shell_directory_move(moving: bool, sources: &[PathBuf], dest: &Path) -> bool {
+    let drive = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => Some(d.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    };
+    moving && drive(dest).is_some_and(|d| sources.iter().any(|src| {
+        drive(src).is_some_and(|s| s != d) && src.is_dir()
+    }))
+}
+
+#[test]
+fn manager_keeps_copies_and_same_drive_directory_moves() {
+    let root = std::env::temp_dir();
+    let drive = root.to_string_lossy().as_bytes()[0].to_ascii_uppercase();
+    let other = if drive == b'C' { Path::new(r"D:\") } else { Path::new(r"C:\") };
+    let sources = vec![std::env::current_exe().unwrap(), root.clone()];
+    assert!(shell_directory_move(true, &sources, other));
+    assert!(!shell_directory_move(false, &sources, other));
+    assert!(!shell_directory_move(true, &sources, &root));
+    assert!(!shell_directory_move(true, &sources[..1], other));
+    assert!(!shell_directory_move(true, &sources, Path::new(r"\\server\share")));
+}
+
 pub fn dispatch(root: &Path, sources: Vec<PathBuf>, directory: PathBuf, moving: bool, stop: &AtomicBool) -> Dispatch {
     let mut mappings = HashMap::new();
     let mut expand = |path: PathBuf| match path.components().next() {
@@ -668,7 +697,8 @@ pub fn dispatch(root: &Path, sources: Vec<PathBuf>, directory: PathBuf, moving: 
     let mut ordinary_parents = HashMap::new();
     if !(1..=MAX_ITEMS).contains(&sources.len())
         || !sources.iter().all(|source| eligible_path(source, false, &mut ordinary_parents))
-        || !eligible_path(&directory, true, &mut ordinary_parents) {
+        || !eligible_path(&directory, true, &mut ordinary_parents)
+        || shell_directory_move(moving, &sources, &directory) {
         return Dispatch::Native;
     }
     let Some(sources) = sources.iter().map(|source| canonical_transfer_path(source)).collect::<Option<Vec<_>>>() else {

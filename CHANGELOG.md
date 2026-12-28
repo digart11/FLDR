@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.5.0]
+
+### Tabs and navigation
+
+- Added curved tabs with a 190-pixel logical width, overlapping edges and a continuous outline into the toolbar. Updated hit testing, paging and tab reordering for the new shape.
+- Removed the parent row at drive roots. Up navigation still reaches This PC.
+- Added View and Sort to file-browser context menus for backgrounds and selections. Each command targets the pane where the menu opened.
+- Display file dates and times using Windows local settings, including dates before 1970.
+
+### Flat View
+
+- Show one early preview and update the file count immediately. Report file and folder counts as scanning continues. Cancel returns to the current folder. Superseded listings stop and cannot replace a newer result.
+- Removed repeated copying and sorting of the growing list. On a local 50,000-file test tree, median enumeration time across three development-build runs fell from 5,654 ms to 130 ms. This measures scanning and sorting, excluding window rendering.
+
+### Clipboard and transfers
+
+- Route local moves that include a folder on another drive through Windows Shell before dispatch. This avoids partial moves observed with Copy Manager while the source folder was open in FLDR.
+- Preserve nested and empty folders in virtual drops and reject incomplete streams. Prefer real paths when the source also provides virtual file descriptions.
+- Verify the FLDR source marker before treating a Windows Shell drag as internal.
+- Let Windows choose the default action for Explorer drops and offer shortcuts where supported. Show native progress for Shell jobs and avoid marking interrupted folder transfers complete.
+
+### Portable devices on Windows
+
+- Added a Windows Portable Devices browser under This PC. Storage and folders use device object IDs and stay separate from drive paths.
+- Added file and folder uploads and downloads with progress and cancellation. Transfers keep the original. Uploads read the destination back for comparison, and downloads check the reported length before saving without overwriting existing files.
+- Added new folders, rename, confirmed deletion of files and empty folders, device thumbnails on request and Quick View for supported files up to 128 MiB.
+- Run device discovery on a dedicated thread and exclude filesystem-backed devices already represented as drives.
+
+- Select files by dragging a rectangle in Details or Grid. Review the count before permanent deletion. FLDR verifies each result and reports individual failures.
+- Follow sustained phone copies in a native Windows dialog and cancel from the dialog or pane.
+
 ## [1.4.0]
 
 Changes since the public 1.2.0 release.

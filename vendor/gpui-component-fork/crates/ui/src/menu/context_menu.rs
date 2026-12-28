@@ -310,10 +310,14 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
                                 // Set up the subscription for dismiss handling
                                 let _subscription = window.subscribe(&menu, cx, {
-                                    let shared_state = shared_state.clone();
+                                    // The state owns both the menu and this subscription.
+                                    // A strong callback would retain the pane after close.
+                                    let shared_state = Rc::downgrade(&shared_state);
                                     move |_, _: &DismissEvent, window, _cx| {
-                                        shared_state.borrow_mut().open = false;
-                                        window.refresh();
+                                        if let Some(state) = shared_state.upgrade() {
+                                            state.borrow_mut().open = false;
+                                            window.refresh();
+                                        }
                                     }
                                 });
 

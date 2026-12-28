@@ -50,6 +50,12 @@ impl ThumbnailCache {
 
     fn retire(&self, state: &ThumbState) {
         let ThumbState::Ready(image) = state else { return };
+        self.retire_image(image);
+    }
+
+    /// Register an image for release once its owners and cached scenes let go.
+    /// A device thumbnail can register here at creation without a filesystem key.
+    pub(crate) fn retire_image(&self, image: &Arc<RenderImage>) {
         let mut retired = self.retired.borrow_mut();
         for frame_index in 0..image.frame_count() {
             retired.push((Arc::downgrade(image), RenderImageParams { image_id: image.id, frame_index }));
@@ -114,6 +120,23 @@ impl ThumbnailCache {
 mod tests {
     use super::{Cache, ThumbState, ThumbnailCache};
     use crate::ui::inspector::rgba_to_render_image;
+
+    #[test]
+    fn portable_thumbnail_retires_without_a_filesystem_key() {
+        let cache = ThumbnailCache::new(1);
+        let image = rgba_to_render_image(&[0; 4], 1, 1).unwrap();
+        let id = image.id;
+        cache.retire_image(&image);
+        cache.release_retired(|_| panic!("still owned by the device pane"));
+        drop(image);
+        let mut released = Vec::new();
+        cache.release_retired(|frame| {
+            released.push((frame.image_id, frame.frame_index));
+            true
+        });
+        assert_eq!(released, vec![(id, 0)]);
+        cache.release_retired(|_| panic!("duplicate release"));
+    }
 
     #[test]
     fn retired_thumbnails_protect_live_owners_and_cached_scenes() {

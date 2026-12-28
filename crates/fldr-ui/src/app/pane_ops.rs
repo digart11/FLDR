@@ -244,6 +244,8 @@ impl App {
         for id in dead {
             self.restored_tabs.cancel(id);
             self.net.clear_tab(id);
+        #[cfg(windows)]
+        self.portable.close(id);
             self.state.tab_states.remove(&id);
             self.file_filter_projections.remove(&id);
             self.watchers.remove(&id);
@@ -1050,9 +1052,12 @@ impl App {
         }
         self.restored_tabs.cancel(pane_id);
         self.net.clear_tab(pane_id);
+        #[cfg(windows)]
+        self.portable.close(pane_id);
         self.state.tab_states.remove(&pane_id);
         self.file_filter_projections.remove(&pane_id);
         self.space_lens.remove(&pane_id);
+        self.pc_panes.remove(&pane_id);
         self.watchers.remove(&pane_id);
         self.moved_watchers.remove(&pane_id);
         self.state.clear_preview(pane_id);

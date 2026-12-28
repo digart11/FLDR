@@ -58,7 +58,9 @@ def cargo_notices(package: dict) -> list[Path]:
     # Multi-crate git/workspace repos commonly keep the license at their root.
     if not files and ((package.get("source", "") or "").startswith("git+") or directory.is_relative_to(ROOT)):
         for parent in directory.parents:
-            if parent == ROOT.parent or parent.name in {"checkouts", "src"}:
+            # A local checkout may itself be named src. Inspect its notices
+            # before stopping at the workspace boundary.
+            if parent == ROOT.parent or (parent != ROOT and parent.name in {"checkouts", "src"}):
                 break
             files = own_notices(parent)
             if files:

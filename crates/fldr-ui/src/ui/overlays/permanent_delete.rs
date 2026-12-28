@@ -69,7 +69,7 @@ impl PermanentDelete {
 
 // Use a complete left click. Ignore a release from the menu, the second
 // click of a double-click and keyboard-generated clicks on key-up.
-fn fresh_click(event: &ClickEvent) -> bool {
+pub(crate) fn fresh_click(event: &ClickEvent) -> bool {
     match event {
         ClickEvent::Mouse(click) => {
             click.down.button == MouseButton::Left

@@ -1334,7 +1334,7 @@ Source: https://github.com/rust-lang/flate2-rs
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 Notice: LICENSE-MIT — 1b7402ea003f3186c7365a26343794193828b67f2650bdbb75d5a4f588e56c7d
 
-fldr 1.4.0 [cargo; windows-release]
+fldr 1.5.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1348,7 +1348,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2
 
-fldr-core 1.4.0 [cargo; windows-release]
+fldr-core 1.5.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1362,7 +1362,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2
 
-fldr-model 1.4.0 [cargo; windows-release]
+fldr-model 1.5.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1383,7 +1383,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2
 
-fldr-ui 1.4.0 [cargo; windows-release]
+fldr-ui 1.5.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.

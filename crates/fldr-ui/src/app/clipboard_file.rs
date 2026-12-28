@@ -3,7 +3,7 @@ use crate::dnd::windows::ole_clipboard as clip;
 use fldr_model::app_state::BgResult;
 use std::{io::{self, Write}, path::{Path, PathBuf}};
 
-pub(super) fn public_path(path: &Path) -> bool {
+pub(crate) fn public_path(path: &Path) -> bool {
     path.is_absolute() && !fldr_model::location::is_network_root(path)
         && !fldr_core::vault::is_private_path(path)
         && !fldr_core::vault::live::is_private(path)
@@ -21,6 +21,9 @@ impl App {
             return false;
         }
         let seq = clip::sequence();
+        if seq == 0 || self.has_portable_clip() || self.net.has_clip_at(seq) {
+            return false;
+        }
         if let Some(paths) = self.local_clipboard_paths(seq) {
             return !paths.is_empty() && paths.iter().all(|p| public_path(p));
         }

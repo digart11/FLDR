@@ -112,9 +112,6 @@ fn parent_entry_is_navigation_for_all_three_file_views() {
 fn filesystem_roots_ascend_to_virtual_locations_which_have_no_parent_entry() {
     #[cfg(windows)]
     for (path, expected) in [
-        (r"C:\", "This PC"),
-        (r"D:\", "This PC"),
-        (r"\\?\C:\", "This PC"),
         (r"\\server\share\", r"\\server"),
         (r"\\?\UNC\server\share\", r"\\server"),
     ] {
@@ -123,6 +120,14 @@ fn filesystem_roots_ascend_to_virtual_locations_which_have_no_parent_entry() {
             Some(PathBuf::from(expected)),
             "{path}"
         );
+    }
+    #[cfg(windows)]
+    for drive in [r"C:\", r"D:\", r"E:\", r"Z:\", r"\\?\C:\"] {
+        let loc=Location::Directory(drive.into());
+        assert!(matches!(loc.ascend(),Some(Location::ThisPc)));
+        for mode in [ViewMode::List,ViewMode::Details] {
+            assert_eq!(navigation::parent_path(&loc,&mode),None);
+        }
     }
     for root in [Location::ThisPc, Location::NetworkServer("server".into())] {
         assert_eq!(navigation::parent_path(&root, &ViewMode::Details), None);

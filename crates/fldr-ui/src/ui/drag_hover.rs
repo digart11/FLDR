@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::input::action::Action;
 use crate::ui::edge_autoscroll;
 use fldr_model::layout_tree::TileId;
-use fldr_model::location::Location;
+use fldr_model::location::{Location, PortablePath};
 use fldr_model::tag_cache::TagId;
 use gpui::prelude::*;
 use gpui::{
@@ -60,6 +60,7 @@ pub(crate) enum DragHoverDropCommand {
     RejectArchive,
     RejectNetworkServer,
     UploadTo(fldr_model::network::ConnectionId, fldr_model::network::RemotePath),
+    PortableUpload(PortablePath),
 }
 
 #[cfg(windows)]
@@ -89,6 +90,7 @@ impl NativeDropSnapshot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DragHoverKind {
     Nav,
+    Tab { full: gpui::Bounds<gpui::Pixels>, radius: gpui::Pixels },
     Folder,
 }
 
@@ -316,9 +318,16 @@ impl App {
                 if matches!(tab.location, Location::NetworkServer(_)) {
                     return;
                 }
-                let location = folder_location(&tab.location, path);
-                target.drop_command = Some(location_drop_command(&location));
-                target.command = DragHoverCommand::Process(Action::NavigateLocation { tab: *pane, location });
+                if let Location::Portable(parent) = &tab.location {
+                    // Device row IDs are labels, never local paths.
+                    let Some(DragHoverDropCommand::PortableUpload(child)) = &target.drop_command else { return };
+                    if !portable_child(parent, child) { return; }
+                } else {
+                    if matches!(target.drop_command, Some(DragHoverDropCommand::PortableUpload(_))) { return; }
+                    let location = folder_location(&tab.location, path);
+                    target.drop_command = Some(location_drop_command(&location));
+                    target.command = DragHoverCommand::Process(Action::NavigateLocation { tab: *pane, location });
+                }
             }
         }
         if let Some(existing) = self
@@ -459,7 +468,7 @@ impl App {
         }
         let delay = match (&target.id, target.kind) {
             (DragHoverId::Tab(_), _) => TAB_HOVER_DELAY,
-            (_, DragHoverKind::Nav) => NAV_HOVER_DELAY,
+            (_, DragHoverKind::Nav | DragHoverKind::Tab { .. }) => NAV_HOVER_DELAY,
             (_, DragHoverKind::Folder) => FOLDER_HOVER_DELAY,
         };
         let entered = self.drag_hover.entered_at.unwrap_or(now);
@@ -560,10 +569,13 @@ impl App {
             .filter(|zones| zones.drag_active)
             .map(|zones| {
                 let right_intent = zones.right_drop_selection.as_ref().map(|selection| {
-                    let eligible = zones.hover_snapshot.as_ref()
+                    let Some(command) = zones.hover_snapshot.as_ref()
                         .and_then(|snapshot| snapshot.command_at(f32::from(pos.x), f32::from(pos.y)))
-                        .is_some_and(|command| selection.choices(&command).any());
-                    if eligible { DropIntent::ChooseAction } else { DropIntent::Blocked }
+                    else { return DropIntent::Blocked };
+                    if !selection.choices(&command).any() { return DropIntent::Blocked; }
+                    if matches!(command, DragHoverDropCommand::PortableUpload(_)) {
+                        if zones.shift { DropIntent::Blocked } else { DropIntent::Copy }
+                    } else { DropIntent::ChooseAction }
                 });
                 let paths = if right_intent.is_some() { Vec::new() } else { zones.paths.clone() };
                 (paths, zones.ctrl, zones.shift, right_intent)
@@ -817,7 +829,12 @@ impl App {
         let Some(dnd) = &self.dnd else { return; };
         if !dnd.zones.lock().or_else(fldr_model::sync::recover).ok().is_some_and(|zones| zones.drag_active) { return; }
         let tabs = self.pending_drag_hover_targets.iter().filter_map(|target| {
-            let DragHoverId::Tab(id) = target.id else { return None; };
+            let id = match target.id {
+                DragHoverId::Tab(id) => id,
+                DragHoverId::Folder(id, _) | DragHoverId::Column(id, _)
+                    if matches!(target.drop_command, Some(DragHoverDropCommand::PortableUpload(_))) => id,
+                _ => return None,
+            };
             self.tab_drop_command(id).map(|command| (id, command))
         }).collect();
         let panes = self.pane_view_bounds.iter().chain(self.pane_layout_bounds.iter())
@@ -838,7 +855,7 @@ impl App {
     pub(crate) fn folder_drop_command(&self, pane: TileId, path: &std::path::Path) -> DragHoverDropCommand {
         self.tab_data_for(pane).map_or_else(
             || DragHoverDropCommand::TransferTo(path.to_path_buf()),
-            |tab| if matches!(tab.location, Location::NetworkServer(_)) {
+            |tab| if matches!(tab.location, Location::NetworkServer(_) | Location::Portable(_)) {
                 location_drop_command(&tab.location)
             } else {
                 location_drop_command(&folder_location(&tab.location, path))
@@ -849,6 +866,29 @@ impl App {
     pub(crate) fn active_drag_hover_drop_command(&self) -> Option<DragHoverDropCommand> {
         let pos = self.drag_hover.cursor?;
         self.drag_hover_drop_command_at(f32::from(pos.x), f32::from(pos.y))
+    }
+
+    /// A GPUI drag originating on a device never publishes Shell paths. Resolve
+    /// the receiving pane again at release, including a folder row under the mouse.
+    #[cfg(windows)]
+    pub(crate) fn portable_local_destination(
+        &self,
+        pane: TileId,
+        pos: gpui::Point<gpui::Pixels>,
+    ) -> Option<PathBuf> {
+        if !self.pane_accepts_visible_drop(pane) { return None; }
+        let root = self.tab_data_for(pane)?.location.fs_dir()?;
+        let target = hover_target_at(&self.pending_drag_hover_targets, pos, self.dropzone_bounds,
+            self.sidebar_scroll_region.as_ref().map(|(bounds, _)| *bounds));
+        let dest = match target {
+            Some(DragHoverTarget {
+                id: DragHoverId::Folder(owner, _) | DragHoverId::Column(owner, _),
+                drop_command: Some(DragHoverDropCommand::TransferTo(path)), ..
+            }) if *owner == pane && path.starts_with(root) => path.as_path(),
+            None if !self.dropzone_bounds.is_some_and(|b| contains(b, pos)) => root,
+            _ => return None,
+        };
+        portable_local_path(dest).then(|| dest.to_path_buf())
     }
 
     pub(crate) fn pane_drop_dest_at(&self, x: f32, y: f32) -> Option<PathBuf> {
@@ -967,6 +1007,12 @@ impl App {
             DragHoverDropCommand::RejectNetworkServer => {}
             DragHoverDropCommand::UploadTo(..) => {
                 self.toast_error("Use native file drop for network uploads".into());
+            }
+            DragHoverDropCommand::PortableUpload(path) => {
+                #[cfg(windows)]
+                self.portable_upload(&path, paths);
+                #[cfg(not(windows))]
+                let _ = path;
             }
         }
         // Staged references are consumed by completion, never by submission.
@@ -1284,9 +1330,15 @@ fn hover_target_at(
         return None;
     }
     let visible_hit = |target: &&DragHoverTarget| {
-        contains(target.bounds, pos)
-            && (!matches!(target.id, DragHoverId::Sidebar(_))
-                || sidebar_viewport.is_none_or(|bounds| contains(bounds, pos)))
+        if !contains(target.bounds, pos) { return false; }
+        if let DragHoverKind::Tab { full, radius } = target.kind {
+            // Use the original (unclipped) contour, after the cheap viewport test.
+            let p = super::tab_shape::polygon(full.left().into(), full.top().into(),
+                full.size.width.into(), full.size.height.into(), radius.into());
+            return super::tab_shape::contains(&p,(pos.x.into(),pos.y.into()));
+        }
+        !matches!(target.id, DragHoverId::Sidebar(_))
+            || sidebar_viewport.is_none_or(|bounds| contains(bounds, pos))
     };
     // A cached/scrolled body row can retain bounds overlapping the tab strip.
     // The tab under the cursor owns the drop before any underlying row.
@@ -1333,8 +1385,18 @@ fn resolve_drop_command(
     target: &DragHoverTarget,
     tab_command: impl FnOnce(TileId) -> Option<DragHoverDropCommand>,
 ) -> Option<DragHoverDropCommand> {
-    match target.id {
-        DragHoverId::Tab(tab) => tab_command(tab),
+    match (&target.id, &target.drop_command) {
+        (DragHoverId::Tab(tab), _) => tab_command(*tab),
+        (DragHoverId::Folder(tab, _) | DragHoverId::Column(tab, _),
+            Some(DragHoverDropCommand::PortableUpload(child))) => {
+            if matches!(tab_command(*tab), Some(DragHoverDropCommand::PortableUpload(parent))
+                if portable_child(&parent, child)) {
+                target.drop_command.clone()
+            } else {
+                // Stale device rows must not fall through to a local pane.
+                Some(DragHoverDropCommand::RejectNetworkServer)
+            }
+        }
         _ => target.drop_command.clone(),
     }
 }
@@ -1422,6 +1484,11 @@ impl RightDropSelection {
 
     pub(crate) fn choices(&self, command: &DragHoverDropCommand) -> RightDropChoices {
     use windows::Win32::System::Ole::{DROPEFFECT_LINK, DROPEFFECT_MOVE};
+    if let DragHoverDropCommand::PortableUpload(path) = command {
+        let copy = !path.device.is_empty() && !path.folders.is_empty()
+            && self.sources.iter().all(|p| p.file_name().is_some() && portable_local_path(p));
+        return RightDropChoices { copy, ..Default::default() };
+    }
     if matches!(command, DragHoverDropCommand::UploadTo(..)) {
         return RightDropChoices { copy: true, ..Default::default() };
     }
@@ -1481,10 +1548,37 @@ pub(crate) fn right_drop_sources_valid(paths: &[PathBuf]) -> bool {
     })
 }
 
+fn portable_child(parent: &PortablePath, child: &PortablePath) -> bool {
+    parent.device == child.device && child.folders.len() == parent.folders.len() + 1
+        && child.folders.starts_with(&parent.folders)
+}
+
+#[cfg(windows)]
+pub(crate) fn portable_local_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && !path.components().any(|c| c == Component::ParentDir)
+        && !fldr_core::vault::is_private_path(path)
+        && !fldr_core::vault::live::is_private(path)
+        && !fldr_core::fs::paths::is_recycle_bin_path(path)
+}
+
+pub(crate) fn portable_upload_allowed(path: &PortablePath, paths: &[PathBuf], shift: bool) -> bool {
+    #[cfg(windows)]
+    {
+        !shift && !path.device.is_empty() && !path.folders.is_empty() && !paths.is_empty()
+            && paths.iter().all(|p| p.file_name().is_some() && portable_local_path(p))
+    }
+    #[cfg(not(windows))]
+    { let _ = (path, paths, shift); false }
+}
+
 pub(crate) fn drop_is_structurally_blocked(command: &DragHoverDropCommand, paths: &[PathBuf], ctrl: bool, shift: bool) -> bool {
     paths.iter().any(|path| fldr_model::location::is_network_root(path))
         || matches!(command, DragHoverDropCommand::RejectNetworkServer)
-        || (matches!(command, DragHoverDropCommand::TransferTo(_))
+        || (matches!(command, DragHoverDropCommand::TransferTo(_) | DragHoverDropCommand::PortableUpload(_))
             && drop_intent(command, paths, ctrl, shift) == DropIntent::Blocked)
 }
 
@@ -1510,6 +1604,9 @@ fn drop_intent(command: &DragHoverDropCommand, paths: &[PathBuf], ctrl: bool, sh
             } else if effect.is_move() { DropIntent::Move } else { DropIntent::Copy }
         }
         DragHoverDropCommand::UploadTo(..) => DropIntent::Copy,
+        DragHoverDropCommand::PortableUpload(path) => {
+            if portable_upload_allowed(path, paths, shift) { DropIntent::Copy } else { DropIntent::Blocked }
+        }
         DragHoverDropCommand::TrashPaths => DropIntent::Trash,
         DragHoverDropCommand::AssignTag(_) => DropIntent::Tag,
         DragHoverDropCommand::AddBookmarks | DragHoverDropCommand::InsertBookmarks(_) => DropIntent::Bookmark,
@@ -1566,6 +1663,7 @@ pub(crate) fn location_drop_command(location: &Location) -> DragHoverDropCommand
         Location::RecycleBin => DragHoverDropCommand::TrashPaths,
         Location::Archive { .. } => DragHoverDropCommand::RejectArchive,
         Location::Network(id, path) => DragHoverDropCommand::UploadTo(id.clone(), path.clone()),
+        Location::Portable(path) => DragHoverDropCommand::PortableUpload(path.clone()),
         Location::ThisPc | Location::NetworkServer(_) => DragHoverDropCommand::RejectNetworkServer,
         #[cfg(feature = "provider-host")]
         Location::Remote { id, path } => DragHoverDropCommand::TransferTo(crate::app::cloud::remote_sentinel(id, path)),
@@ -1772,6 +1870,18 @@ mod tests {
     }
 
     #[test]
+    fn curved_tabs_reject_empty_shoulders_before_drop() {
+        let mut tab = tab_target(TileId(1), "folder".into());
+        tab.kind = DragHoverKind::Tab { full: tab.bounds, radius: px(9.) };
+        let targets = [tab];
+        let hit = |x, y| hover_target_at(&targets, point(px(x), px(y)), None, None).is_some();
+        assert!(!hit(2., 1.));
+        assert!(!hit(2., 30.));
+        assert!(hit(6., 35.9));
+        assert!(hit(120., 5.));
+    }
+
+    #[test]
     fn idle_renders_keep_cached_tabs_and_remove_closed_tabs_and_rows() {
         let live = TileId(1);
         let mut targets = vec![
@@ -1812,6 +1922,34 @@ mod tests {
         assert_eq!(targets[0].id, DragHoverId::Tab(pane));
         retain_visible_drop_targets(&mut targets, |_| false, |_| false, false, false, false);
         assert!(targets.is_empty());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn portable_upload_rechecks_the_device_and_parent_before_using_a_cached_row() {
+        let pane = TileId(7);
+        let child = PortablePath {
+            device: "device-b".into(), name: "Phone".into(),
+            folders: vec!["Storage".into(), "Photos".into()],
+        };
+        let parent = child.at_depth(1);
+        let mut row = sidebar_row("Photos", rect(30., 20.));
+        row.id = DragHoverId::Folder(pane, "Photos".into());
+        row.drop_command = Some(DragHoverDropCommand::PortableUpload(child.clone()));
+        let mut snapshot = NativeDropSnapshot {
+            targets: vec![row], dropzone: None, sidebar: None,
+            tabs: [(pane, DragHoverDropCommand::PortableUpload(parent.clone()))].into(),
+            panes: vec![(rect(0., 200.), DragHoverDropCommand::TransferTo(r"C:\other".into()))],
+        };
+        assert!(matches!(snapshot.command_at(5., 40.), Some(DragHoverDropCommand::PortableUpload(path)) if path == child));
+        for stale in [
+            Location::Portable(PortablePath { device: "device-a".into(), ..parent.clone() }),
+            Location::Portable(PortablePath { folders: vec!["SD".into()], ..parent }),
+            Location::Directory(r"C:\other".into()),
+        ] {
+            snapshot.tabs.insert(pane, location_drop_command(&stale));
+            assert!(matches!(snapshot.command_at(5., 40.), Some(DragHoverDropCommand::RejectNetworkServer)));
+        }
     }
 
     #[test]

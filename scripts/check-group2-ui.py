@@ -27,7 +27,9 @@ class Group2Wiring(unittest.TestCase):
         self.assertNotIn('border_color(accent.opacity(if drag_over', text)
     def test_tabs_keep_width_and_have_explicit_overflow(self):
         text = src(UI + "ui/views/tabs_bar_element.rs")
-        for marker in ["let tab_min = 160.0 * zoom", "TabHit::PreviousPage", "TabHit::NextPage", "tab_overflow::page_start", "shape_text_truncated", "TabHit::Close", "commit_tab_reorder"]:
+        self.assertIn("const WIDTH: f32 = 190.", src(UI + "ui/tab_shape.rs"))
+        for marker in ["tab_shape::WIDTH * zoom", "tab_shape::OVERLAP * zoom",
+                       "tab_shape::page_size(tab_area, zoom)", "TabHit::PreviousPage", "TabHit::NextPage", "tab_overflow::page_start", "shape_text_truncated", "TabHit::Close", "commit_tab_reorder"]:
             if marker == "commit_tab_reorder":
                 self.assertIn(marker, src(UI + "ui/dock/render.rs"))
             else:
@@ -39,7 +41,9 @@ class Group2Wiring(unittest.TestCase):
         self.assertIn("tab_shape::contains(&hit_shapes", text)
         self.assertIn("let material = if tab.is_active { active_bg }", text)
         self.assertIn("address_policy::inactive_reduction(weight)", text)
-        self.assertIn("paint_polygon(window, origin, piece, material)", text)
+        self.assertIn("paint_material(window, origin, &partition.tabs[layer], material)", text)
+        self.assertIn("partition.inactive_contours(active_layer)", text)
+        self.assertLess(text.index("paint_inactive_tab_outlines("), text.index("paint_tab_outline("))
     def test_commands_use_existing_actions_and_check_selection_destination_and_clipboard(self):
         text = src(UI + "ui/chrome.rs")
         for action in ["NavigateBack", "NavigateForward", "NavigateUp", "Copy", "Cut", "Paste", "Delete", "CreateFolderFocused", "CreateTextFileFocused", "OpenPropertiesFocused", "OpenTerminal"]:
@@ -117,6 +121,31 @@ class Group2Wiring(unittest.TestCase):
         controls = src(UI + "ui/settings_palette/mod.rs")
         self.assertIn('id: "detail-column-separators"', controls)
         self.assertIn('id: "detail-separator-strength"', controls)
+    def test_device_delete_intercepts_bound_escape_before_general_cleanup(self):
+        root = src(UI + "ui/root.rs").split("_: &crate::CloseOverlays,", 1)[1]
+        self.assertLess(root.index("this.dismiss_portable_delete("),
+                        root.index("this.process_actions(vec![Action::CloseOverlays])"))
+        pane = src(UI + "ui/views/portable.rs")
+        dismiss = pane.split("fn dismiss_portable_delete(", 1)[1].split("fn portable_key(", 1)[0]
+        for guard in ["focused_tile", "modal_overlay_active()", "portable_path(t)",
+                      "Some(Edit::Delete(_))", "Command::Dismiss"]:
+            self.assertIn(guard, dismiss)
+        self.assertNotIn("Command::Confirm", dismiss)
+        confirm = pane.split('Button::new("confirm-device-delete")', 1)[1].split("let panel =", 1)[0]
+        for guard in ["w.is_window_active()", "fresh_delete_click(event)",
+                      "Arc::ptr_eq(&expected, current)", "portable_command(t, ConfirmDelete,"]:
+            self.assertIn(guard, confirm)
+        snapshot = pane.split("impl DeleteSelection {", 1)[1].split("struct PortableTools", 1)[0]
+        for guard in ["Arc::ptr_eq(&self.epoch, epoch)", "indices.len() == selection.selected.len()",
+                      ".all(|i| selection.selected.contains(i))"]:
+            self.assertIn(guard, snapshot)
+        submit = pane.split("ConfirmDelete => {", 1)[1].split("Confirm => {", 1)[0]
+        for guard in ["b.cancel.is_some()", "b.jobs.retired()", "!snapshot.current(&b.epoch, &b.selection)",
+                      "b.edit = None", "Request::Delete(items)"]:
+            self.assertIn(guard, submit)
+        self.assertEqual(pane.count("Request::Delete(items)"), 1)
+        self.assertIn("Edit::Delete(_) => return", pane)
+        self.assertIn('"enter" if !matches!(edit, Edit::Delete(_))', pane)
     def test_icon_spacing_changes_label_and_retains_existing_range(self):
         for locale in ["en.yml", "en-US.yml"]:
             self.assertIn('settings_grid_spacing: "Icon Spacing"', src("crates/fldr-ui/locales/" + locale))

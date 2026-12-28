@@ -5,6 +5,7 @@ use fldr_model::clamp::ClampLenient;
 use crate::app::{App, RubberTarget};
 use crate::input::action::Action;
 use crate::ui::edge_autoscroll;
+use crate::ui::view_selector_policy::PORTABLE_MODES;
 use fldr_model::layout_tree::Tile;
 use fldr_model::pane::TabId;
 use fldr_model::settings::ViewMode;
@@ -18,6 +19,8 @@ use gpui_component::{ActiveTheme, WindowExt};
 use std::time::Instant;
 
 mod selection_geometry;
+#[cfg(windows)]
+pub(crate) use selection_geometry::row_span;
 
 pub(crate) fn system_drag_threshold(scale: f32) -> (f32, f32) {
     #[cfg(windows)]
@@ -106,7 +109,14 @@ impl App {
         }
     }
 
+    pub(crate) fn is_portable_pane(&self, pane: TabId) -> bool {
+        self.tab_data_for(pane)
+            .is_some_and(|t| matches!(t.location, fldr_model::location::Location::Portable(_)))
+    }
+
     pub(crate) fn set_pane_view_mode(&mut self, pane_id: TabId, mode: ViewMode) -> bool {
+        let portable = self.is_portable_pane(pane_id);
+        if portable && !PORTABLE_MODES.contains(&mode) { return false; }
         if self.is_pc_pane(pane_id) {
             use fldr_model::settings::PcView;
             let pc = match mode {
@@ -125,7 +135,9 @@ impl App {
             self.toast_error(rust_i18n::t!("cloud_flat_views_only").into_owned());
             return false;
         }
-        if self.tab_data_for(pane_id).is_some_and(|pane| pane.view_mode != mode) {
+        // Portable selection is indexed against the live device session. It
+        // stays in place across view changes and has no paths to restore.
+        if !portable && self.tab_data_for(pane_id).is_some_and(|pane| pane.view_mode != mode) {
             self.capture_view_selection(pane_id);
         }
         let mut folder_pref_write = None;
@@ -163,7 +175,7 @@ impl App {
     pub(crate) fn set_pane_grid_thumbnail_size(&mut self, pane_id: TabId, thumbnail_size: f32) -> bool {
         if self.is_pc_pane(pane_id) { return self.set_pane_view_mode(pane_id, ViewMode::Grid); }
         let mode_changed = self.tab_data_for(pane_id).is_some_and(|pane| pane.view_mode != ViewMode::Grid);
-        if mode_changed {
+        if mode_changed && !self.is_portable_pane(pane_id) {
             self.capture_view_selection(pane_id);
         }
         let thumbnail_size = thumbnail_size.clamp(64.0, 384.0);
@@ -206,6 +218,7 @@ impl App {
     /// Show `mode` in the focused pane without persisting a folder preference.
     pub(crate) fn preview_pane_view(&mut self, mode: ViewMode) {
         let pane_id = self.state.focused_tile;
+        if self.is_portable_pane(pane_id) && !PORTABLE_MODES.contains(&mode) { return; }
         #[cfg(feature = "provider-host")]
         if matches!(mode, ViewMode::Tree | ViewMode::Miller)
             && self.tab_data_for(pane_id).is_some_and(|pane| matches!(pane.location, fldr_model::location::Location::Remote { .. })) {
@@ -260,7 +273,9 @@ impl App {
     }
 
     fn reload_flat_entries_if_needed(&mut self, pane_id: TabId, mode: &ViewMode) {
-        if *mode == ViewMode::Miller || self.is_network_server_pane(pane_id) {
+        // Empty filesystem entries are expected for WPD. In particular, a
+        // grid size change must never issue another device listing.
+        if *mode == ViewMode::Miller || self.is_network_server_pane(pane_id) || self.is_portable_pane(pane_id) {
             return;
         }
         let needs_load = self
@@ -293,8 +308,20 @@ impl App {
         }
     }
 
+    /// Remote and portable views use a vertical uniform list in every mode.
+    /// Filesystem hit models can still refer to the previous location in this tab.
+    fn rubber_uses_uniform_list(&self, pane: TabId) -> bool {
+        #[cfg(windows)]
+        if self.tab_data_for(pane).is_some_and(|t| matches!(t.location, fldr_model::location::Location::Portable(_))) {
+            return true;
+        }
+        self.net.listed(pane)
+    }
+
     fn rubber_pane_bounds(&self, pane: TabId) -> Option<gpui::Bounds<gpui::Pixels>> {
-        if self.net.listed(pane){return self.scroll_handles.get(&pane).map(|h|h.0.borrow().base_handle.bounds());}
+        if self.rubber_uses_uniform_list(pane) {
+            return self.scroll_handles.get(&pane).map(|h| h.0.borrow().base_handle.bounds());
+        }
         // Details records the actual rows viewport. The generic pane bounds also
         // include breadcrumb/header chrome, which shifts the marquee's content
         // coordinates by that chrome height and selects the wrong rows.
@@ -663,11 +690,10 @@ impl App {
             return;
         }
 
-        if let Some(path) = self
-            .tab_data_for(pane)
-            .and_then(|t| t.location.fs_dir().map(|p| p.to_path_buf()))
-        {
-            self.open_background_ctx_menu(Some(path), pos, window, cx);
+        if let Some(tab) = self.tab_data_for(pane) {
+            let path = tab.location.fs_dir().map(|p| p.to_path_buf());
+            self.activate_tab(pane);
+            self.open_background_ctx_menu(path, pos, window, cx);
             cx.notify();
         }
     }
@@ -766,6 +792,10 @@ impl App {
         let (rt, rb) = (oy.min(cy), oy.max(cy));
         match target {
             RubberTarget::Pane(pane) => {
+                #[cfg(windows)]
+                if let Some(device) = &r.portable {
+                    return device.apply(&mut self.portable, pane, r, (rl, rr, rt, rb));
+                }
                 if self.net.listed(pane){
                     return self.net.marquee(pane,r,rl,rr,rt,rb);
                 }
@@ -1040,12 +1070,12 @@ impl App {
     /// The compact shelf and column-major List panes scroll horizontally.
     fn rubber_scrolls_horizontally(&self, target: RubberTarget) -> bool {
         (matches!(target, RubberTarget::Dropzone) && !self.state.settings.drop_zone_expanded)
-            || matches!(target, RubberTarget::Pane(pane) if !self.net.listed(pane) && self.list_column_step(pane).is_some())
+            || matches!(target, RubberTarget::Pane(pane) if !self.rubber_uses_uniform_list(pane) && self.list_column_step(pane).is_some())
     }
 
     fn rubber_target_has_scrollable_content(&self, target: RubberTarget) -> bool {
         match target {
-            RubberTarget::Pane(pane) if self.net.listed(pane)=>true,
+            RubberTarget::Pane(pane) if self.rubber_uses_uniform_list(pane) => true,
             RubberTarget::Pane(pane) => self
                 .state
                 .tab_states
@@ -1844,6 +1874,12 @@ impl App {
         if let Some(r) = self.rubber.take() {
             match r.target {
                 RubberTarget::Pane(pane) => {
+                    #[cfg(windows)]
+                    if let Some(device) = r.portable {
+                        device.restore(&mut self.portable, pane, r.base);
+                        self.dirty_panes.insert(pane);
+                        return;
+                    }
                     if let Some(ts) = self.state.tab_states.get_mut(&pane) {
                         if self.net.listed(pane) {
                             self.net.restore_selected(pane, &r.base);
@@ -1966,6 +2002,8 @@ impl App {
         let origin = Self::clamp_point_to_bounds(target_bounds, pos);
         self.rubber = Some(crate::app::RubberDrag {
             target,
+            #[cfg(windows)]
+            portable: None,
             target_bounds,
             origin,
             current: origin,
@@ -2072,6 +2110,12 @@ impl App {
             match self.state.settings.character_key_action {
                 CharacterKeyAction::TriggerHotkey => return,
                 CharacterKeyAction::SelectTypedItem => {
+                    #[cfg(windows)]
+                    if self.is_portable_pane(pane_id) {
+                        self.portable_type_select(pane_id, seed, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if self.tab_data_for(pane_id).is_some_and(|tab|
                         matches!(&tab.location, fldr_model::location::Location::Network(..)))
                     {
@@ -2145,7 +2189,11 @@ impl App {
             ts.search.focus = true;
             ts.search.query = seed;
         }
-        self.refresh_search_in_place(pane_id);
+        if self.is_portable_pane(pane_id) {
+            self.notify_pane(pane_id, cx);
+        } else {
+            self.refresh_search_in_place(pane_id);
+        }
     }
 
     /// Ctrl+scroll on a pane: in Grid it zooms the thumbnail size; in every other
@@ -2157,12 +2205,16 @@ impl App {
         else {
             return;
         };
+        let portable = self.is_portable_pane(pane_id);
+        let mode = if portable && !PORTABLE_MODES.contains(&mode) { ViewMode::Details } else { mode };
         if mode == ViewMode::Miller {
             return; // don't cycle out of Miller
         }
         let step = if dy > 0.0 { 1.0 } else { -1.0 };
         let value = Self::slider_value_for_view(&mode, thumbnail_size);
-        self.set_pane_view_from_slider_value(pane_id, value + step);
+        // The native zoom sequence puts Tree between Details and List.
+        let next = value + step;
+        self.set_pane_view_from_slider_value(pane_id, if portable && next == 1. { next + step } else { next });
     }
 }
 
@@ -2577,7 +2629,13 @@ pub(crate) fn rubber_layer(view: Entity<App>) -> impl gpui::IntoElement {
                         let opened = vu.update(cx, |this, cx| this.finish_folder_click(ev.position, cx));
                         if opened { cx.stop_propagation(); return; }
                     }
-                    if vu.read(cx).rubber.as_ref().is_some_and(|r| r.started) {
+                    if vu.read(cx).rubber.as_ref().is_some_and(|r| {
+                        // Device row/background clicks were applied on press.
+                        // Keep their releases out of the filesystem click handlers.
+                        #[cfg(windows)]
+                        if r.portable.is_some() { return true; }
+                        r.started
+                    }) {
                         vu.update(cx, |this, cx| {
                             if let Some(r) = this.rubber.as_mut() {
                                 r.current = ev.position;
@@ -2587,6 +2645,10 @@ pub(crate) fn rubber_layer(view: Entity<App>) -> impl gpui::IntoElement {
                                 if let RubberTarget::Pane(pane)
                                 | RubberTarget::MillerColumn(pane, _) = r.target
                                 {
+                                    #[cfg(windows)]
+                                    if let Some(device) = r.portable {
+                                        device.finish(&mut this.portable, pane);
+                                    }
                                     this.notify_pane(pane, cx);
                                 }
                             }
@@ -2767,7 +2829,8 @@ pub(crate) fn ctrl_scroll_layer(view: Entity<App>) -> impl gpui::IntoElement {
                     app.pane_view_bounds.iter().find_map(|(pane, bounds)| {
                         let handles_ctrl_scroll = app
                             .tab_data_for(*pane)
-                            .is_some_and(|tab| tab.view_mode != ViewMode::Miller);
+                            .is_some_and(|tab| tab.view_mode != ViewMode::Miller
+                                || matches!(tab.location, fldr_model::location::Location::Portable(_)));
                         (handles_ctrl_scroll && bounds.contains(&ev.position)).then_some(*pane)
                     })
                 };

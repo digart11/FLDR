@@ -1,7 +1,7 @@
 <p align="center"><img src="FLDR-logo.png" width="66" alt="FLDR"></p>
 <h1 align="center">FLDR</h1>
-<p align="center"><strong>Windows file manager · 1.4.0 · x64</strong><br>Work across folders, compare their contents and collect files for delivery.</p>
-<p align="center"><a href="https://github.com/digart11/FLDR/releases/tag/v1.4.0"><strong>Download for Windows</strong></a> · <a href="#installation">Install</a> · <a href="SHOWCASE.md">Gallery</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">AGPL-3.0-or-later</a></p>
+<p align="center"><strong>Windows file manager · 1.5.0 · x64</strong><br>Work across folders, compare their contents and collect files for delivery.</p>
+<p align="center"><a href="https://github.com/digart11/FLDR/releases/tag/v1.5.0"><strong>Download for Windows</strong></a> · <a href="#installation">Install</a> · <a href="SHOWCASE.md">Gallery</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">AGPL-3.0-or-later</a></p>
 
 <a href="images/guide/workspace.png"><img src="images/guide/workspace.png" alt="Northline in Details view with a guide to tabs, navigation, toolbar, sidebar, filters and folder tools"></a>
 
@@ -31,6 +31,10 @@ Press <kbd>Space</kbd> for **Quick View**, then use the arrow keys to browse. Pr
 
 <a href="images/guide/export.png"><img src="images/guide/export.png" alt="Convert files with a Northline HEIC print selected for JPEG export"></a>
 
+## Bring photos in from your phone
+
+Unlock your Android phone and choose **File transfer** over USB. Open it under **This PC** and copy selected photos to a local folder. Check the copies before deleting anything on the device. [Phone transfers and limits](docs/guide.md#portable-devices)
+
 ## Appearance
 
 Choose a theme, adjust glass opacity and scale the interface independently of file text. New profiles start with Evergreen Bloom Glass.
@@ -41,7 +45,7 @@ Choose a theme, adjust glass opacity and scale the interface independently of fi
 
 - **Organize** with tabs, saved profiles, tags, content search and batch rename.
 - **Connect** to FTP, FTPS and SFTP servers or open SMB shares through Windows.
-- **Performance in 1.4.0** — FLDR reuses thumbnail work as you browse and streams solid 7z blocks without restarting for each file.
+- **Browse large folders** in Flat View. Start with a preview, follow the scan count or cancel to return to the folder.
 
 ## Installation
 

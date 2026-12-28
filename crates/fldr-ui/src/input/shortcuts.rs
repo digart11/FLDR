@@ -134,6 +134,8 @@ impl App {
         if matches!(self.active_claim(), Some(crate::ui::overlay_focus::OverlayClaim::ViewSelector)) { return false; }
         if self.handle_navigation_chrome_key(ev, window, cx) { return true; }
         let text_input_focused = self.any_text_input_focused(window, cx);
+        #[cfg(windows)]
+        if !self.modal_overlay_active() && !self.dropzone_focused && self.portable_key(ev, text_input_focused, window, cx) {return true;}
         if !text_input_focused && self.network_key(ev,window,cx){return true;}
         let pane_filter_active = self
             .state
@@ -156,7 +158,7 @@ impl App {
         }
 
         if !text_input_focused && !app_modified && !self.modal_overlay_active()
-            && !self.dropzone_focused && self.handle_pc_key(ev.keystroke.key.as_str()) {
+            && !self.dropzone_focused && self.handle_pc_key(ev.keystroke.key.as_str(), window, cx) {
             return true;
         }
 

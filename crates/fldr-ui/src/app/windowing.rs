@@ -429,7 +429,7 @@ impl App {
 
     fn can_move_tab(&self, tab: TileId) -> bool {
         #[cfg(windows)]
-        if self.vault_mount.is_some() {
+        if self.vault_mount.is_some() || self.portable.busy(tab) {
             return false;
         }
         self.tab_data_for(tab)
@@ -515,7 +515,10 @@ impl App {
         } = moved;
         let location = data.location.clone();
         let view = data.view_mode.clone();
-        let reload = location.is_directory()
+        // The source window owns the WPD session. Its TabState is marked
+        // Loaded but contains no device rows to transfer to the new window.
+        let portable = matches!(location, Location::Portable(_));
+        let reload = portable || location.is_directory()
             || matches!(
                 runtime.load_state,
                 LoadState::Loading | LoadState::NotLoaded
@@ -564,6 +567,10 @@ impl App {
         }
         self.reconcile_tree_state();
         self.activate_tab(id);
+        #[cfg(windows)]
+        if portable && self.active_portable_device(id).is_none() {
+            self.portable.request_discovery();
+        }
         // Transfer ordering matters on SMB: the source watcher can take time
         // to close even though its stop signal has already been delivered.
         if let Some(watcher) = watcher {
@@ -580,7 +587,7 @@ impl App {
         } else if reload {
             self.spawn_list(id, location);
         }
-        if view == fldr_model::settings::ViewMode::Miller && reload {
+        if view == fldr_model::settings::ViewMode::Miller && reload && !portable {
             self.refresh_miller_columns(id);
         }
         self.dirty_panes.insert(id);

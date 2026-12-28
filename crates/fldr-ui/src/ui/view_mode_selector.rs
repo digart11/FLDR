@@ -13,7 +13,7 @@ use gpui_component::slider::{Slider, SliderState, SliderValue};
 use gpui::ColorExt as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme, Selectable, Sizable};
 
-use super::view_selector_policy::MODES;
+use super::view_selector_policy::{MODES, PORTABLE_MODES};
 
 pub(crate) fn pc_label_icon(mode: PcView) -> (&'static str, FldrIcon) {
     match mode {
@@ -27,25 +27,36 @@ pub(crate) fn pc_label_icon(mode: PcView) -> (&'static str, FldrIcon) {
 #[derive(Clone, Debug, PartialEq)]
 enum Choice {
     Folder(ViewMode),
+    Portable(ViewMode),
     Pc(PcView),
 }
 
 impl Choice {
     fn current(app: &App, pane: TabId) -> Self {
-        if app.is_pc_pane(pane) { Self::Pc(app.state.settings.pc_view) }
-        else { Self::Folder(app.tab_data_for(pane).map(|tab| tab.view_mode.clone()).unwrap_or_default()) }
+        if app.is_pc_pane(pane) { return Self::Pc(app.state.settings.pc_view); }
+        if let Some(tab) = app.tab_data_for(pane) {
+            if matches!(tab.location, fldr_model::location::Location::Portable(_)) {
+                // A device opened from Tree or Columns is presented as Details.
+                // Keep the previous directory preference intact.
+                return Self::Portable(if PORTABLE_MODES.contains(&tab.view_mode) {
+                    tab.view_mode.clone()
+                } else { ViewMode::Details });
+            }
+            return Self::Folder(tab.view_mode.clone());
+        }
+        Self::Folder(ViewMode::default())
     }
 
     fn label_icon(&self) -> (&'static str, FldrIcon) {
         match self {
-            Self::Folder(mode) => mode_label_icon(mode),
+            Self::Folder(mode) | Self::Portable(mode) => mode_label_icon(mode),
             Self::Pc(mode) => pc_label_icon(*mode),
         }
     }
 
     fn apply(&self, app: &mut App, pane: TabId) {
         match self {
-            Self::Folder(mode) => { app.set_pane_view_mode(pane, mode.clone()); }
+            Self::Folder(mode) | Self::Portable(mode) => { app.set_pane_view_mode(pane, mode.clone()); }
             Self::Pc(mode) => app.set_pc_view(*mode),
         }
     }
@@ -53,6 +64,7 @@ impl Choice {
     fn keyboard(&self, key: &str) -> Option<Self> {
         match self {
             Self::Folder(mode) => super::view_selector_policy::keyboard_mode(mode, key).map(Self::Folder),
+            Self::Portable(mode) => super::view_selector_policy::keyboard_mode_in(&PORTABLE_MODES, mode, key).map(Self::Portable),
             Self::Pc(mode) => {
                 let index = PcView::ALL.iter().position(|m| m == mode)?;
                 let last = PcView::ALL.len() - 1;
@@ -237,6 +249,7 @@ impl App {
                 let modes: Vec<_> = match &current {
                     Choice::Pc(_) => PcView::ALL.into_iter().map(Choice::Pc).collect(),
                     Choice::Folder(_) => MODES.into_iter().map(Choice::Folder).collect(),
+                    Choice::Portable(_) => PORTABLE_MODES.into_iter().map(Choice::Portable).collect(),
                 };
                 for mode in modes {
                     let (label, glyph) = mode.label_icon();
@@ -272,7 +285,7 @@ impl App {
                                     app.notify_pane(pane, cx);
                                     app.pane_view_slider_value(pane)
                                 });
-                                if matches!(&mode, Choice::Folder(_)) {
+                                if matches!(&mode, Choice::Folder(_) | Choice::Portable(_)) {
                                     slider.update(cx, |slider, cx| {
                                         slider.set_value(SliderValue::Single(value.max(3.)), window, cx)
                                     });
@@ -338,7 +351,7 @@ impl App {
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
                     .child(rows)
-                    .when(current == Choice::Folder(ViewMode::Grid), |content| content.child(
+                    .when(matches!(current, Choice::Folder(ViewMode::Grid) | Choice::Portable(ViewMode::Grid)), |content| content.child(
                         v_flex()
                             .id(SharedString::from(format!("view-mode-slider-wrap-{pane:?}")))
                             .w_full().gap_1().pt_2().border_t_1().border_color(colors.foreground.opacity(0.12))

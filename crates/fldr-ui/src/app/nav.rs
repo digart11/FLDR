@@ -91,7 +91,7 @@ impl App {
         if let Location::Directory(path) = &mut loc {
             loc = Location::from_path(std::mem::take(path));
         }
-        if !matches!(loc, Location::Network(..)) && fldr_core::vault::live::is_private(&loc.display_path()) && !self.owns_native_vault_path(&loc.display_path()) {
+        if !matches!(loc, Location::Network(..) | Location::Portable(_)) && fldr_core::vault::live::is_private(&loc.display_path()) && !self.owns_native_vault_path(&loc.display_path()) {
             self.toast_error(rust_i18n::t!("vault_access_denied").to_string()); return;
         }
         if let Location::Archive { archive, .. } = &loc {
@@ -411,6 +411,12 @@ impl App {
         dir: fldr_model::file_entry::SortDir,
     ) {
         self.cancel_restored_listing(tab_id);
+        // Cancelling spring-loaded navigation restores the old location and
+        // dispatches directly, bypassing navigate_to.
+        #[cfg(windows)]
+        if !matches!(loc, Location::Portable(_)) {
+            self.portable.close(tab_id);
+        }
         if !matches!(loc,Location::Network(..)){
             if self.rubber.as_ref().is_some_and(|r| r.target==crate::app::RubberTarget::Pane(tab_id)) && self.net.listed(tab_id){
                 self.rubber=None;
@@ -433,6 +439,18 @@ impl App {
             }
             Location::RecycleBin => {
                 self.spawn_list_recycle_bin(tab_id, col, dir);
+            }
+            Location::Portable(_) => {
+                #[cfg(windows)]
+                self.portable.request_listing(tab_id);
+                // Retire late filesystem completions, including unscoped listings.
+                let id = self.state.next_op_id();
+                let state = self.state.tab_states.entry(tab_id).or_default();
+                state.cancel_listing();
+                state.last_nav_op_id = id;
+                state.set_entries(std::sync::Arc::new([]));
+                state.load_state = fldr_model::tab::LoadState::Loaded;
+                self.dirty_panes.insert(tab_id);
             }
             Location::ThisPc => {
                 let id = self.state.next_op_id();
