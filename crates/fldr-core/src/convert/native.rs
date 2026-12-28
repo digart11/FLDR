@@ -655,12 +655,15 @@ pub(super) fn archive(command: &Command, output: &Path, cancel: &AtomicBool) -> 
         }
         for i in 0..zip.len() {
             let entry = zip.by_index(i)?;
-            let path = entry.enclosed_name().context("Unsafe archive path")?;
+            entry.enclosed_name().context("Unsafe archive path")?;
+            // ZIP 9 normalizes enclosed paths to Windows separators. Validate the
+            // original member spelling as well, before streaming its contents.
+            let path = entry.name()?.into_owned();
             if entry.is_symlink() {
                 bail!("Symbolic links are not supported during repacking");
             }
             writer.entry(
-                &path,
+                Path::new(&path),
                 entry.size(),
                 entry.is_dir(),
                 CancelReader {
@@ -688,7 +691,7 @@ pub(super) fn archive(command: &Command, output: &Path, cancel: &AtomicBool) -> 
             }
             let path = entry.path()?.into_owned();
             writer.entry(
-                &path,
+                Path::new(&path),
                 entry.size(),
                 kind.is_dir(),
                 CancelReader {
