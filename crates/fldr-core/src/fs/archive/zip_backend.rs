@@ -50,7 +50,7 @@ impl ZipProvider {
                 }
                 inner = PathBuf::from(s);
             }
-            let raw_name = entry.name();
+            let raw_name = entry.name()?;
             // Skip __MACOSX cruft and other meta entries.
             if raw_name.starts_with("__MACOSX/") || raw_name.ends_with(".DS_Store") {
                 continue;

@@ -186,7 +186,7 @@ fn extract_binary(zip_path: &Path, dest: &Path) -> anyhow::Result<()> {
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_string();
+        let name = entry.name()?.into_owned();
         if name.ends_with(&format!("/{bin_name}")) || name == bin_name {
             let mut bytes = Vec::with_capacity(entry.size() as usize);
             entry.read_to_end(&mut bytes)?;
