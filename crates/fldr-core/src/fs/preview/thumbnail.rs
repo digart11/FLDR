@@ -36,6 +36,7 @@ pub fn raster_thumbnail(path: &Path, edge: u32, orient: bool) -> image::ImageRes
 pub(super) fn reduced_thumbnail(bytes: &[u8], edge: u32, orient: bool) -> image::ImageResult<Option<(Vec<u8>, usize, usize)>> {
     let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg).into_decoder()?;
     let (width, height) = decoder.dimensions();
+    raster_limits().check_dimensions(width, height)?;
     if edge == 0 || width.max(height) <= edge.saturating_mul(2)
         // Odd-sized cropped JPEGs showed excessive differences on fine text.
         // Restrict the first optimization to complete 8-pixel DCT dimensions.
@@ -60,19 +61,40 @@ pub(super) fn reduced_thumbnail(bytes: &[u8], edge: u32, orient: bool) -> image:
     Ok(Some(rgba(image.thumbnail_exact(w, h))))
 }
 
-fn full_thumbnail<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<R>, edge: u32, orient: bool) -> image::ImageResult<(Vec<u8>, usize, usize)> {
-    let image = if orient {
-        let mut decoder = reader.into_decoder()?;
-        let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-        let mut image = image::DynamicImage::from_decoder(decoder)?;
+/// The same full raster limits used by Quick View. A tiny compressed file
+/// can still describe a very large surface.
+pub fn raster_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32_768);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    limits
+}
+
+pub(super) fn decode_raster<R: std::io::BufRead + std::io::Seek>(
+    mut reader: image::ImageReader<R>,
+    orient: bool,
+) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = raster_limits();
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    limits.check_dimensions(width, height)?;
+    limits.reserve(decoder.total_bytes())?;
+    let orientation = if orient { decoder.orientation().ok() } else { None };
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
-        image
-    } else { reader.decode()? };
-    Ok(rgba(image.thumbnail(edge, edge)))
+    }
+    Ok(image)
+}
+
+fn full_thumbnail<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<R>, edge: u32, orient: bool) -> image::ImageResult<(Vec<u8>, usize, usize)> {
+    Ok(rgba(decode_raster(reader, orient)?.thumbnail(edge, edge)))
 }
 
 fn rgba(image: image::DynamicImage) -> (Vec<u8>, usize, usize) {
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     let (w, h) = rgba.dimensions();
     (rgba.into_raw(), w as usize, h as usize)
 }
@@ -173,6 +195,18 @@ mod tests {
         let (tx,rx) = flume::unbounded();
         crate::fs::preview::load_multi_thumbnail(TileId(7),key,0,dir.path().join("missing.jpg"),tx).await;
         assert!(rx.try_recv().is_err(), "A failed decode must not send a successful thumbnail");
+    }
+
+    #[test]
+    fn raster_preview_limits_reject_excessive_edges_and_allocation() {
+        let mut limits = raster_limits();
+        assert!(limits.check_dimensions(32_769, 1).is_err());
+        assert!(limits.check_dimensions(1, 32_769).is_err());
+        assert!(limits.reserve(192 * 1024 * 1024 + 1).is_err());
+        let reader = image::ImageReader::with_format(
+            std::io::Cursor::new(jpeg(40, 24, false)), image::ImageFormat::Jpeg,
+        );
+        assert_eq!(decode_raster(reader, true).unwrap().width(), 40);
     }
 
     #[test]

@@ -178,6 +178,8 @@ fn scan_ext_dir(base: &Path) -> Option<IconThemeIndex> {
 }
 
 fn parse_vscode_theme_json(json_path: &Path, ext_dir: &Path) -> Option<IconThemeIndex> {
+    let root = ext_dir.canonicalize().ok()?;
+    let ext_dir = root.as_path();
     let bytes = std::fs::read(json_path).ok()?;
     let theme: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
 
@@ -218,8 +220,12 @@ fn resolve_svg_path(
     ext_dir: &Path,
 ) -> Option<PathBuf> {
     let rel = defs.get(icon_name)?["iconPath"].as_str()?;
-    let abs = ext_dir.join(rel);
-    abs.exists().then_some(abs)
+    let path = Path::new(rel);
+    if path.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        return None;
+    }
+    let svg = ext_dir.join(path).canonicalize().ok()?;
+    (svg.starts_with(ext_dir) && svg.is_file()).then_some(svg)
 }
 
 // ---------------------------------------------------------------------------

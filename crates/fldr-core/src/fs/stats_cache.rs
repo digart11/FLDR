@@ -30,10 +30,51 @@ pub fn load(path: &Path) -> Option<DiskCache> {
     (cache.version == 1 && cache.entries.len() <= CACHE_CAPACITY).then_some(cache)
 }
 pub fn save(path: &Path, cache: &DiskCache) -> anyhow::Result<()> {
+    save_changed(path, cache).map(|_| ())
+}
+
+// Compare in the writer, never on the UI thread. A cache can disappear while
+// the application is running, so compare with the actual file, not an old hash.
+fn save_changed(path: &Path, cache: &DiskCache) -> anyhow::Result<bool> {
     let bytes = serde_json::to_vec(cache)?;
     anyhow::ensure!(bytes.len() as u64 <= MAX_BYTES, "folder statistics snapshot exceeds disk limit");
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && cache.entries.is_empty() => return Ok(false),
+        Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64 => {
+            #[cfg(windows)]
+            let local = {
+                use std::os::windows::fs::MetadataExt;
+                // Do not follow a reparse point or recall offline content.
+                meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) == 0
+            };
+            #[cfg(not(windows))]
+            let local = true;
+            if local {
+                if let Ok(file) = std::fs::File::open(path) {
+                    let mut old = Vec::with_capacity(bytes.len());
+                    if file.take(bytes.len() as u64 + 1).read_to_end(&mut old).is_ok() && old == bytes {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
     crate::util::config::write_atomic(path, &bytes)?;
-    Ok(())
+    Ok(true)
+}
+
+#[test]
+fn equal_statistics_snapshot_skips_replacement_but_a_clear_persists() {
+    let home = tempfile::tempdir().unwrap();
+    let p = home.path().join("snapshot.json");
+    let cache = DiskCache { version: 1, entries: Vec::new() };
+    assert!(!save_changed(&p, &cache).unwrap());
+    assert!(!p.exists());
+    std::fs::write(&p, b"older cache").unwrap();
+    assert!(save_changed(&p, &cache).unwrap());
+    assert!(!save_changed(&p, &cache).unwrap());
+    assert!(load(&p).unwrap().entries.is_empty());
 }
 
 /// Same snapshot writer, with an optional acknowledgement for orderly exit.

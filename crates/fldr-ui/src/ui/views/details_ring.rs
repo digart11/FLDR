@@ -95,6 +95,7 @@ pub(crate) struct DetailsRowSlot {
 pub(crate) struct DetailsRingMeta {
     pub column: DetailsColumn,
     pub line: ShapedLine,
+    pub unit: Option<Arc<ShapedLine>>,
 }
 
 /// Ring of row slots: capacity ≈ viewport rows (+ overscan). Index `row % cap`.

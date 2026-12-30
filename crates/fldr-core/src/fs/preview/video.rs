@@ -19,6 +19,29 @@ pub(super) fn preview_video(path: &Path) -> PreviewResult {
         return PreviewResult::Error("El archivo de vídeo está vacío (0 bytes)".to_string());
     }
 
+    if let Some(preview) = extract_frame(path) {
+        return preview;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some((rgba, width, height)) =
+        super::linux_thumb::freedesktop_thumbnail(path, MAX_IMAGE_PREVIEW_EDGE)
+    {
+        return PreviewResult::Image {
+            rgba,
+            width,
+            height,
+            original_width: width,
+            original_height: height,
+            exif: vec![("Source".to_string(), "Desktop Thumbnail".to_string())],
+        };
+    }
+
+    PreviewResult::Binary { size: meta.len() }
+}
+
+fn extract_frame(path: &Path) -> Option<PreviewResult> {
+    if !super::helper_input(path) { return None; }
+    let ffmpeg = crate::ext::registry::binary_path("ffmpeg")?;
     let output_prefix =
         std::env::temp_dir().join(format!("fldr-vidprev-{}", uuid::Uuid::new_v4()));
     // BMP: no compression pass, so ffmpeg finishes sooner and decoding is a memcpy.
@@ -28,8 +51,8 @@ pub(super) fn preview_video(path: &Path) -> PreviewResult {
     let probe_path = path.to_path_buf();
     let probe = std::thread::spawn(move || read_video_info(&probe_path));
 
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-noaccurate_seek", "-ss", "0.5", "-i"])
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(["-nostdin", "-protocol_whitelist", "file", "-hide_banner", "-loglevel", "error", "-y", "-noaccurate_seek", "-ss", "0.5", "-i"])
         .arg(path)
         .args([
             "-frames:v",
@@ -47,14 +70,11 @@ pub(super) fn preview_video(path: &Path) -> PreviewResult {
         cmd.creation_flags(0x0800_0000);
     }
 
-    let mut ok = cmd
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false);
-    if !ok {
-        let mut retry = Command::new("ffmpeg");
+    let mut ok = super::run_file_helper(&mut cmd).is_ok_and(|status| status.success());
+    if !ok && super::helper_input(path) {
+        let mut retry = Command::new(&ffmpeg);
         retry
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .args(["-nostdin", "-protocol_whitelist", "file", "-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(path)
             .args([
                 "-frames:v",
@@ -71,17 +91,14 @@ pub(super) fn preview_video(path: &Path) -> PreviewResult {
             use std::os::windows::process::CommandExt;
             retry.creation_flags(0x0800_0000);
         }
-        ok = retry
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false);
+        ok = super::run_file_helper(&mut retry).is_ok_and(|status| status.success());
     }
     if ok {
-        if let Ok(img) = image::open(&png_path) {
+        if let Ok(img) = super::helper_image(&png_path) {
             let _ = std::fs::remove_file(&png_path);
             let original_width = img.width() as usize;
             let original_height = img.height() as usize;
-            let rgba = img.to_rgba8();
+            let rgba = img.into_rgba8();
             let (width, height) = rgba.dimensions();
 
             let mut exif = Vec::new();
@@ -100,33 +117,18 @@ pub(super) fn preview_video(path: &Path) -> PreviewResult {
                 }
             }
 
-            return PreviewResult::Image {
+            return Some(PreviewResult::Image {
                 rgba: rgba.into_raw(),
                 width: width as usize,
                 height: height as usize,
                 original_width,
                 original_height,
                 exif,
-            };
+            });
         }
     }
     let _ = std::fs::remove_file(&png_path);
-
-    #[cfg(target_os = "linux")]
-    if let Some((rgba, width, height)) =
-        super::linux_thumb::freedesktop_thumbnail(path, MAX_IMAGE_PREVIEW_EDGE)
-    {
-        return PreviewResult::Image {
-            rgba,
-            width,
-            height,
-            original_width: width,
-            original_height: height,
-            exif: vec![("Source".to_string(), "Desktop Thumbnail".to_string())],
-        };
-    }
-
-    PreviewResult::Binary { size: meta.len() }
+    None
 }
 
 /// Resolution / duration / codec rows for the inspector, from ffprobe.
@@ -148,7 +150,8 @@ pub(super) fn video_exif(path: &Path) -> Vec<(String, String)> {
 }
 
 fn read_video_info(path: &Path) -> Option<(Option<String>, usize, usize, Option<f64>)> {
-    let mut cmd = Command::new("ffprobe");
+    if !super::helper_input(path) { return None; }
+    let mut cmd = Command::new(crate::ext::registry::binary_path("ffprobe")?);
     cmd.args([
         "-v",
         "error",
@@ -158,6 +161,9 @@ fn read_video_info(path: &Path) -> Option<(Option<String>, usize, usize, Option<
         "stream=width,height,codec_name:format=duration",
         "-of",
         "default=noprint_wrappers=1",
+        "-protocol_whitelist",
+        "file",
+        "-i",
     ])
     .arg(path);
 

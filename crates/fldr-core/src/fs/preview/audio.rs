@@ -58,72 +58,34 @@ pub fn extract_audio_thumbnail(path: &Path, max_edge: u32) -> Option<(Vec<u8>, u
     if let Ok(tagged) = lofty::read_from_path(path) {
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             if let Some(pic) = tag.pictures().first() {
-                if let Ok(img) = image::load_from_memory(pic.data()) {
-                    let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-                    let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-                    return Some((thumb.into_raw(), w, h));
+                if let Some(cover) = super::image::decode_cover_at(pic.data(), max_edge) {
+                    return Some((cover.rgba, cover.width, cover.height));
                 }
             }
         }
     }
 
-    // Fallback: look for album cover file in the same directory
+    folder_thumbnail(path, max_edge)
+}
+
+fn folder_thumbnail(path: &Path, edge: u32) -> Option<(Vec<u8>, usize, usize)> {
     let parent = path.parent()?;
-    for name in &[
-        "cover.jpg",
-        "cover.png",
-        "folder.jpg",
-        "folder.png",
-        "album.jpg",
-        "front.jpg",
-    ] {
+    for name in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "album.jpg", "front.jpg"] {
         let candidate = parent.join(name);
-        if candidate.is_file() {
-            if super::is_cloud_placeholder(&candidate) {
-                continue;
-            }
-            if let Ok(img) = image::open(&candidate) {
-                let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-                let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-                return Some((thumb.into_raw(), w, h));
-            }
+        if super::is_cloud_placeholder(&candidate) ||
+            !std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        if let Ok(thumb) = super::raster_thumbnail(&candidate, edge, true) {
+            return Some(thumb);
         }
     }
     None
 }
 
 fn find_folder_cover(path: &Path) -> Option<fldr_model::preview_cache::ImageData> {
-    let parent = path.parent()?;
-    for name in &[
-        "cover.jpg",
-        "cover.png",
-        "folder.jpg",
-        "folder.png",
-        "album.jpg",
-        "front.jpg",
-    ] {
-        let candidate = parent.join(name);
-        if candidate.is_file() {
-            if super::is_cloud_placeholder(&candidate) {
-                continue;
-            }
-            if let Ok(img) = image::open(&candidate) {
-                let thumb = img
-                    .thumbnail(
-                        super::MAX_MULTI_THUMBNAIL_EDGE,
-                        super::MAX_MULTI_THUMBNAIL_EDGE,
-                    )
-                    .to_rgba8();
-                let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-                return Some(fldr_model::preview_cache::ImageData {
-                    rgba: thumb.into_raw(),
-                    width: w,
-                    height: h,
-                });
-            }
-        }
-    }
-    None
+    let (rgba, width, height) = folder_thumbnail(path, super::MAX_MULTI_THUMBNAIL_EDGE)?;
+    Some(fldr_model::preview_cache::ImageData { rgba, width, height })
 }
 
 #[cfg(test)]

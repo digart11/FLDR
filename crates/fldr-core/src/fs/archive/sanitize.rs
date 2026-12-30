@@ -10,8 +10,9 @@ const RESERVED_WINDOWS: &[&str] = &[
 fn is_reserved_windows(name: &str) -> bool {
     // Matches with or without extension, case-insensitive.
     let stem = name.split('.').next().unwrap_or(name);
-    let upper = stem.to_ascii_uppercase();
+    let upper = stem.trim_end_matches(' ').to_ascii_uppercase();
     RESERVED_WINDOWS.contains(&upper.as_str())
+        || matches!(upper.as_str(), "CONIN$" | "CONOUT$" | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³")
 }
 
 fn sanitize_component(s: &str) -> String {
@@ -33,7 +34,7 @@ fn sanitize_component(s: &str) -> String {
     }
     // Reserved Windows device names → append underscore.
     if is_reserved_windows(&out) {
-        out.push('_');
+        out.insert(0, '_');
     }
     out
 }

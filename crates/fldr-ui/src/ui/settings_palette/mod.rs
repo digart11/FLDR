@@ -532,7 +532,7 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
         },
 
         SettingDef { id: "automatic_folder_statistics", category: Category::FolderStatistics,
-            icon: FldrIcon::FolderMeasure, title: "automatic_folder_statistics", desc: None,
+            icon: FldrIcon::FolderMeasure, title: "automatic_folder_statistics", desc: Some("automatic_folder_statistics_desc"),
             keywords: "automatic folder statistics size folders files SSD HDD network scan",
             control: Control::Toggle { get: |app| app.state.settings.automatic_folder_statistics,
                 set: |app, value| app.state.settings.automatic_folder_statistics = value,
@@ -1566,6 +1566,114 @@ pub(crate) static SETTINGS: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
                 default: Some(|s| s.eco_mode),
             },
         },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-status", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_status", desc: None,
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Info { value: |_| fldr_core::search::native::status().into() },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-roots", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_roots", desc: None,
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Info { value: |_| fldr_core::search::native::locations().into() },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-folder", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_folder", desc: Some("sp_catalog_folder_desc"),
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Action { run: |app| {
+                        use fldr_core::search::native::{command, Command};
+                        let Some(path) = app.state.active_tab_data().and_then(|tab| tab.location.fs_dir()).map(std::path::Path::to_owned) else { return };
+
+                        command(Command::Add(path));
+                        app.goto_index = None;
+                        app.goto_service_cache = None;
+                        app.goto_service_inflight = None;
+                        app.goto_service_failed = None;
+                        app.goto_snapshot.invalidate(&app.goto_service_generation);
+                    }, external: false },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-drive", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_drive", desc: Some("sp_catalog_drive_desc"),
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Action { run: |app| {
+                        use fldr_core::search::native::{command, Command};
+                        let Some(path) = app.state.active_tab_data().and_then(|tab| tab.location.fs_dir()).map(std::path::Path::to_owned) else { return };
+                        let Some(root)=path.ancestors().last() else {return};
+                        command(Command::Add(root.to_path_buf()));
+                        app.goto_index = None;
+                        app.goto_service_cache = None;
+                        app.goto_service_inflight = None;
+                        app.goto_service_failed = None;
+                        app.goto_snapshot.invalidate(&app.goto_service_generation);
+                    }, external: false },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-pause", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_pause", desc: Some("sp_catalog_pause_desc"),
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Toggle { get: |_| fldr_core::search::native::paused(),
+                    set: |_, pause| {
+                        use fldr_core::search::native::{command, Command};
+                        command(if pause { Command::Pause } else { Command::Resume });
+                    }, default: None },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-refresh", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_refresh", desc: Some("sp_catalog_refresh_desc"),
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Action { run: |app| {
+                        use fldr_core::search::native::{command, Command};
+
+                        command(Command::Refresh);
+                        app.goto_index = None;
+                        app.goto_service_cache = None;
+                        app.goto_service_inflight = None;
+                        app.goto_service_failed = None;
+                        app.goto_snapshot.invalidate(&app.goto_service_generation);
+                    }, external: false },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-forget", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_forget", desc: Some("sp_catalog_forget_desc"),
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Action { run: |app| {
+                        use fldr_core::search::native::{command, Command};
+                        let Some(path) = app.state.active_tab_data().and_then(|tab| tab.location.fs_dir()).map(std::path::Path::to_owned) else { return };
+
+                        command(Command::Forget(path));
+                        app.goto_index = None;
+                        app.goto_service_cache = None;
+                        app.goto_service_inflight = None;
+                        app.goto_service_failed = None;
+                        app.goto_snapshot.invalidate(&app.goto_service_generation);
+                    }, external: false },
+        },
+        #[cfg(windows)]
+        SettingDef {
+            id: "catalog-clear", category: Category::Performance,
+            icon: FldrIcon::Search, title: "sp_catalog_clear", desc: Some("sp_catalog_clear_desc"),
+            keywords: "index catalog search drive folder goto instant size",
+            control: Control::Action { run: |app| {
+                        use fldr_core::search::native::{command, Command};
+
+                        command(Command::Clear);
+                        app.goto_index = None;
+                        app.goto_service_cache = None;
+                        app.goto_service_inflight = None;
+                        app.goto_service_failed = None;
+                        app.goto_snapshot.invalidate(&app.goto_service_generation);
+                    }, external: false },
+        },
         SettingDef {
             id: "goto-extended-index",
             category: Category::Performance,
@@ -1903,6 +2011,44 @@ mod tests {
         }
         for category in Category::ALL {
             assert!(!category.title().starts_with("sp_"));
+        }
+    }
+
+    #[test]
+    fn automatic_sizes_and_extended_go_to_are_independent() {
+        use fldr_model::profiles::{ProfileManager, SETTINGS_PREFS_KEY};
+
+        let defaults = Settings::default();
+        let mut profiles = ProfileManager::default();
+        let extended = "goto_extended_index";
+        let toggle_default = |id: &str| match &find(id).unwrap().control {
+            Control::Toggle { default: Some(get), .. } => get(&defaults),
+            _ => panic!("Expected a resettable toggle for {id}"),
+        };
+        assert!(toggle_default("automatic_folder_statistics"));
+        assert!(!toggle_default("goto-extended-index"));
+        assert!(!profiles.active().search_in_content);
+        assert!(!profiles.active().prefs.contains(extended));
+        #[cfg(windows)]
+        for id in ["catalog-folder", "catalog-drive"] {
+            assert!(matches!(&find(id).unwrap().control, Control::Action { .. }));
+        }
+
+        for automatic in [false, true] {
+            for all_drives in [false, true] {
+                let settings: Settings = serde_json::from_value(serde_json::json!({
+                    "automatic_folder_statistics": automatic
+                })).unwrap();
+                assert!(!settings.folder_statistics_hdd); // Legacy missing key.
+                profiles.active_mut().prefs.set(extended, &all_drives);
+                profiles.isolate_settings(&settings);
+                let saved = serde_json::to_vec(&profiles).unwrap();
+                let restored: ProfileManager = serde_json::from_slice(&saved).unwrap();
+                let prefs = &restored.active().prefs;
+                assert_eq!(prefs.get::<bool>(extended), Some(all_drives));
+                let values = prefs.get::<Settings>(SETTINGS_PREFS_KEY).unwrap();
+                assert_eq!(values.automatic_folder_statistics, automatic);
+            }
         }
     }
 

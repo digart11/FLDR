@@ -34,16 +34,49 @@ pub(super) struct Automatic {
     intents: HashMap<TabId, ViewportIntent>,
     storage: fldr_model::automatic_stats::Classifications,
     armed: bool,
+    suspended: bool,
     observation: fldr_model::automatic_stats::ObservationWake,
     priority: Option<TabId>,
+    next: u64,
+    pending: HashMap<TabId, u64>,
+    ready: HashMap<TabId, u64>,
+    retry: Option<Instant>,
     pub running: bool,
     pub manual: Option<(TabId, Vec<PathBuf>, u64, Vec<PathBuf>)>,
 }
 
 impl App {
+    /// Driven by the window lifecycle, even when no frames are being painted.
+    /// Keep the live watches and dirty bits. Explicit requests remain independent.
+    pub(crate) fn statistics_activity_changed(&mut self, _cx: &mut gpui::Context<Self>) {
+        let auto = &mut self.context_info.automatic;
+        if auto.suspended == self.stats_minimized { return; }
+        auto.suspended = self.stats_minimized;
+        if self.stats_minimized {
+            auto.pending.clear();
+            auto.ready.clear();
+            if auto.running {
+                if let Some(job) = self.context_info.scan.as_mut().filter(|job| !job.report.done) {
+                    job.request_cancel();
+                }
+            }
+            self.context_info.retire_access_checks();
+            return;
+        }
+        // Recheck access before exposing cached values again. A live revision
+        // may also have arrived while viewport work was suspended.
+        self.context_info.stats.guard_visible();
+        self.validate_statistics();
+        self.resort_folder_statistics();
+        self.arm_stats_persistence();
+        self.arm_automatic_statistics();
+    }
+
     pub(crate) fn leave_statistics_viewport(&mut self, tab: TabId) {
         let auto = &mut self.context_info.automatic;
         auto.visible.remove(&tab);
+        auto.pending.remove(&tab);
+        auto.ready.remove(&tab);
         auto.intents.remove(&tab);
         if auto.running {
             if let Some(job) = self.context_info.scan.as_mut().filter(|job| job.tab == tab) {
@@ -55,6 +88,7 @@ impl App {
 
     /// Called after a file view has a live, laid-out viewport. Never performs IO.
     pub(crate) fn observe_automatic_statistics(&mut self, tab: TabId, rows: &[usize]) {
+        if self.stats_minimized { return; }
         let Some(data) = self.tab_data_for(tab) else {
             return;
         };
@@ -84,7 +118,7 @@ impl App {
         };
         let intent_changed = self.context_info.automatic.intents.get(&tab) != Some(&intent);
         self.context_info.automatic.intents.insert(tab, intent);
-        let paths = fldr_model::automatic_stats::visible_folders(&directory, &state.entries, rows);
+        let paths = fldr_model::automatic_stats::visible_size_rows(&directory, &state.entries, rows);
         let priority_changed =
             self.context_info.automatic.priority != Some(self.state.focused_tile);
         let changed = intent_changed
@@ -97,7 +131,15 @@ impl App {
             .visible
             .insert(tab, (directory, paths));
         if changed {
+            self.context_info.automatic.pending.remove(&tab);
+            self.context_info.automatic.ready.remove(&tab);
             self.protect_statistics_viewports(intent_changed || priority_changed);
+            #[cfg(windows)]
+            if fldr_core::fs::folder_size::rc2_enabled() {
+                // Start the read-only batch as soon as layout identifies the
+                // rows. The general cache still gates recursive fallback.
+                self.prepare_visible_sizes();
+            }
             if let Some(c) = &self.context_info.coordinator {
                 let tx = self.tx.clone();
                 let paths = &self.context_info.automatic.visible[&tab].1;
@@ -105,7 +147,8 @@ impl App {
                     self.context_info.stats.cell(p, Instant::now()) == folder_stats::SizeCell::Unknown)
                     .cloned().collect();
                 if !missing.is_empty() {
-                    c.lookup(missing, move |hits| { let _ = tx.send(BgResult::FolderStatsIndexed(hits)); });
+                    let generation = self.context_info.current_access_generation();
+                    c.lookup(missing, move |hits| { let _ = tx.send(BgResult::FolderStatsIndexed { generation, hits }); });
                 }
             }
         }
@@ -152,15 +195,23 @@ impl App {
     }
 
     pub(crate) fn arm_automatic_statistics(&mut self) {
-        if self.context_info.automatic.armed { return; }
+        if self.stats_minimized || self.context_info.automatic.armed { return; }
         self.context_info.automatic.armed = true;
         let _ = self.tx.send(BgResult::AutomaticFolderStats);
     }
 
     pub(crate) fn coalesce_statistics(&mut self) {
-        if !self.state.settings.automatic_folder_statistics { return; }
+        if self.stats_minimized || !self.state.settings.automatic_folder_statistics { return; }
         if self.context_info.automatic.armed {
             return;
+        }
+        #[cfg(windows)]
+        let refresh = !fldr_core::fs::folder_size::rc2_enabled()
+            || fldr_core::search::native::enabled();
+        #[cfg(not(windows))]
+        let refresh = true;
+        if refresh {
+            self.context_info.automatic.ready.clear();
         }
         self.context_info.automatic.armed = true;
         let tx = self.tx.clone();
@@ -172,6 +223,8 @@ impl App {
 
     pub(crate) fn invalidate_automatic_statistics_storage(&mut self) {
         self.context_info.automatic.storage.invalidate();
+        self.context_info.automatic.pending.clear();
+        self.context_info.automatic.ready.clear();
         self.arm_automatic_statistics();
     }
     pub(crate) fn apply_statistics_storage(
@@ -187,11 +240,112 @@ impl App {
         self.arm_automatic_statistics();
     }
 
+    #[cfg(windows)]
+    fn prepare_visible_sizes(&mut self) {
+        if self.stats_minimized { return; }
+        let auto = &mut self.context_info.automatic;
+        if !self.state.settings.automatic_folder_statistics {
+            auto.pending.clear();
+            auto.ready.clear();
+            return;
+        }
+        let rev = fldr_core::search::native::revision();
+        for (&tab, (directory, paths)) in &auto.visible {
+            if paths.is_empty() || auto.pending.contains_key(&tab) || auto.ready.get(&tab) == Some(&rev) {
+                continue;
+            }
+            let directory = directory.clone();
+            let cached = if fldr_core::fs::folder_size::rc2_enabled() {
+                let now = Instant::now();
+                auto.storage.get(&directory, now)
+            } else { None };
+            let paths = paths.clone();
+            let tx = self.tx.clone();
+            let ticket = self.context_info.stats.viewport_ticket();
+            auto.next += 1;
+            let id = auto.next;
+            auto.pending.insert(tab, id);
+            let s = &self.state.settings;
+            let (ssd, hdd) = (s.folder_statistics_ssd, s.folder_statistics_hdd);
+            self.rt.spawn_blocking(move || {
+                // Only ordinary direct children, never links or mounted folders.
+                // Classify the listed directory, not a possibly inaccessible
+                // first child. Network share roots require a child path.
+                let kind = if let Some(kind) = cached {
+                    kind
+                } else if directory.parent().is_none() {
+                    let kind = fldr_win_space::storage::catalog_storage(&directory);
+                    if kind == StorageKind::Unknown {
+                        fldr_win_space::storage::statistics_storage(&paths[0])
+                    } else { kind }
+                } else {
+                    fldr_win_space::storage::catalog_storage(&directory)
+                };
+                let send = |revision, previous, hits| {
+                    let _ = tx.send(BgResult::FolderViewport {tab,id,ticket,kind,revision,previous,hits});
+                };
+                let enabled = match kind {
+                    StorageKind::Ssd => ssd,
+                    StorageKind::Hdd | StorageKind::FixedUnknown => hdd,
+                    _ => false,
+                };
+                if enabled {
+                    let (revision, hits) = fldr_core::search::native::viewport::visible_totals(
+                        &directory, &paths, |hits| send(rev,true,hits));
+                    send(revision,false,hits);
+                } else {
+                    send(rev,false,Vec::new());
+                }
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn apply_visible_sizes(&mut self, tab: TabId, id: u64, ticket: folder_stats::Ticket,
+        kind: StorageKind, revision: u64, previous: bool, hits: Vec<folder_stats::DirectoryStats>) -> bool {
+        let auto = &mut self.context_info.automatic;
+        if auto.pending.get(&tab) != Some(&id) { return false; }
+        let current = fldr_core::search::native::revision();
+        let now = Instant::now();
+        if !previous {
+            auto.pending.remove(&tab);
+            auto.ready.insert(tab, revision);
+            if let Some((directory, paths)) = auto.visible.get(&tab) {
+                if fldr_core::fs::folder_size::rc2_enabled()
+                    && matches!(kind, StorageKind::Ssd | StorageKind::Hdd | StorageKind::FixedUnknown)
+                    && auto.storage.get(directory, now).is_none()
+                {
+                    auto.storage.remember(directory, kind, now);
+                }
+                for path in paths { auto.storage.remember(path,kind,now); }
+            }
+        }
+        let mut changed = false;
+        if (previous || current == revision) && enabled(&self.state.settings,kind) {
+            if !previous {
+                if let Some((_, paths)) = auto.visible.get(&tab) {
+                    for path in paths {
+                        let key = folder_stats::key(path);
+                        if !hits.iter().any(|hit| hit.path == key) {
+                            changed |= self.context_info.stats.retire_catalog(&key);
+                        }
+                    }
+                }
+            }
+            for stats in hits {
+                changed |= self.context_info.stats.install_catalog(ticket, stats, previous, now);
+            }
+        }
+        if !previous { self.arm_automatic_statistics(); }
+        if changed { self.resort_folder_statistics(); }
+        changed
+    }
+
     pub(crate) fn automatic_statistics_tick(&mut self) {
         self.context_info.automatic.armed = false;
         // Cache loading is local and asynchronous. Let it populate snapshots
         // before treating visible folders as unknown and starting duplicate IO.
-        if !self.context_info.stats_loaded { return; }
+        if self.stats_minimized || !self.context_info.stats_loaded { return; }
         let visible_panes = self.state.pane_tree.visible_panes();
         let live: HashMap<_, _> = visible_panes
             .into_iter()
@@ -213,6 +367,10 @@ impl App {
         auto.visible
             .retain(|tab, (dir, _)| live.get(tab) == Some(dir));
         auto.intents.retain(|tab, _| live.contains_key(tab));
+        auto.pending.retain(|tab, _| live.contains_key(tab));
+        auto.ready.retain(|tab, _| live.contains_key(tab));
+        #[cfg(windows)]
+        self.prepare_visible_sizes();
         self.protect_statistics_viewports(false);
         let auto = &mut self.context_info.automatic;
         let allowed = self.state.settings.automatic_folder_statistics;
@@ -244,6 +402,22 @@ impl App {
         {
             return;
         }
+        if fldr_core::fs::folder_size::rc2_enabled() {
+            let now = Instant::now();
+            let next = self.context_info.stats.next_visible_retry(now);
+            let retry = &mut self.context_info.automatic.retry;
+            if retry.is_some_and(|at| at <= now) { *retry = None; }
+            if let Some(at) = next.filter(|at| retry.is_none_or(|old| *at < old)) {
+                // One wake for the earliest deferred row. Subsequent bursts
+                // can move the deadline without spawning a timer per event.
+                *retry = Some(at);
+                let tx = self.tx.clone();
+                self.rt.spawn(async move {
+                    tokio::time::sleep_until(at.into()).await;
+                    let _ = tx.send(BgResult::AutomaticFolderStats);
+                });
+            }
+        }
         let mut panes: Vec<_> = self
             .context_info
             .automatic
@@ -254,6 +428,7 @@ impl App {
         panes.sort_by_key(|tab| (*tab != self.state.focused_tile, *tab));
         let now = Instant::now();
         for tab in panes {
+            if self.context_info.automatic.pending.contains_key(&tab) { continue; }
             let paths = self.context_info.automatic.visible[&tab].1.clone();
             let mut candidates = Vec::new();
             let mut batch_kind = None;
@@ -298,10 +473,10 @@ impl App {
                 }
                 batch_kind = Some(kind);
                 candidates.push(path);
-                if candidates.len()
-                    >= fldr_model::automatic_stats::concurrency(kind)
-                        .min(self.context_info.stats.automatic_slots())
-                {
+                // Admit a viewport, not one child per storage round trip.
+                // Network and seeking media retain the single-request limit.
+                let batch = if kind == StorageKind::Ssd { 32 } else { 1 };
+                if candidates.len() >= batch.min(self.context_info.stats.automatic_slots()) {
                     break;
                 }
             }

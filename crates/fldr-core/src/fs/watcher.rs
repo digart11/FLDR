@@ -18,26 +18,29 @@ enum Change {
 }
 
 fn coalesce_rename_chains(events: Vec<Change>) -> Vec<Change> {
-    let renamed: std::collections::HashMap<_, _> = events
+    let invalidated: std::collections::HashMap<_, _> = events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| match event {
-            Change::Rename(from, _) => Some((from.clone(), index)),
+            Change::Rename(from, _) | Change::Remove(from) => Some((from.clone(), index)),
             _ => None,
         })
         .collect();
     let mut result = Vec::new();
-    let mut rename_destinations = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+    let mut rename_destinations = std::collections::HashMap::<PathBuf, (usize, usize)>::new();
+    let mut last_use = std::collections::HashMap::<PathBuf, usize>::new();
     let mut upserts = std::collections::HashSet::new();
     for (sequence, event) in events.into_iter().enumerate() {
         match event {
-            // An earlier write can no longer be statted at its old name; the
-            // rename carries final metadata and retains the original identity.
-            Change::Upsert(path) if renamed.get(&path).is_some_and(|index| *index > sequence) => {},
+            // A removed or renamed temporary no longer has meaningful metadata.
+            // Keep later recreations and only stat the surviving version.
             Change::Upsert(path) => {
+                last_use.insert(path.clone(), sequence);
+                if invalidated.get(&path).is_some_and(|index| *index > sequence) { continue; }
                 if upserts.insert(path.clone()) { result.push(Change::Upsert(path)); }
             }
             Change::Remove(path) => {
+                last_use.insert(path.clone(), sequence);
                 upserts.remove(&path);
                 rename_destinations.remove(&path);
                 result.push(Change::Remove(path));
@@ -45,16 +48,58 @@ fn coalesce_rename_chains(events: Vec<Change>) -> Vec<Change> {
             Change::Rename(from, to) => {
                 upserts.remove(&from);
                 upserts.remove(&to);
-                let index = rename_destinations.get_mut(&from).and_then(Vec::pop).unwrap_or(result.len());
-                rename_destinations.entry(to.clone()).or_default().push(index);
+                // Moving this step earlier is unsafe if either endpoint was
+                // reused in the meantime (editor backups, swaps, replacement).
+                let prior = rename_destinations.remove(&from).filter(|&(index, start)| {
+                    let Some(Change::Rename(original, _)) = result.get(index) else { return false };
+                    [original, &to].iter().all(|path| last_use.get(*path).is_none_or(|t| *t <= start))
+                });
+                last_use.insert(from.clone(), sequence);
+                last_use.insert(to.clone(), sequence);
+                let (index, start) = prior.unwrap_or((result.len(), sequence));
+                rename_destinations.insert(to.clone(), (index, start));
                 if let Some(Change::Rename(_, destination)) = result.get_mut(index) {
                     *destination = to;
-                } else { result.push(Change::Rename(from, to)); }
+                } else {
+                    result.push(Change::Rename(from, to));
+                }
             }
             other => result.push(other),
         }
     }
     result
+}
+
+/// Resolve transient destinations in one backwards pass. An overwritten or
+/// explicitly deleted destination has no surviving entry in this batch.
+fn rename_redirects(events: &[Change]) -> std::collections::HashMap<usize, Option<PathBuf>> {
+    let mut next = std::collections::HashMap::<&Path, Option<&Path>>::new();
+    let mut redirects = std::collections::HashMap::new();
+    for (i, event) in events.iter().enumerate().rev() {
+        match event {
+            Change::Rename(from, to) => {
+                let end = next.insert(to, None).unwrap_or(Some(to));
+                next.insert(from, end);
+                if end != Some(to.as_path()) {
+                    redirects.insert(i, end.map(Path::to_path_buf));
+                }
+            }
+            Change::Remove(path) => { next.insert(path, None); }
+            _ => {}
+        }
+    }
+    redirects
+}
+
+/// Preserve the transient name for the ordered UI delta. The later rename
+/// replaces this row with its final metadata in the same batch.
+fn intermediate_entry(path: PathBuf, entry: &fldr_model::file_entry::FileEntry) -> fldr_model::file_entry::FileEntry {
+    fldr_model::file_entry::FileEntryData {
+        name: path.file_name().unwrap_or_default().to_string_lossy().as_ref().into(),
+        path, kind: entry.kind(), size: entry.size(), modified: entry.modified,
+        _is_hidden: entry.is_hidden(), _is_symlink: entry.is_symlink(),
+        archive_root: None, recycle_info: None,
+    }.into()
 }
 
 pub fn watch_path(path: &Path, tx: flume::Sender<BgResult>) -> anyhow::Result<WatcherHandle> {
@@ -180,33 +225,49 @@ fn watch_path_with_mode(
                         }
                         None::<fldr_model::file_entry::FileEntry>
                     };
-                    for event in events {
+                    let mut redirects = rename_redirects(&events);
+                    for (i, event) in events.into_iter().enumerate() {
                         let path = match &event { Change::Upsert(path) | Change::Remove(path) => Some(path),
                             Change::Rename(_, to) => Some(to), Change::Rescan => None };
                         if path.is_some_and(|path| super::scan_policy::is_scan_excluded(path) && crate::vault::live::mount_root(path).is_none()) { continue; }
                         match event {
                             Change::Remove(path) => changes.push(FsChange::Remove(path)),
                             Change::Upsert(path) => {
-                                let entry = match metadata(&path) { Some(entry) => Some(entry), None => super::list::entry_for_path(&path).await };
-                                match entry {
-                                    Some(entry) => changes.push(FsChange::Upsert(entry)),
-                                    None if !path.exists() => changes.push(FsChange::Remove(path)),
-                                    None => {}
-                                }
+                                // A sharing violation or inaccessible replacement isn't
+                                // proof of deletion. Reconcile ambiguous surviving names
+                                // with one listing, as for an unreadable rename target.
+                                let entry = match metadata(&path) {
+                                    Some(entry) => entry,
+                                    None => super::list::entry_for_path(&path).await?,
+                                };
+                                changes.push(FsChange::Upsert(entry));
                             }
                             Change::Rename(from, to) => {
-                                let entry = match metadata(&to) { Some(entry) => Some(entry), None => super::list::entry_for_path(&to).await };
-                                match entry {
-                                    Some(entry) => changes.push(FsChange::Rename { from, entry }),
-                                    None => changes.push(FsChange::Remove(from)),
+                                let redirect = redirects.remove(&i);
+                                if matches!(redirect, Some(None)) {
+                                    changes.push(FsChange::Remove(from));
+                                    continue;
                                 }
+                                let target = redirect.flatten();
+                                let final_path = target.as_deref().unwrap_or(&to);
+                                if super::scan_policy::is_scan_excluded(final_path)
+                                    && crate::vault::live::mount_root(final_path).is_none() { return None; }
+                                // A disappeared target without a later matching event is
+                                // ambiguous. Refresh the watched scope instead of trusting
+                                // a removal inferred from one failed metadata read.
+                                let entry = match metadata(final_path) {
+                                    Some(entry) => entry,
+                                    None => super::list::entry_for_path(final_path).await?,
+                                };
+                                let entry = if target.is_some() { intermediate_entry(to, &entry) } else { entry };
+                                changes.push(FsChange::Rename { from, entry });
                             }
                             Change::Rescan => unreachable!(),
                         }
                     }
-                    changes
+                    Some(changes)
                 }));
-                let Ok(changes) = changes else {
+                let Ok(Some(changes)) = changes else {
                     if tx.send(BgResult::FsEvent(directory.clone())).is_err() {
                         break;
                     }
@@ -260,6 +321,52 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0],Change::Rename(from,to) if from==&a && to==&c));
     }
+    #[test]
+    fn swap_preserves_order_and_reads_metadata_from_the_final_name() {
+        let events = coalesce_rename_chains(vec![
+            Change::Rename("a".into(), "park".into()),
+            Change::Rename("b".into(), "a".into()),
+            Change::Rename("park".into(), "b".into()),
+        ]);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[0], Change::Rename(a, b) if a == Path::new("a") && b == Path::new("park")));
+        let redirects = rename_redirects(&events);
+        assert_eq!(redirects.get(&0), Some(&Some("b".into())));
+        assert_eq!(redirects.len(), 1);
+    }
+
+    #[test]
+    fn editor_reuse_only_requests_metadata_for_the_surviving_write() {
+        let events = coalesce_rename_chains(vec![
+            Change::Upsert("tmp".into()), Change::Remove("tmp".into()),
+            Change::Upsert("tmp".into()), Change::Rename("tmp".into(), "document".into()),
+            Change::Upsert("document".into()), Change::Remove("document".into()),
+            Change::Upsert("document".into()), Change::Upsert("document".into()),
+        ]);
+        assert!(matches!(&events[..], [
+            Change::Remove(_), Change::Rename(_, _), Change::Remove(_), Change::Upsert(name)
+        ] if name == Path::new("document")));
+        assert_eq!(rename_redirects(&events).get(&1), Some(&None));
+    }
+
+    #[test]
+    fn atomic_save_preserves_replacement_and_discards_removed_backup() {
+        let events = coalesce_rename_chains(vec![
+            Change::Rename("file".into(), "backup".into()),
+            Change::Rename("temp".into(), "file".into()),
+            Change::Remove("backup".into()),
+        ]);
+        assert_eq!(rename_redirects(&events).get(&0), Some(&None));
+        assert!(matches!(&events[1], Change::Rename(from, to) if from == Path::new("temp") && to == Path::new("file")));
+        let events = coalesce_rename_chains(vec![
+            Change::Rename("file".into(), "park".into()),
+            Change::Remove("target".into()),
+            Change::Rename("park".into(), "target".into()),
+        ]);
+        assert_eq!(events.len(), 3);
+        assert_eq!(rename_redirects(&events).get(&0), Some(&Some("target".into())));
+    }
+
     fn wait_for(rx: &flume::Receiver<BgResult>, predicate: impl Fn(&FsChange) -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {

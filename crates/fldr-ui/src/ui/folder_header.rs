@@ -107,8 +107,14 @@ impl App {
             _ => None,
         };
         let ts = self.state.tab_states.get_mut(&pane)?;
-        if ts.load_state != LoadState::Loaded || (ts.search.active && ts.search.recursive) { return None; }
-        if ts.entries.len() + ts.omitted.len() >= 4096 && !ts.summary_ready() {
+        if matches!(ts.load_state, LoadState::Error(_)) || (ts.search.active && ts.search.recursive) {
+            return None;
+        }
+        // The strip owns layout even during progressive loading. Only its contents
+        // depend on the asynchronous summary, never the position of the viewport.
+        let summary = if ts.load_state != LoadState::Loaded {
+            ts.displayed_folder_summary()
+        } else if ts.entries.len() + ts.omitted.len() >= 4096 && !ts.summary_ready() {
             let (op, version) = (ts.last_nav_op_id, ts.entries_version);
             if ts.pending_summary.is_none() {
                 ts.pending_summary = Some((op, version));
@@ -120,15 +126,17 @@ impl App {
                     });
                 });
             }
-            return None;
-        }
-        let summary = ts.folder_summary();
+            ts.displayed_folder_summary()
+        } else {
+            Some(ts.folder_summary())
+        };
         drop(folder_icon);
         Some(self.folder_strip(pane, name, size, summary, cx))
     }
 
     pub(crate) fn folder_strip(&self, pane: TabId, name: String, size: Option<u64>,
-        summary: FolderSummary, cx: &mut Context<Self>) -> AnyElement {
+        summary: impl Into<Option<FolderSummary>>, cx: &mut Context<Self>) -> AnyElement {
+        let summary = summary.into();
         let t = cx.theme();
         let (fg, muted, accent, border) = (t.foreground, t.muted_foreground, t.accent, t.border);
         let ts = &self.state.tab_states[&pane];
@@ -136,7 +144,8 @@ impl App {
         let active = ts.category;
         let network = self.tab_data_for(pane).is_some_and(|d| matches!(d.location, Location::Network(..)));
         let showing = ts.hidden_override.unwrap_or(network || self.state.settings.show_hidden);
-        let detail = folder_detail(&summary, size, network);
+        let detail = summary.as_ref().map_or_else(String::new, |s| folder_detail(s, size, network));
+        let summary = summary.unwrap_or_default();
         let windows = is_windows_theme(&self.state.profiles.active().theme);
         let mut controls = h_flex().id(("folder-categories", pane.0)).gap_2()
             .flex_none().whitespace_nowrap();

@@ -338,7 +338,6 @@ struct RawCellData {
     show_cell_check: bool,
     icon: FileIcon,
     folder_size: Option<String>,
-    subdued_size: bool,
 }
 
 #[derive(Clone)]
@@ -578,7 +577,6 @@ impl Element for GridDgElement {
                     app.context_info.stats.display_cell(&entry.path(), std::time::Instant::now())
                 } else { fldr_model::folder_stats::SizeCell::Unknown };
                 items.push(RawCellData {
-                    subdued_size: crate::ui::folder_stats_presentation::subdued(size_cell),
                     pos,
                     entry_idx,
                     rel_x,
@@ -620,7 +618,8 @@ impl Element for GridDgElement {
                 app.state.tab_states.get(&pane_id).map_or(0, |ts| {
                     super::details_element::row_content_epoch(ts, app.type_filters.get(&pane_id))
                 }),
-                cx.reduce_motion()
+                app.take_watcher_snap(pane_id)
+                    || cx.reduce_motion()
                     || app.rubber.is_some()
                     || app.rename_edit.is_some()
                     || app.is_drag_active(has_gpui_drag),
@@ -740,7 +739,7 @@ impl Element for GridDgElement {
             let folder_size_line = raw.folder_size.as_ref().and_then(|text| {
                 let metrics = crate::ui::grid_presentation::badge_metrics(side, zoom_scale)?;
                 Some(shape_text_truncated(text, &badge_font, px(metrics.font),
-                    if raw.subdued_size { self.colors.muted } else { self.colors.fg },
+                    self.colors.fg,
                     metrics.width - metrics.padding*2.0, window))
             });
             cells.push(GridDgPreparedCell {
@@ -1439,7 +1438,7 @@ impl App {
                     .and_then(|ts| ts.entries.get(entry_idx))
                     .map(|entry| {
                         (
-                            entry.name.to_string(),
+                            super::details::tooltip_name(&self.context_info.stats, entry),
                             entry.path(),
                             matches!(entry.kind(), FileKind::Dir),
                             entry.size(),
@@ -1593,8 +1592,10 @@ impl App {
             let mut shared = Vec::new();
             let mut request_folder_icon = false;
             let mut all_visible = Vec::new();
+            let defer_prefetch = self.stats_minimized || (self.was_inactive && self.state.settings.eco_mode);
             for vi in prefetch_order(range.clone(), prefetch) {
                 let ahead = !range.contains(&vi);
+                if ahead && defer_prefetch { continue; }
                 let Some(&entry_idx) = cells.get(vi) else {
                     continue;
                 };

@@ -1,7 +1,7 @@
 //! Viewport-only automatic policy; unidentified fixed media follows the HDD gate.
 use crate::settings::Settings;
 use crate::{
-    file_entry::{FileEntry, FileKind},
+    file_entry::FileEntry,
     folder_stats::MAX_REQUEST_PATHS,
 };
 use std::path::{Path, PathBuf};
@@ -19,12 +19,18 @@ pub fn viewport_rows(cells: &[usize], range: std::ops::Range<usize>, intersects:
 
 /// Bounded viewport snapshot; roots may expose eligible children, never themselves.
 pub fn visible_folders(directory: &Path, entries: &[FileEntry], rows: &[usize]) -> Vec<PathBuf> {
+    visible_size_rows(directory, entries, rows).into_iter().filter(|p| !protected_path(p)).collect()
+}
+
+/// Listed Windows and application directories can have a readable total even
+/// where recursive background work would normally be excluded.
+pub fn visible_size_rows(directory: &Path, entries: &[FileEntry], rows: &[usize]) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     rows.iter()
         .filter_map(|i| entries.get(*i))
-        .filter(|e| e.kind() == FileKind::Dir && !e.is_symlink() && !e.is_cloud_placeholder())
+        .filter(|e| e.can_request_folder_size())
         .map(FileEntry::path)
-        .filter(|p| p.parent() == Some(directory) && !protected_path(p))
+        .filter(|p| p.parent() == Some(directory) && (!protected_path(p) || system_size_path(p)))
         .filter(|p| seen.insert(crate::folder_stats::key(p)))
         .take(MAX_REQUEST_PATHS)
         .collect()
@@ -100,6 +106,19 @@ pub fn protected_path(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// Allow the visible system and application folders under the standard
+/// account. Exclusions for private data, churn areas and links still apply.
+pub fn system_size_path(path: &Path) -> bool {
+    let p = crate::folder_stats::key(path);
+    if !p.is_absolute() || !matches!(p.components().next(),
+        Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_))) {
+        return false;
+    }
+    p.components().nth(2).and_then(|c| c.as_os_str().to_str()).is_some_and(|n| {
+        ["Windows","Program Files","Program Files (x86)","Recovery"].iter().any(|name| n.eq_ignore_ascii_case(name))
+    })
 }
 
 /// A failed seek-property query does not make a known fixed volume an SSD.
@@ -190,6 +209,11 @@ impl Classifications {
         if self.generation != generation {
             return false;
         }
+        self.remember(path, kind, now);
+        true
+    }
+    pub fn remember(&mut self, path: &Path, kind: StorageKind, now: std::time::Instant) {
+        let key = crate::folder_stats::key(path);
         if self.entries.len() >= 512 && !self.entries.contains_key(&key) {
             if let Some(oldest) = self
                 .entries
@@ -201,7 +225,6 @@ impl Classifications {
             }
         }
         self.entries.insert(key, (kind, now));
-        true
     }
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);

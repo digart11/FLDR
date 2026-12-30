@@ -24,6 +24,9 @@ use std::{
     time::Instant,
 };
 
+#[cfg(windows)]
+use super::views::portable::quick::DevicePreview;
+
 mod animation;
 #[cfg(windows)]
 mod footer;
@@ -87,7 +90,7 @@ enum Reader {
 
 struct Viewer {
     #[cfg(windows)]
-    _portable_cache: Option<tempfile::TempDir>,
+    device: Option<DevicePreview>,
     reader: Option<Reader>,
     owner: WeakEntity<App>,
     page: u32,
@@ -162,6 +165,10 @@ impl App {
             }
         }
         let tile = self.state.focused_tile;
+        #[cfg(windows)]
+        if self.toggle_device_preview(tile, window, cx) {
+            return;
+        }
         if !self
             .tab_data_for(tile)
             .is_some_and(|t| t.location.is_directory())
@@ -189,8 +196,8 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(crate) fn preview_portable_file(&mut self, tile: TileId, dir: tempfile::TempDir,
-        path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn preview_portable_file(&mut self, tile: TileId, order: Vec<usize>, pos: usize,
+        read: DevicePreview, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.focused_tile != tile || self.active_portable_device(tile).is_none()
             || self.tab_closing.contains_key(&tile) || self.pane_closing.contains_key(&tile)
         {
@@ -199,16 +206,13 @@ impl App {
         if let Some(old) = self.quick_view.take() {
             let _ = old.update(cx, |_, w, _| w.remove_window());
         }
-        let entry = fldr_model::file_entry::FileEntryData {
-            name: path.file_name().unwrap_or_default().to_string_lossy().to_string().into(),
-            path, kind: fldr_model::file_entry::FileKind::File, size: None, modified: None,
-            _is_hidden: false, _is_symlink: false, archive_root: None, recycle_info: None,
-        }.into();
-        self.open_viewer(tile, Arc::from([entry]), Arc::new(vec![0]), vec![0], 0, Some(dir), window, cx);
+        // Device indices are positions in the current filtered WPD listing.
+        // Never turn a device label into a local file entry.
+        self.open_viewer(tile, Arc::from([]), Arc::new(vec![]), order, pos, Some(read), window, cx);
     }
 
     fn open_viewer(&mut self, tile: TileId, entries: Arc<[FileEntry]>, cells: Arc<Vec<usize>>,
-        order: Vec<usize>, pos: usize, #[cfg(windows)] portable_cache: Option<tempfile::TempDir>,
+        order: Vec<usize>, pos: usize, #[cfg(windows)] device: Option<DevicePreview>,
         window: &mut Window, cx: &mut Context<Self>) {
         let rt = self.rt.clone();
         let prefs = self.state.settings.quick_view_media;
@@ -277,7 +281,7 @@ impl App {
                     .detach();
                 let mut this = Viewer {
                     #[cfg(windows)]
-                    _portable_cache: portable_cache,
+                    device,
                     reader: None,
                     owner: owner.downgrade(),
                     page: 0,
@@ -360,7 +364,18 @@ impl App {
 
 impl Viewer {
     fn path(&self) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(device) = &self.device {
+            return device.file.as_ref().map(|(_, path)| path.clone()).unwrap_or_default();
+        }
         self.entries[self.order[self.pos]].path()
+    }
+    fn display_name(&self) -> String {
+        #[cfg(windows)]
+        if let Some(device) = &self.device {
+            return device.name.clone();
+        }
+        self.path().file_name().unwrap_or_default().to_string_lossy().into_owned()
     }
     fn cancel(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -384,13 +399,43 @@ impl Viewer {
             let _ = w.drop_image(old);
         }
         self.status = "Loading…".into();
-        w.set_window_title(&format!(
-            "{} — FLDR Quick View",
-            self.path()
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-        ));
+        w.set_window_title(&format!("{} — FLDR Quick View", self.display_name()));
+        #[cfg(windows)]
+        if let Some(device) = &mut self.device {
+            if let Some(task) = device.read(&self.rt) {
+                self.cancel();
+                self.cache.clear();
+                self.status = "Reading from device…".into();
+                let serial = self.generation.load(Ordering::Acquire);
+                cx.spawn_in(w, async move |weak, cx| {
+                    let result = task.await.unwrap_or_else(|_| Err("Device reader stopped".into()));
+                    let _ = weak.update_in(cx, |this, w, cx| {
+                        if this.generation.load(Ordering::Acquire) != serial {
+                            return;
+                        }
+                        let Some(device) = &mut this.device else { return };
+                        match result {
+                            Ok((dir, path)) => {
+                                let valid = this.owner.update(cx, |app, _| {
+                                    app.device_preview_current(this.tile, device)
+                                }).unwrap_or(false);
+                                if valid {
+                                    device.file = Some((Arc::new(dir), path));
+                                    this.request(this.edge(w), w, cx);
+                                    return;
+                                }
+                                this.status = "The folder changed. Close Quick View and refresh.".into();
+                            }
+                            Err(error) => this.status = format!("Preview unavailable. {error}"),
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+                cx.notify();
+                return;
+            }
+            if device.file.is_none() { return; }
+        }
         self.request(self.edge(w), w, cx);
     }
     fn edge(&self, w: &Window) -> u32 {
@@ -407,6 +452,14 @@ impl Viewer {
         self.cancel();
         self.requested = edge;
         let path = self.path();
+        // Preserve the temp directory until even a cancelled blocking decoder
+        // has closed its handles. Stale results cannot re-enter a later view.
+        #[cfg(windows)]
+        let lease = self.device.as_ref().and_then(|d| d.file.as_ref().map(|(dir, _)| dir.clone()));
+        #[cfg(windows)]
+        let device_image = self.device.as_ref().is_some_and(|d| d.image);
+        #[cfg(not(windows))]
+        let device_image = false;
         let generation = self.generation.clone();
         let serial = generation.load(Ordering::Acquire);
         // Start the native worker independently of Shell metadata. A failed
@@ -430,6 +483,8 @@ impl Viewer {
             let permit = WORKERS.acquire().await.map_err(|e| e.to_string())?;
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                #[cfg(windows)]
+                let _lease = lease;
                 let cancelled = || generation.load(Ordering::Acquire) != serial;
                 if cancelled() {
                     return Err("Cancelled".into());
@@ -447,8 +502,14 @@ impl Viewer {
                         let _ = early.send(frame);
                     }
                 };
-                let content = quick::load_progressive(&version, edge, page, &cancelled, control.as_ref(), first)
-                    .unwrap_or_else(|error| quick::Content { details: vec![error], ..Default::default() });
+                let content = match quick::load_progressive(&version, edge, page, &cancelled, control.as_ref(), first) {
+                    Ok(content) if device_image && content.picture.is_none() => {
+                        return Err("Image format unavailable or file damaged.".into());
+                    }
+                    Err(error) if device_image => return Err(format!("Cannot preview this image. {error}")),
+                    Err(error) => quick::Content { details: vec![error], ..Default::default() },
+                    Ok(content) => content,
+                };
                 compose(version, edge, page, turn, fallback, cancelled, content)
             })
             .await
@@ -515,6 +576,32 @@ impl Viewer {
     fn step(&mut self, d: isize, w: &mut Window, cx: &mut Context<Self>) {
         let tile = self.tile;
         let origin = self.owner.clone();
+        #[cfg(windows)]
+        if let Some(device) = &self.device {
+            let Some(next) = self.pos.checked_add_signed(d) else { return };
+            let Some(&visible_pos) = self.order.get(next) else { return };
+            let result = origin.update(cx, |app, cx| app.step_device_preview(tile, device, visible_pos, cx));
+            match result {
+                Ok(Ok(read)) => {
+                    self.device = Some(read);
+                    self.page = 0;
+                    self.turn = 0;
+                    self.pos = next;
+                    self.start(w, cx);
+                }
+                Ok(Err(reason)) => {
+                    self.cancel();
+                    if let Some(image) = self.current.take() { let _ = w.drop_image(image); }
+                    if let Some(image) = self.active.take().and_then(|f| f.image.clone()) {
+                        let _ = w.drop_image(image);
+                    }
+                    self.status = reason;
+                    cx.notify();
+                }
+                Err(_) => w.remove_window(),
+            }
+            return;
+        }
         let selected = origin.update(cx, |owner, cx| {
             let cells = owner.view_cells(tile);
             let tab = owner.state.tab_states.get_mut(&tile)?;
@@ -710,6 +797,10 @@ impl Reader {
             Self::Text(state) => gpui_component::input::Input::new(state)
                 .disabled(true).appearance(false).h_full().cursor_text().into_any_element(),
             Self::Formatted(state) => gpui_component::text::TextView::new(state)
+                .style(gpui_component::text::TextViewStyle {
+                    preview_link_filter: Some(fldr_core::fs::preview::web_link),
+                    ..Default::default()
+                })
                 .selectable(true).scrollable(true).h_full().into_any_element(),
         }
     }
@@ -727,7 +818,7 @@ impl Render for Viewer {
             f.version.path.extension().is_some_and(|x|x.eq_ignore_ascii_case("svg")))) {
             self.request(edge,w,cx);
         }
-        let name=self.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = self.display_name();
         let button=|id:&'static str|Button::new(id).small().compact().ghost();
         let navigation = h_flex().gap_1().items_center().flex_shrink_0()
             .child(footer_button("previous").icon(IconName::ChevronLeft).tooltip("Previous file (←)")
@@ -836,7 +927,7 @@ impl Render for Viewer {
                     "enter" if !event.is_held=>{
                         // The disposable copy must never become a launch or edit target.
                         #[cfg(windows)]
-                        if this._portable_cache.is_some() { cx.stop_propagation(); return; }
+                        if this.device.is_some() { cx.stop_propagation(); return; }
                         let path=this.path();
                         if !fldr_core::vault::live::is_private(&path) && !fldr_core::vault::is_private_path(&path) {
                             let _=this.owner.update(cx,|app,_|app.process_actions([crate::input::action::Action::Open(vec![path])]));

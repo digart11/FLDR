@@ -125,6 +125,13 @@ unsafe extern "system" fn fldr_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     let hook = WINDOW_HOOKS.with(|hooks| hooks.borrow().get(&(hwnd.0 as isize)).cloned());
+    // GPUI parks frame requests on minimize and omits its resize callback.
+    // Wake maintenance even when an already inactive window was minimized.
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_SIZE
+        && wparam.0 == windows::Win32::UI::WindowsAndMessaging::SIZE_MINIMIZED as usize
+    {
+        crate::ui_wake::wake();
+    }
     // Device broadcasts reach this top-level HWND. Queue work after WndProc returns.
     if msg == 0x0219 && matches!(wparam.0, 0x0007 | 0x8000 | 0x8004) {
         if let Some((_, queue)) = &hook {

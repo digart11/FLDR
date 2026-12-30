@@ -18,6 +18,22 @@ fn skip(metadata: &Metadata) -> bool {
     }
 }
 
+// Portable enumeration remains strict. Only a verified Cloud Files directory
+// may pass the initial size request and enter the no-follow native cursor.
+fn skip_requested(path: &Path, meta: &Metadata) -> bool {
+    if !skip(meta) { return false; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use fldr_win_space::directory::{attributes_require_hydration, local_cloud_directory};
+        if meta.is_dir() && !meta.is_symlink() && !attributes_require_hydration(meta.file_attributes())
+            && local_cloud_directory(path) { return false; }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    true
+}
+
 #[derive(Clone, Copy)]
 struct EntryInfo { size: u64, file: bool, dir: bool, skip: bool }
 impl EntryInfo {
@@ -25,9 +41,12 @@ impl EntryInfo {
         Self { size: meta.len(), file: meta.is_file(), dir: meta.is_dir(), skip: skip(meta) }
     }
     #[cfg(windows)]
-    fn native(attributes: u32, size: u64) -> Self {
+    fn native(attributes: u32, size: u64, tag: u32) -> Self {
+        use fldr_win_space::directory::{local_cloud_record, skip_statistics_entry};
+        // A file contributes only its listed logical EOF. No file data handle
+        // is opened. A directory must also pass the native handle check.
         Self { size, file: attributes & 0x10 == 0, dir: attributes & 0x10 != 0,
-            skip: fldr_win_space::directory::skip_statistics_entry(attributes) }
+            skip: skip_statistics_entry(attributes) && !local_cloud_record(attributes, tag) }
     }
 }
 
@@ -52,6 +71,20 @@ pub(crate) fn ordinary_file(name: &[u8]) -> bool {
     // ASCII and BMP-only names need no scalar decoding.
     !units.clone().any(|c| matches!(c[1], 0xd8..=0xdf))
         || char::decode_utf16(units.map(|c| u16::from_le_bytes([c[0], c[1]]))).all(|c| c.is_ok())
+}
+
+#[cfg(windows)]
+mod ssd;
+
+/// Use the compact folder-size engine by default on Windows. An explicit
+/// FLDR_SIZE_ENGINE=parallel retains the previous SSD implementation.
+pub fn rc2_enabled() -> bool {
+    cfg!(windows) && std::env::var_os("FLDR_SIZE_ENGINE").is_none_or(|value| value == "rc2")
+}
+
+#[cfg(windows)]
+pub(crate) fn pilot_enabled() -> bool {
+    std::env::var_os("FLDR_SIZE_ENGINE").is_none_or(|value| value == "parallel" || value == "rc2")
 }
 
 enum Visit {
@@ -81,7 +114,7 @@ impl Entries {
     }
     fn open(path: &Path) -> std::io::Result<Self> {
         #[cfg(windows)]
-        match fldr_win_space::directory::StatisticsCursor::open(path) {
+        match fldr_win_space::directory::StatisticsCursor::open_for_sizes(path) {
             Ok(cursor) => return Ok(Self::Native { cursor, path: path.to_path_buf(), started: false }),
             Err(error) if unsupported(&error) => {},
             Err(error) => return Err(error),
@@ -115,7 +148,7 @@ impl Entries {
                     }
                     Some(Ok(StatisticsItem::Entry(entry))) => {
                         *started = true;
-                        Some(Ok(Visit::Path(path.join(entry.name), Some(EntryInfo::native(entry.attributes, entry.size)))))
+                        Some(Ok(Visit::Path(path.join(entry.name), Some(EntryInfo::native(entry.attributes, entry.size, entry.reparse_tag)))))
                     }
                     Some(Err(error)) if !*started && unsupported(&error) => {
                         match Self::portable(&*path) {
@@ -166,6 +199,7 @@ pub fn scan_manual(
 }
 
 pub(super) struct Reuse {
+    pub eco_background: bool,
     pub index: std::sync::Arc<std::sync::Mutex<super::statistics::Index>>,
 }
 pub(super) fn calculate(paths: Vec<PathBuf>, cancel: &AtomicBool, reuse: &Reuse,
@@ -196,18 +230,27 @@ fn walk(
     for original in paths {
         if cancel.load(Ordering::Relaxed) { break; }
         let before = report.clone();
+        let mut reason = None;
         if excluded(&original) { report.skipped += 1; }
         else {
             match fs::symlink_metadata(&original) {
-                Ok(meta) if skip(&meta) => report.skipped += 1,
+                Ok(meta) if skip_requested(&original, &meta) => report.skipped += 1,
                 Ok(meta) => match fs::canonicalize(&original) {
                     Ok(canonical) => { roots.push((canonical, original, meta.is_dir())); continue; }
-                    Err(why) => error(&mut report, &original, &why),
+                    Err(why) => {
+                        reason = Some(why.to_string());
+                        error(&mut report, &original, &why);
+                    }
                 },
-                Err(why) => error(&mut report, &original, &why),
+                Err(why) => {
+                    reason = Some(why.to_string());
+                    error(&mut report, &original, &why);
+                }
             }
         }
-        directory_ready(DirectoryStats::new(original, delta(&report, &before, false)));
+        let mut failed = delta(&report, &before, false);
+        failed.first_error = reason;
+        directory_ready(DirectoryStats::new(original, failed));
     }
     let mut requested_aliases: std::collections::HashMap<PathBuf, Vec<PathBuf>> = std::collections::HashMap::new();
     for (canonical, original, is_dir) in &roots {
@@ -248,6 +291,7 @@ fn walk(
         if _is_directory && !excluded(&root) && !required.contains(&root) {
             if let Some(session) = reuse {
                 let saved = session.index.lock().unwrap().lookup(&root, policy == Policy::Automatic);
+                let saved = saved.or_else(|| crate::search::native::folder_size(&root, policy == Policy::Automatic));
                 if let Some(saved) = saved {
                     report.bytes = report.bytes.saturating_add(saved.bytes);
                     report.files = report.files.saturating_add(saved.files);
@@ -280,7 +324,16 @@ fn walk(
                         }
                         continue;
                     }
-                    Some(Err(why)) => { error(&mut report, &frame.path, &why); continue; }
+                    Some(Err(why)) => {
+                        // A provider can repeat an enumeration error indefinitely.
+                        // End this frame once and continue with its siblings.
+                        let frame = stack.pop().unwrap();
+                        error(&mut report, &frame.path, &why);
+                        let mut failed = delta(&report, &frame.before, false);
+                        failed.first_error = Some(why.to_string());
+                        emit(&frame.path, failed);
+                        continue;
+                    }
                     None => {
                         let frame = stack.pop().unwrap();
                         let result = delta(&report, &frame.before, false);
@@ -298,9 +351,14 @@ fn walk(
             } else { break; };
             let before = report.clone();
             let mut terminal_directory = false;
+            let mut reason = None;
             if excluded(&path) { report.skipped += 1; terminal_directory = true; }
             else {
-                match cached.map(Ok).unwrap_or_else(|| fs::symlink_metadata(&path).map(|meta| EntryInfo::from_metadata(&meta))) {
+                match cached.map(Ok).unwrap_or_else(|| fs::symlink_metadata(&path).map(|meta| {
+                    let mut info = EntryInfo::from_metadata(&meta);
+                    if path == root && info.skip { info.skip = skip_requested(&path, &meta); }
+                    info
+                })) {
                     Ok(meta) if meta.skip => { report.skipped += 1; terminal_directory = true; }
                     Ok(meta) if meta.file => {
                         report.bytes = report.bytes.saturating_add(meta.size);
@@ -331,17 +389,21 @@ fn walk(
                                     let fold = false;
                                     stack.push(Frame { path: path.clone(), entries, before: own_start, fold });
                                 }
-                                Err(why) => { error(&mut report, &path, &why); terminal_directory = true; }
+                                Err(why) => { reason = Some(why.to_string()); error(&mut report, &path, &why); terminal_directory = true; }
                             }
                         }
                     }
                     Ok(_) => { report.skipped += 1; }
-                    Err(why) => { error(&mut report, &path, &why); terminal_directory = true; }
+                    Err(why) => { reason = Some(why.to_string()); error(&mut report, &path, &why); terminal_directory = true; }
                 }
             }
             if terminal_directory {
                 let mut result = delta(&report, &before, false);
                 result.folders = 0; // This directory is not its own descendant.
+                // Distinguish the requested folder itself being excluded from
+                // a readable directory containing only skipped placeholders.
+                result.first_error = reason.or_else(|| (path == root && result.skipped > 0)
+                    .then(|| "This folder is excluded, offline or requires recall.".to_string()));
                 emit(&path, result);
             }
             if last.elapsed() >= Duration::from_millis(150) { publish(report.clone()); last = Instant::now(); }
@@ -386,11 +448,44 @@ pub(super) fn calculate_automatic(
         if let Some(group) = unique.iter_mut().find(|group|
             group.iter().any(|p| key.starts_with(fldr_model::folder_stats::key(p)))) {
             group.push(path);
-        } else if unique.len() < limit {
+        } else if unique.len() < limit || reuse.is_some() {
             unique.push(vec![path]);
-        } else if reuse.is_some() {
-            let i = unique.iter().enumerate().min_by_key(|(_,v)|v.len()).unwrap().0;
-            unique[i].push(path);
+        }
+    }
+    // For an uncached, local SSD viewport, prioritize shallow siblings. Read at
+    // most one short sample per top-level row, never recurse for scheduling.
+    // The catalog batch has already removed rows with validated totals.
+    #[cfg(windows)]
+    if limit > 1 && unique.len() > limit {
+        let mut scratch = vec![0u64; 8192];
+        unique.sort_by_cached_key(|paths| {
+            let p = &paths[0];
+            if cancel.load(Ordering::Relaxed) || p.parent().is_none()
+                || super::scan_policy::is_statistics_excluded(p) {
+                return (0,0);
+            }
+            let Ok(mut cursor) = fldr_win_space::directory::StatisticsCursor::open(p) else {
+                return (0,0);
+            };
+            let mut dirs = 0;
+            let mut entries = 0;
+            while entries < 64 {
+                let Some(Ok(entry)) = cursor.next_entry(&mut scratch) else { break };
+                entries += 1;
+                if entry.attributes & 0x10 != 0 { dirs += 1; }
+            }
+            (dirs, entries)
+        });
+    }
+    // Only the coordinator's SSD viewport is eligible. Manual, overlapping,
+    // unsupported and opted-out batches keep the original traversal.
+    #[cfg(windows)]
+    if limit == 2 && pilot_enabled() {
+        if let Some(session) = reuse {
+            if let Some(report) = ssd::run(&unique, cancel, session, &directory_ready, &publish) {
+                publish(report.clone());
+                return report;
+            }
         }
     }
     let reports = std::sync::Mutex::new(vec![SizeReport::default(); unique.len()]);
@@ -419,13 +514,23 @@ pub(super) fn calculate_automatic(
             publish(aggregate(&reports, false, cancel.load(Ordering::Relaxed)));
         }, &directory_ready);
     };
-    if unique.len() < 2 {
-        for (index, path) in unique.into_iter().enumerate() { run(index, path); }
+    if unique.len() < 2 || limit == 1 {
+        for (index, path) in unique.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) { break; }
+            run(index, path);
+        }
     } else {
+        // A slow directory must not hold one worker idle behind the other.
+        let queue = std::sync::Mutex::new(unique.into_iter().enumerate());
         std::thread::scope(|scope| {
-            for (index, path) in unique.into_iter().enumerate() {
-                let run = &run;
-                scope.spawn(move || run(index, path));
+            for _ in 0..limit {
+                scope.spawn(|| {
+                    while !cancel.load(Ordering::Relaxed) {
+                        let next = queue.lock().unwrap().next();
+                        let Some((index, path)) = next else { break };
+                        run(index, path);
+                    }
+                });
             }
         });
     }
@@ -439,14 +544,30 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     #[test]
+    fn native_cloud_sizes_use_only_local_records() {
+        let pinned = EntryInfo::native(0x80431, 0, 0x9000_f01a);
+        assert!(pinned.dir && !pinned.skip);
+        let file = EntryInfo::native(0x420, 371, 0x9000_201a);
+        assert!(file.file && !file.skip && file.size == 371);
+        for flag in [0x1000, 0x40000, 0x400000] {
+            assert!(EntryInfo::native(0x80431 | flag, 0, 0x9000_f01a).skip);
+            assert!(EntryInfo::native(0x420 | flag, 371, 0x9000_201a).skip);
+        }
+        for tag in [0x8000_0021, 0xa000_0003, 0xa000_000c] {
+            assert!(EntryInfo::native(0x410, 0, tag).skip);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn cached_attributes_keep_all_existing_reparse_and_cloud_exclusions() {
         for flags in [0x400, 0x1000, 0x40000, 0x400000, 0x410, 0x1010] {
-            assert!(EntryInfo::native(flags, 123).skip);
+            assert!(EntryInfo::native(flags, 123, 0).skip);
         }
-        assert!(!EntryInfo::native(0x20, 123).skip);
-        assert!(EntryInfo::native(0x10, 0).dir);
-        assert!(EntryInfo::native(0x20, 123).file);
-        assert_eq!(EntryInfo::native(0x20, 123).size, 123);
+        assert!(!EntryInfo::native(0x20, 123, 0).skip);
+        assert!(EntryInfo::native(0x10, 0, 0).dir);
+        assert!(EntryInfo::native(0x20, 123, 0).file);
+        assert_eq!(EntryInfo::native(0x20, 123, 0).size, 123);
         for code in [1, 50, 87, 124] { assert!(unsupported(&std::io::Error::from_raw_os_error(code))); }
         for code in [2, 3, 5, 32, 53, 64] { assert!(!unsupported(&std::io::Error::from_raw_os_error(code))); }
         assert!(!unsupported(&std::io::Error::new(std::io::ErrorKind::InvalidData, "partial page")));
@@ -465,6 +586,12 @@ mod tests {
         let mut entries = Vec::new();
         let report = scan_with_stats(vec![fixture.0.clone()], &AtomicBool::new(false), |_| false, |_| {}, |entry| entries.push(entry));
         let optimized = scan_manual(vec![fixture.0.clone()], &AtomicBool::new(false), |_| {}, |_| {});
+        if fldr_win_space::storage::local_statistics_ntfs(&fixture.0) {
+            let reuse = crate::fs::statistics::test_index(std::slice::from_ref(&fixture.0));
+            let auto = calculate_automatic(vec![fixture.0.clone()], &AtomicBool::new(false), 2,
+                Some(&reuse), |_| {}, |_| {});
+            assert_eq!((auto.files, auto.bytes, auto.skipped), (0, 0, 1));
+        }
         unsafe { SetFileAttributesW(PCWSTR(name.as_ptr()), FILE_ATTRIBUTE_NORMAL).unwrap(); }
         assert_eq!((report.files, report.bytes, report.skipped), (0, 0, 1));
         assert_eq!((optimized.files, optimized.bytes, optimized.skipped), (0, 0, 1));
@@ -565,9 +692,12 @@ mod tests {
         assert!(sid.starts_with("S-1-"));
         let deny = std::process::Command::new("icacls.exe").arg(&child).arg("/deny").arg(format!("*{sid}:(RD)")).output().unwrap();
         assert!(deny.status.success());
-        let report = scan(vec![fixture.0.clone()], &AtomicBool::new(false), |_| false, |_| {});
+        let mut entries = Vec::new();
+        let report = scan_with_stats(vec![fixture.0.clone()], &AtomicBool::new(false), |_| false, |_| {}, |e| entries.push(e));
         let restore = std::process::Command::new("icacls.exe").arg(&child).arg("/remove:d").arg(format!("*{sid}")).output().unwrap();
         assert!(restore.status.success());
+        assert!(entries.iter().any(|s| s.path == child && s.report.done
+            && s.report.first_error.is_some() && s.state == fldr_model::folder_stats::State::Failed));
         assert_eq!((report.bytes, report.files, report.errors), (4, 1, 1));
         assert!(report.first_error.is_some());
     }
@@ -774,6 +904,20 @@ mod tests {
             (12, 2, 0, 0)
         );
     }
+    #[test]
+    fn every_inaccessible_root_has_a_terminal_reason() {
+        let fixture = Fixture::new();
+        let mut entries = vec![];
+        let report = scan_with_stats(
+            vec![fixture.0.join("missing-a"), fixture.0.join("missing-b")],
+            &AtomicBool::new(false), |_| false, |_| {}, |e| entries.push(e),
+        );
+        assert_eq!(report.errors, 2);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|s| s.state == fldr_model::folder_stats::State::Failed
+            && s.report.done && s.report.first_error.is_some()));
+    }
+
     #[test]
     fn cancellation_and_missing_roots_are_explicit_partial_results() {
         let fixture = Fixture::new();

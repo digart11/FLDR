@@ -98,8 +98,9 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let app_new_started = std::time::Instant::now();
-        #[cfg(windows)]
         cx.observe_window_activation(window, |this, window, cx| {
+            this.sync_window_activity(window, cx);
+            #[cfg(windows)]
             if window.is_window_active() {
                 this.places_refresh_requested = true;
                 this.portable.request_discovery();
@@ -107,6 +108,7 @@ impl App {
             }
         }).detach();
         cx.observe_window_bounds(window, |this, window, cx| {
+            this.sync_window_activity(window, cx);
             let Some(geometry) = crate::ui::window_geometry::capture(window, cx) else { return; };
             if this.state.settings.window_geometry.as_ref() == Some(&geometry) { return; }
             this.state.settings.window_geometry = Some(geometry);
@@ -161,6 +163,8 @@ impl App {
             let stats_tx = tx.clone();
             rt.spawn_blocking(move || {
                 let started = std::time::Instant::now();
+                #[cfg(windows)]
+                fldr_core::search::native::restore();
                 let path = fldr_core::fs::stats_cache::path();
                 let disk = path.as_deref().and_then(fldr_core::fs::stats_cache::load);
                 tracing::info!(elapsed_ms = started.elapsed().as_millis(), entries = disk.as_ref().map_or(0, |d| d.entries.len()), "startup: folder statistics cache loaded (background)");
@@ -180,6 +184,8 @@ impl App {
         let (icon_tx, incoming_icon_rx) = flume::unbounded();
         let (drain_icon_tx, icon_rx) = flume::unbounded();
         let wake_rx = crate::ui_wake::subscribe();
+        #[cfg(windows)]
+        fldr_core::search::native::viewport::set_wake(crate::ui_wake::wake);
         cx.observe_self(|_, _| crate::ui_wake::wake()).detach();
         cx.on_release(|app, _| {
             app.restored_tabs = Default::default();
@@ -396,11 +402,13 @@ impl App {
         #[cfg(feature = "provider-host")]
         let (cloud_tx, _) = flume::unbounded();
 
-        // Channels and input wake this task. Timers exist only for active
-        // animations, queries, caret edges and toast deadlines.
+        // Channels and input wake this task. Eco adds one inactivity deadline.
+        let activity_window = window.window_handle();
         cx.spawn(async move |this, cx| {
             #[cfg(windows)]
             let mut type_version = 0;
+            #[cfg(windows)]
+            let mut size_revision = 0;
             let mut delay = Some(Duration::ZERO);
             loop {
                 smol::future::or(
@@ -416,14 +424,33 @@ impl App {
                     },
                 )
                 .await;
+                let mut release_images = false;
                 let alive = this
                     .update(cx, |app, cx| {
+                        release_images = app.maintain_window_activity(cx);
                         let mut dirty = app.drain_bg_results(cx);
                         dirty |= app.tick_ctx_menu_timeout();
                         dirty |= app.tick_batch_blink(cx);
+                        #[cfg(windows)]
+                        if !app.stats_minimized && app.state.overlay.show_goto_bar
+                            && !app.state.profiles.active().search_in_content
+                            && !app.state.overlay.goto_state.query.trim().is_empty()
+                        {
+                            let revision = fldr_core::search::native::revision();
+                            if !app.goto_snapshot.is_pending()
+                                && app.goto_snapshot.refresh_delay(revision).is_none_or(|delay| delay.is_zero())
+                                && app.goto_snapshot.request_catalog_frame(revision) {
+                                // Wake the palette itself even while the panes are idle.
+                                if let Some((_, host)) = &app.palette_host {
+                                    host.update(cx, |_, cx| cx.notify());
+                                } else {
+                                    dirty = true;
+                                }
+                            }
+                        }
                         // Drive matching only until this query's snapshot is ready;
                         // streamed items must not repaint an already published list.
-                        if app.state.overlay.show_goto_bar
+                        if !app.stats_minimized && app.state.overlay.show_goto_bar
                             && !app.state.profiles.active().search_in_content
                             && !app.state.overlay.goto_state.query.trim().is_empty()
                             && app.goto_snapshot.is_pending()
@@ -437,6 +464,13 @@ impl App {
                         {
                             dirty |= app.drain_dnd_queue(cx);
                             dirty |= app.drain_shell_menu_events(cx);
+                            let revision = fldr_core::search::native::revision();
+                            if revision != size_revision {
+                                size_revision = revision;
+                                if app.state.settings.automatic_folder_statistics {
+                                    app.arm_automatic_statistics();
+                                }
+                            }
                             let version = crate::ui::views::details::type_version();
                             if version != type_version {
                                 type_version = version;
@@ -454,10 +488,25 @@ impl App {
                             cx.notify();
                         }
                         delay = app.maintenance_delay();
+                        #[cfg(windows)]
+                        if !app.stats_minimized && app.state.overlay.show_goto_bar && !app.state.profiles.active().search_in_content {
+                            if let Some(wait) = app.goto_snapshot.refresh_delay(fldr_core::search::native::revision()) {
+                                delay = Some(delay.map_or(wait, |current| current.min(wait)));
+                            }
+                        }
                     })
                     .is_ok();
                 if !alive {
                     break;
+                }
+                if release_images {
+                    // No paint is guaranteed while minimized. GPUI protects
+                    // frames still referenced by either retained scene.
+                    let _ = activity_window.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |app, _| {
+                            app.thumb_textures.release_retired(|frame| window.drop_unused_image_frame(frame));
+                        });
+                    });
                 }
             }
         })
@@ -479,6 +528,13 @@ impl App {
             state.overlay.enqueue_toast(
                 fldr_model::overlay::ToastKind::Error,
                 rust_i18n::t!("fileop_crash_previous_session").into_owned(),
+            );
+        }
+
+        if fldr_core::util::config::config_autosave_paused() {
+            state.overlay.enqueue_toast(
+                fldr_model::overlay::ToastKind::Error,
+                rust_i18n::t!("config_read_only_after_error").into_owned(),
             );
         }
 
@@ -591,6 +647,7 @@ impl App {
             details_row_rings: HashMap::new(),
             details_row_texts: Default::default(),
             grid_hit: HashMap::new(),
+            watcher_layouts: HashMap::new(),
             grid_hover: None,
             list_hit: HashMap::new(),
             list_hover: None,
@@ -657,7 +714,9 @@ impl App {
             shell_menu,
             dropped_in_background: false,
             sidebar_hit_model: None,
+            stats_minimized: false,
             was_inactive: false,
+            last_eco_mode: false,
             inactive_since: None,
             eco_cleared: false,
             converter: None,
@@ -765,6 +824,7 @@ impl App {
                 app.spawn_list_network_server(tab, server.clone());
             }
         }
+        app.sync_window_activity(window, cx);
         app.load_visible_restored_tabs();
         #[cfg(all(windows, feature = "external-transfer-lab"))]
         app.restore_external_copies();

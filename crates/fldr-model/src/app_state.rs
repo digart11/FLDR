@@ -25,8 +25,14 @@ pub enum BgResult {
     #[cfg(windows)]
     ClipboardFile { tab: TabId, result: Result<PathBuf, String> },
     FolderSizeUpdate { tab: TabId, generation: u64, report: crate::folder_size::SizeReport },
-    FolderStatsIndexed(Vec<crate::folder_stats::DirectoryStats>),
-    FolderStatsAccess(Vec<(PathBuf, bool)>),
+    FolderStatsIndexed { generation: u64, hits: Vec<crate::folder_stats::DirectoryStats> },
+    #[cfg(windows)]
+    FolderViewport {
+        tab: TabId, id: u64, ticket: crate::folder_stats::Ticket,
+        kind: crate::automatic_stats::StorageKind, revision: u64,
+        previous: bool, hits: Vec<crate::folder_stats::DirectoryStats>,
+    },
+    FolderStatsAccess { generation: u64, checks: Vec<(PathBuf, bool)> },
     FolderStatsChanged(Vec<crate::folder_stats::Mutation>),
     FolderStatsLoaded(Option<crate::folder_stats::DiskCache>),
     FolderStatsPersist,

@@ -44,6 +44,7 @@ pub fn run_thumbnail(
     tools: &HashMap<String, PathBuf>,
     max_edge: u32,
 ) -> Option<(Vec<u8>, usize, usize)> {
+    if !crate::fs::preview::helper_input(input) { return None; }
     let output = std::env::temp_dir().join(format!("fldr-extthumb-{}.png", uuid::Uuid::new_v4()));
     let argv = argv::build_thumb_argv(run_tmpl, input, &output);
     let (program, args) = argv.split_first()?;
@@ -55,14 +56,8 @@ pub fn run_thumbnail(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let ran = cmd.output();
-    let ok = matches!(&ran, Ok(out) if out.status.success());
-    let decoded = if ok {
-        ::image::open(&output).ok().map(|img| {
-            let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-            let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-            (thumb.into_raw(), w, h)
-        })
+    let decoded = if crate::fs::preview::run_file_helper(&mut cmd).is_ok_and(|status| status.success()) {
+        crate::fs::preview::raster_thumbnail(&output, max_edge, false).ok()
     } else {
         None
     };

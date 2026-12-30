@@ -1705,7 +1705,7 @@ impl App {
                 // ── Preview editor ────────────────────────────────────────────
                 Action::SavePreviewFile => {
                     if let Some(editor) = &mut self.preview_editor {
-                        if editor.path.to_string_lossy().starts_with("remote-preview:") { continue; }
+                        if editor.read_only { continue; }
                         if editor.dirty {
                             // `cached_text` is kept current by the InputState Change
                             // subscription; no `cx` needed here.
@@ -2003,8 +2003,19 @@ fn spawn_windows_terminal(dir: &std::path::Path, elevated: bool) -> std::io::Res
     if !dir.is_dir() {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("folder unavailable: {}", dir.display())));
     }
+    // Resolve the Windows app execution alias without searching the working
+    // directory. An elevated request must never fall back to an arbitrary PATH.
+    let terminal = dirs::data_local_dir()
+        .filter(|base| base.is_absolute())
+        .map(|base| base.join(r"Microsoft\WindowsApps\wt.exe"))
+        .filter(|path| path.symlink_metadata().is_ok())
+        .or_else(|| if elevated { None } else { fldr_core::ext::registry::binary_path("wt.exe") })
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Windows Terminal alias unavailable"))?;
+    if dir.as_os_str().to_string_lossy().contains(';') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Windows Terminal treats semicolons as command separators"));
+    }
     if !elevated {
-        std::process::Command::new("wt.exe").arg("-d").arg(dir).spawn()?;
+        std::process::Command::new(&terminal).arg("-d").arg(dir).spawn()?;
         return Ok(());
     }
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -2012,10 +2023,14 @@ fn spawn_windows_terminal(dir: &std::path::Path, elevated: bool) -> std::io::Res
     use windows::core::PCWSTR;
     use std::os::windows::ffi::OsStrExt;
     let verb: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
-    let exe: Vec<u16> = "wt.exe".encode_utf16().chain(std::iter::once(0)).collect();
+    let exe: Vec<u16> = terminal.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // Windows path components cannot contain a quote, so this preserves one -d argument.
     let mut arguments = std::ffi::OsString::from("-d \"");
     arguments.push(dir.as_os_str());
+    // Escape trailing backslashes before the closing Windows argument quote.
+    for _ in dir.as_os_str().as_encoded_bytes().iter().rev().take_while(|c| **c == b'\\') {
+        arguments.push("\\");
+    }
     arguments.push("\"");
     let params: Vec<u16> = arguments.encode_wide().chain(std::iter::once(0)).collect();
     let result = unsafe { ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(exe.as_ptr()),

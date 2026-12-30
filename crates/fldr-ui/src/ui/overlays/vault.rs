@@ -669,13 +669,9 @@ impl App {
                                         .text_size(s(13.))
                                         .child(entry.name.clone()),
                                 )
-                                .child(div().text_size(s(11.)).text_color(muted).child(
-                                    if directory {
-                                        String::new()
-                                    } else {
-                                        fldr_core::util::display::format_size(entry.size)
-                                    },
-                                ))
+                                .child(crate::ui::views::details::size_column(
+                                    (!directory).then_some(entry.size), s(11.), muted,
+                                ).w(s(68.)))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {

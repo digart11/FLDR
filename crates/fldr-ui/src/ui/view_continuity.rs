@@ -3,6 +3,58 @@ use crate::app::App;
 use fldr_model::{location::Location, pane::TabId, settings::ViewMode, tab::SelectionState};
 use std::path::PathBuf;
 
+type WatchOrder = (fldr_model::file_entry::SortColumn, fldr_model::file_entry::SortDir, fldr_model::pane::FolderOrder);
+
+/// Only a watcher publication (and its matching delayed sort) may suppress
+/// reflow motion. User sorting, resizing and zoom keep their usual animation.
+#[derive(Default)]
+pub(crate) struct WatcherLayout {
+    armed: bool,
+    version: u64,
+    order: Option<WatchOrder>,
+    snap: std::cell::Cell<bool>,
+    pin: Option<GridPin>,
+}
+
+impl WatcherLayout {
+    fn arm_sort(&mut self, version: u64, order: &WatchOrder) {
+        self.armed = self.version == version && self.order.as_ref() == Some(order);
+        self.order = None;
+    }
+
+    fn take_snap(&self, version: u64) -> bool {
+        self.version == version && self.snap.take()
+    }
+}
+
+/// Remember the column of the pinned file between watcher batches. Re-picking
+/// column zero after every single insertion would drift by one file each time.
+/// No listing, path or image is retained between changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GridPin {
+    position: usize,
+    offset: f32,
+    cols: usize,
+    pitch: f32,
+    pad: f32,
+}
+
+impl GridPin {
+    fn capture(previous: Option<Self>, offset: f32, cols: usize, pitch: f32, pad: f32) -> Option<Self> {
+        if offset < 0.5 || cols == 0 || pitch <= 0.0 { return None; }
+        let row = ((offset - pad) / pitch).floor().max(0.0) as usize;
+        let column = previous.filter(|p| p.cols == cols && p.pitch == pitch && p.pad == pad
+            && p.position / cols == row && (p.offset - offset).abs() < 0.5)
+            .map_or(0, |p| p.position % cols);
+        Some(Self { position: row * cols + column, offset, cols, pitch, pad })
+    }
+
+    fn relocate(self, position: usize) -> Self {
+        let rows = (position / self.cols) as f32 - (self.position / self.cols) as f32;
+        Self { position, offset: (self.offset + rows * self.pitch).max(0.0), ..self }
+    }
+}
+
 /// Long keyboard jumps reveal only the final 400 logical pixels of travel.
 fn bounded_scroll_start(current: f32, target: f32) -> f32 {
     target - (target - current).clamp(-400.0, 400.0)
@@ -59,6 +111,58 @@ impl App {
         tab.location.fs_dir()
     }
 
+    pub(crate) fn mark_watcher_update(&mut self, pane: TabId) {
+        let order = self.tab_data_for(pane)
+            .filter(|tab| self.can_sort_flat_in_background(pane, &tab.sort_col))
+            .map(|tab| (tab.sort_col.clone(), tab.sort_dir.clone(), tab.folder_order));
+        let layout = self.watcher_layouts.entry(pane).or_default();
+        layout.armed = true;
+        layout.order = order;
+    }
+
+    pub(crate) fn mark_watcher_sort(&mut self, pane: TabId, version: u64, order: &WatchOrder) {
+        if let Some(layout) = self.watcher_layouts.get_mut(&pane) {
+            layout.arm_sort(version, order);
+        }
+    }
+
+    pub(crate) fn take_watcher_snap(&self, pane: TabId) -> bool {
+        self.watcher_layouts.get(&pane).is_some_and(|layout|
+            self.state.tab_states.get(&pane).is_some_and(|tab| layout.take_snap(tab.entries_version)))
+    }
+
+    fn grid_scroll_anchor(&mut self, pane: TabId, layout: &WatcherLayout) -> Option<(PathBuf, GridPin)> {
+        let tab = self.tab_data_for(pane)?;
+        if tab.view_mode != ViewMode::Grid || tab.group_by != fldr_model::tab::GroupBy::None {
+            return None;
+        }
+        let hit = self.grid_hit.get(&pane)?;
+        let base = self.scroll_handles.get(&pane)?.0.borrow().base_handle.clone();
+        let offset = -f32::from(base.offset().y);
+        let version = self.state.tab_states.get(&pane)?.entries_version;
+        let previous = layout.pin.filter(|_| version == layout.version);
+        // Don't interrupt wheel travel between render and prepaint. Several
+        // deltas before the next frame may already have moved our own offset.
+        if (hit.scroll_y - offset).abs() > 1.0 && !previous.is_some_and(|p| (p.offset - offset).abs() < 0.5) {
+            return None;
+        }
+        let pin = GridPin::capture(previous, offset, hit.cols, hit.pitch_y, hit.pad_y)?;
+        let visible = self.flat_visible_indices(pane);
+        let idx = *visible.get(pin.position)?;
+        Some((self.state.tab_states.get(&pane)?.entries.get(idx)?.path(), pin))
+    }
+
+    fn restore_grid_anchor(&mut self, pane: TabId, (path, pin): (PathBuf, GridPin)) -> Option<GridPin> {
+        let visible = self.flat_visible_indices(pane);
+        let position = self.state.tab_states.get(&pane)?.projected_row(&visible, &path)?;
+        let next = pin.relocate(position);
+        if (next.offset - pin.offset).abs() > 0.5 {
+            let base = self.scroll_handles.get(&pane)?.0.borrow().base_handle.clone();
+            base.set_offset(gpui::point(base.offset().x, gpui::px(-next.offset)));
+        }
+        Some(next)
+    }
+
     /// The single entry point for structural tab changes (listing, re-sort, tree
     /// expand/collapse, children arriving, watcher deltas):
     /// - the selection stays on the same files (model invariant), and
@@ -82,7 +186,10 @@ impl App {
     ) {
         let tree = self.selection_is_tree(pane);
         let parent = self.ordinary_flat_parent(pane).map(std::path::Path::to_path_buf);
-        let anchor = self.row_scroll_anchor(pane);
+        let watcher = self.watcher_layouts.remove(&pane).filter(|layout| layout.armed);
+        let grid = watcher.as_ref().and_then(|layout| self.grid_scroll_anchor(pane, layout))
+            .map(|(path, pin)| (rename(path), pin));
+        let anchor = self.row_scroll_anchor(pane).map(|(path, intra)| (rename(path), intra));
         if let Some(ts) = self.state.tab_states.get_mut(&pane) {
             if let Some(parent) = parent {
                 ts.mutate_flat_with(&parent, rename, mutate);
@@ -93,24 +200,25 @@ impl App {
         if let Some(anchor) = anchor {
             self.restore_row_scroll_anchor(pane, anchor);
         }
+        if let (Some(mut layout), Some(state)) = (watcher, self.state.tab_states.get(&pane)) {
+            layout.armed = false;
+            layout.version = state.entries_version;
+            layout.snap.set(true);
+            layout.pin = grid.and_then(|anchor| self.restore_grid_anchor(pane, anchor));
+            self.watcher_layouts.insert(pane, layout);
+        }
     }
 
-    /// Item paths in display order for one-item-per-row views (Tree, ungrouped
-    /// Details). Derived on demand; nothing is retained.
-    fn display_row_paths(&mut self, pane: TabId) -> Option<Vec<PathBuf>> {
-        let (mode, group_by) = {
-            let tab = self.tab_data_for(pane)?;
-            (tab.view_mode.clone(), tab.group_by)
-        };
-        match mode {
-            ViewMode::Tree => Some(self.state.tab_states.get(&pane)?.selection_paths(true)),
-            ViewMode::Details if group_by == fldr_model::tab::GroupBy::None => {
-                let visible = self.flat_visible_indices(pane);
-                let ts = self.state.tab_states.get(&pane)?;
-                Some(visible.iter().filter_map(|i| ts.entries.get(*i)).map(|e| e.path()).collect())
-            }
-            _ => None,
-        }
+    // Details has one entry per row except when grouped. Look up just the
+    // visible anchor, even for Flat View or a folder-size sort.
+    fn details_rows(&self, pane: TabId) -> bool {
+        self.tab_data_for(pane).is_some_and(|tab|
+            tab.view_mode == ViewMode::Details && tab.group_by == fldr_model::tab::GroupBy::None)
+    }
+
+    fn tree_row_paths(&self, pane: TabId) -> Option<Vec<PathBuf>> {
+        if !self.selection_is_tree(pane) { return None; }
+        Some(self.state.tab_states.get(&pane)?.selection_paths(true))
     }
 
     fn row_scroll_anchor(&mut self, pane: TabId) -> Option<(PathBuf, f32)> {
@@ -121,21 +229,17 @@ impl App {
             return None;
         }
         let top = (offset / row_h).floor() as usize;
-        let path = if self.ordinary_flat_parent(pane).is_some()
-            && self.tab_data_for(pane)?.view_mode == ViewMode::Details
-        {
+        let path = if self.details_rows(pane) {
             let visible = self.flat_visible_indices(pane);
             self.state.tab_states.get(&pane)?.entries.get(*visible.get(top)?)?.path()
         } else {
-            self.display_row_paths(pane)?.get(top)?.clone()
+            self.tree_row_paths(pane)?.get(top)?.clone()
         };
         Some((path, offset - top as f32 * row_h))
     }
 
     fn restore_row_scroll_anchor(&mut self, pane: TabId, (path, intra): (PathBuf, f32)) {
-        let (index, intra) = if self.ordinary_flat_parent(pane).is_some()
-            && self.tab_data_for(pane).is_some_and(|tab| tab.view_mode == ViewMode::Details)
-        {
+        let (index, intra) = if self.details_rows(pane) {
             let visible = self.flat_visible_indices(pane);
             let Some(state) = self.state.tab_states.get(&pane) else { return };
             let Some(anchor) = path.ancestors().enumerate().find_map(|(depth, candidate)| {
@@ -144,7 +248,7 @@ impl App {
             }) else { return };
             anchor
         } else {
-            let Some(rows) = self.display_row_paths(pane) else { return };
+            let Some(rows) = self.tree_row_paths(pane) else { return };
             // The anchor row may have collapsed away: pin its nearest visible ancestor.
             let (index, intra) = match rows.iter().position(|row| *row == path) {
                 Some(index) => (index, intra),
@@ -374,6 +478,7 @@ impl App {
             },
         );
         self.grid_hit.remove(&pane);
+        self.watcher_layouts.remove(&pane);
         self.list_hit.remove(&pane);
         self.details_hit.remove(&pane);
     }
@@ -526,6 +631,51 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_watcher_preserves_the_same_file_across_small_insertions_and_deletions() {
+        let capture = |previous, offset| GridPin::capture(previous, offset, 5, 152.5, 9.0).unwrap();
+        let start = capture(None, 640.75);
+        assert_eq!(start.position, 20);
+        let mut pin = start;
+        for position in (21..=37).chain((20..37).rev()) {
+            let before = capture(Some(pin), pin.offset);
+            assert_eq!(before, pin);
+            pin = before.relocate(position);
+            assert_eq!(pin.offset, 640.75 + ((position / 5 - 4) as f32 * 152.5));
+        }
+        assert_eq!(pin, start);
+    }
+
+    #[test]
+    fn grid_watcher_yields_to_scrolling_reflow_and_the_top_of_the_listing() {
+        let pin = GridPin::capture(None, 311.0, 4, 100.0, 8.0).unwrap().relocate(15);
+        assert_eq!(GridPin::capture(Some(pin), 340.0, 4, 100.0, 8.0).unwrap().position, 12);
+        assert_eq!(GridPin::capture(Some(pin), 311.0, 5, 100.0, 8.0).unwrap().position, 15);
+        assert_eq!(GridPin::capture(Some(pin), 311.0, 4, 150.0, 8.0).unwrap().position, 8);
+        assert_eq!(GridPin::capture(Some(pin), 0.0, 4, 100.0, 8.0), None);
+    }
+
+    #[test]
+    fn watcher_motion_reset_is_one_shot_and_delayed_sort_must_match() {
+        use fldr_model::{file_entry::{SortColumn, SortDir}, pane::FolderOrder};
+        let order = (SortColumn::Name, SortDir::Asc, FolderOrder::Mixed);
+        let mut layout = WatcherLayout { version: 42, order: Some(order.clone()), ..Default::default() };
+        layout.snap.set(true);
+        assert!(!layout.take_snap(41));
+        assert!(layout.take_snap(42));
+        assert!(!layout.take_snap(42));
+        layout.arm_sort(42, &order);
+        assert!(layout.armed);
+        layout.arm_sort(42, &order);
+        assert!(!layout.armed);
+        layout.order = Some(order.clone());
+        layout.arm_sort(42, &(SortColumn::Modified, SortDir::Asc, FolderOrder::Mixed));
+        assert!(!layout.armed);
+        layout.order = Some(order.clone());
+        layout.arm_sort(43, &order);
+        assert!(!layout.armed);
+    }
+
     #[test]
     fn long_keyboard_jumps_teleport_to_the_last_four_hundred_pixels_in_both_directions() {
         assert_eq!(bounded_scroll_start(0.0, -50_000.0), -49_600.0);

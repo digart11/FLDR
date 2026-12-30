@@ -275,6 +275,25 @@ fn pane_exit_paint_offset(
     )
 }
 
+/// Only the upper-right strip hosts the window total. Count leaves, including
+/// paged-out tabs, and omit tabs already committed to their closing animation.
+fn window_tab_count<P>(
+    tree: &fldr_model::layout_tree::Tree<P>,
+    strip: TileId,
+    closing: impl Fn(TileId) -> bool,
+) -> Option<usize> {
+    let mut corner = tree.root?;
+    while let Tile::Container(Container::Linear(split)) = tree.tiles.get(corner)? {
+        corner = *match split.dir {
+            LinearDir::Horizontal => split.children.last()?,
+            LinearDir::Vertical => split.children.first()?,
+        };
+    }
+    (strip == corner).then(|| {
+        tree.tiles.iter().filter(|(id, tile)| matches!(tile, Tile::Pane(_)) && !closing(**id)).count()
+    })
+}
+
 /// Tabs-like tile (tab strip + body) hosted in its own entity so it can be embedded
 /// with `AnyView::cached` (Zed's `dock.rs:1185` pattern: the whole pane, including
 /// the tab bar, is cached). Rendering delegates to `App::render_tabs_like`;
@@ -307,7 +326,8 @@ impl gpui::Render for PaneTabsView {
             if children.is_empty() {
                 return div().size_full().into_any_element();
             }
-            app.render_tabs_like(children, active, window, cx)
+            let total = app.strip_tab_count(tile);
+            app.render_tabs_like(children, active, total, window, cx)
         })
     }
 }
@@ -1438,10 +1458,17 @@ impl App {
         timed_layout_region("pane.cached_host", PANE_CACHED_HOST_TIMINGS, host).into_any_element()
     }
 
+    fn strip_tab_count(&self, strip: TileId) -> Option<usize> {
+        window_tab_count(&self.state.pane_tree, strip, |id| {
+            self.tab_closing.contains_key(&id) || self.pane_closing.contains_key(&id)
+        })
+    }
+
     fn tabs_fingerprint(&self, id: TileId, window: &Window, cx: &Context<Self>) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.waiting_for_moved_tab.hash(&mut h);
+        self.strip_tab_count(id).hash(&mut h);
         let epoch = self.startup_started;
         let hash_instant = |h: &mut std::collections::hash_map::DefaultHasher, i: Instant| {
             i.saturating_duration_since(epoch).as_nanos().hash(h);
@@ -1542,6 +1569,7 @@ impl App {
         &mut self,
         children: Vec<TileId>,
         active: Option<TileId>,
+        total: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1600,7 +1628,7 @@ impl App {
 
         let panel = FastPaneShell::new(
             active_id,
-            self.render_tab_strip(children, active, window, cx),
+            self.render_tab_strip(children, active, total, window, cx),
             content,
             focus_tint,
         )
@@ -1699,6 +1727,7 @@ impl App {
         &mut self,
         children: Vec<TileId>,
         active: Option<TileId>,
+        total: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1819,7 +1848,7 @@ impl App {
             muted,
             border,
             outline,
-        ).interaction(geometry.clone(), reorder, instant);
+        ).interaction(geometry.clone(), reorder, instant).window_count(total);
 
         let mut strip_container = div()
             .relative()
@@ -2082,6 +2111,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_tab_counter_includes_other_pages_and_splits_only_once() {
+        use fldr_model::layout_tree::Tree;
+        let mut tree = Tree::empty();
+        let left = tree.tiles.insert_pane(());
+        tree.root = Some(left);
+        assert_eq!(window_tab_count(&tree, left, |_| false), Some(1));
+        let tabs: Vec<_> = (0..100).map(|_| tree.tiles.insert_pane(())).collect();
+        let right = tree.tiles.insert_tab_tile(tabs.clone());
+        let bottom = tree.tiles.insert_pane(());
+        let column = tree.tiles.insert_vertical_tile(vec![right, bottom]);
+        tree.root = Some(tree.tiles.insert_horizontal_tile(vec![left, column]));
+        assert_eq!(window_tab_count(&tree, left, |_| false), None);
+        assert_eq!(window_tab_count(&tree, bottom, |_| false), None);
+        assert_eq!(window_tab_count(&tree, right, |_| false), Some(102));
+        assert_eq!(window_tab_count(&tree, right, |id| id == tabs[99]), Some(101));
+        let Some(Tile::Container(Container::Tabs(group))) = tree.tiles.get_mut(right) else { panic!() };
+        group.children.reverse();
+        assert_eq!(window_tab_count(&tree, right, |_| false), Some(102));
+        // A detached tab belongs exclusively to its new window.
+        tree.tiles.remove(tabs[99]);
+        let mut other = Tree::empty();
+        let moved = other.tiles.insert_pane(());
+        other.root = Some(moved);
+        assert_eq!(window_tab_count(&tree, right, |_| false), Some(101));
+        assert_eq!(window_tab_count(&other, moved, |_| false), Some(1));
+    }
 
     #[test]
     fn split_child_span_uses_share_ratio() {

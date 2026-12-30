@@ -218,7 +218,13 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Option<FocusHandle> {
         use crate::ui::palette::PaletteKind;
-        match self.active_claim()? {
+        let Some(claim) = self.active_claim() else {
+            #[cfg(windows)]
+            return self.portable_editor_focus(cx);
+            #[cfg(not(windows))]
+            return None;
+        };
+        match claim {
             OverlayClaim::PermanentDelete => self.permanent_delete.as_mut().map(|d| d.focus(cx)),
             OverlayClaim::ViewSelector => None,
             OverlayClaim::AddressEdit => self.address_focus_handle(window, cx),

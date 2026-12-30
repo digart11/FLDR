@@ -14,7 +14,7 @@ use fldr_model::{
 use fldr_model::{pane::FolderOrder, tab::VisibleCounts};
 use fldr_win_space::portable::{self, Device, Object, Progress, Reply, Request, Session};
 use gpui::{
-    div, img, prelude::*, px, AnyElement, Context, Entity, KeyDownEvent, MouseButton, RenderImage,
+    div, img, prelude::*, px, AnyElement, Context, Entity, MouseButton, RenderImage,
     Window,
 };
 use gpui_component::ElementExt;
@@ -36,6 +36,8 @@ use std::{
 };
 
 mod progress;
+pub(crate) mod quick;
+mod keyboard;
 mod selection;
 pub(crate) use selection::Marquee;
 use selection::Press;
@@ -54,6 +56,8 @@ pub(crate) struct PortableState {
     download: Option<(Payload, PathBuf)>,
     transfer: Option<(Arc<Operation>, String)>,
     workers: Vec<(String, std::sync::Weak<SessionSignal>)>,
+    recovery: HashMap<TabId, (PortablePath, String)>,
+    discoveries: Vec<std::sync::Weak<()>>,
 }
 impl PortableState {
     pub(crate) fn busy(&self, t: TabId) -> bool {
@@ -72,6 +76,7 @@ impl PortableState {
         self.pending.insert(t);
     }
     pub(crate) fn close(&mut self, t: TabId) {
+        self.recovery.remove(&t);
         self.tabs.remove(&t);
         self.pending.remove(&t);
     }
@@ -98,6 +103,7 @@ struct GridPreviews {
     generation: u64,
     budget: Arc<portable::PreviewBudget>,
     pending: Option<Arc<Operation>>,
+    pending_pos: usize,
     attempted: HashMap<usize, usize>,
 }
 impl Default for GridPreviews {
@@ -108,6 +114,7 @@ impl Default for GridPreviews {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             budget: Default::default(),
             pending: None,
+            pending_pos: 0,
             attempted: Default::default(),
         }
     }
@@ -121,15 +128,64 @@ impl GridPreviews {
             op.cancel();
         }
     }
-    fn begin(&mut self, index: usize, pos: usize, viewport: std::ops::Range<usize>) -> bool {
-        if self.pending.is_some() || !viewport.contains(&pos) {
-            return false;
-        }
-        // Avoid a cycle of repeated downloads when a viewport is larger
-        // than the configured texture budget. Retry on a later visit.
+    fn next(
+        &mut self,
+        visible: &[usize],
+        viewport: std::ops::Range<usize>,
+        active: bool,
+        mut wanted: impl FnMut(&Self, usize) -> bool,
+    ) -> Option<(usize, usize)> {
+        // Retire attempts even when the next viewport consists entirely
+        // of cached thumbnails. A later visit can then retry evicted rows.
         self.attempted.retain(|_, p| viewport.contains(p));
-        self.attempted.insert(index, pos).is_none()
+        if !active || !viewport.contains(&self.pending_pos) {
+            self.cancel();
+        }
+        if !active || self.pending.is_some() {
+            return None;
+        }
+        for pos in viewport {
+            let &index = visible.get(pos)?;
+            if !self.attempted.contains_key(&index) && wanted(self, index) {
+                self.attempted.insert(index, pos);
+                return Some((index, pos));
+            }
+        }
+        None
     }
+}
+
+// Held only during a same-folder refresh on the same worker. Navigation,
+// disconnect and errors discard it, including any indices from the old view.
+struct RefreshView {
+    tracked: Vec<(usize, Object)>,
+    selection: SelectionState,
+    top: Option<usize>,
+}
+
+impl RefreshView {
+    fn restore(self, rows: &[Object]) -> (SelectionState, Option<usize>) {
+        let s = self.selection;
+        let positions = portable::refreshed_indices(&self.tracked, rows);
+        let remap = |i: usize| positions.get(&i).copied();
+        let selection = SelectionState {
+            selected: s.selected.iter().copied().filter_map(remap).collect(),
+            last_clicked_index: s.last_clicked_index.and_then(remap),
+            keyboard_cursor: s.keyboard_cursor.and_then(remap),
+            selection_anchor: s.selection_anchor.and_then(remap),
+            // Never inherit a pending click or confirmation.
+            ..Default::default()
+        };
+        (selection, self.top.and_then(remap))
+    }
+}
+
+fn first_scrolled_item(offset: f32, height: f32, columns: usize, visible: &[usize]) -> Option<usize> {
+    if height <= 0. || offset <= 0. {
+        return None;
+    }
+    let row = (offset / height).floor() as usize;
+    visible.get(row.checked_mul(columns.max(1))?).copied()
 }
 
 struct Browser {
@@ -154,6 +210,11 @@ struct Browser {
     waiting_for_copy: bool,
     thumb: Option<Arc<RenderImage>>,
     previews: GridPreviews,
+    viewer: std::sync::Weak<Operation>,
+    refresh: Option<RefreshView>,
+    // A few selection/scroll anchors for Back and Forward, never whole listings.
+    history: std::collections::VecDeque<(PortablePath, RefreshView)>,
+    restore_top: Option<usize>,
     epoch: Arc<()>,
 }
 impl Browser {
@@ -183,13 +244,18 @@ impl Browser {
         self.ready && !self.jobs.retired() && self.cancel.is_none() && self.edit.is_none()
     }
     fn stop(&mut self) {
+        self.cancel_viewer();
         self.previews.cancel();
         if let Some(stop) = self.cancel.take() {
             stop.cancel();
         }
     }
     fn invalidate(&mut self) {
+        self.cancel_viewer();
         self.previews.cancel();
+        self.refresh = None;
+        self.history.clear();
+        self.restore_top = None;
         self.edit = None;
         self.delete_errors.clear();
         self.ready = false;
@@ -213,12 +279,14 @@ impl Browser {
         self.counts = VisibleCounts::default();
         self.thumb = None;
         self.filter = None;
-        self.selection.clear();
+        (self.selection, self.restore_top) = self.refresh.take()
+            .map(|saved| saved.restore(&self.rows))
+            .unwrap_or_default();
         self.epoch = Arc::new(());
     }
 
     fn project(&mut self, filter: Filter) {
-        if !self.ready || self.filter.as_ref() == Some(&filter) {
+        if (!self.ready && self.rows.is_empty()) || self.filter.as_ref() == Some(&filter) {
             return;
         }
         self.visible.clear();
@@ -246,8 +314,15 @@ impl Browser {
             }
         }
         self.counts = counts;
+        // Session::list already orders folders first by folded name. Filtering
+        // preserves that order, including ties, without a second UI-thread sort.
+        let native_order = self.sort == (0, false) && filter.order == FolderOrder::FoldersFirst;
         self.filter = Some(filter);
-        self.reorder();
+        self.previews.cancel();
+        self.previews.attempted.clear();
+        if !native_order {
+            self.reorder();
+        }
         self.selection.retain_visible(&self.visible);
         if matches!(self.edit, Some(Edit::Delete(_))) {
             self.edit = None;
@@ -266,7 +341,10 @@ impl Browser {
         self.visible.sort_by(|&x, &y| {
             let (a, b) = (&rows[x], &rows[y]);
             let cmp = match col {
-                1 => a.size.cmp(&b.size),
+                1 => {
+                    let bytes = |o: &Object| if o.storage { o.capacity } else { o.size };
+                    bytes(a).cmp(&bytes(b))
+                },
                 2 => a.modified.cmp(&b.modified),
                 _ => std::cmp::Ordering::Equal,
             };
@@ -315,6 +393,9 @@ struct SessionSignal {
 #[derive(Clone)]
 struct Queue {
     tx: flume::Sender<Job>,
+    pictures: flume::Sender<Job>,
+    latest: Arc<std::sync::Mutex<Option<Job>>>,
+    wake_preview: flume::Sender<()>,
     retired: Arc<SessionSignal>,
 }
 impl Queue {
@@ -322,7 +403,64 @@ impl Queue {
         self.retired.closed.load(Ordering::Acquire)
     }
     fn submit(&self, job: Job) -> bool {
-        !self.retired() && self.tx.try_send(job).is_ok()
+        if self.retired() { return false; }
+        if matches!(job.request, Request::GridThumbnail(..)) {
+            self.pictures.try_send(job).is_ok()
+        } else {
+            self.tx.try_send(job).is_ok()
+        }
+    }
+
+    fn submit_preview(&self, job: Job) -> bool {
+        if self.retired() || !matches!(job.request, Request::Preview(_)) {
+            return false;
+        }
+        let Ok(mut slot) = self.latest.lock() else { return false };
+        if let Some(old) = slot.replace(job) {
+            old.cancel.cancel();
+        }
+        if let Err(flume::TrySendError::Disconnected(_)) = self.wake_preview.try_send(()) {
+            *slot = None;
+            return false;
+        }
+        true
+    }
+
+    fn pair(retired: Arc<SessionSignal>) -> (Self, Inbox) {
+        let (tx, rx) = flume::bounded(3);
+        let (pictures, grid) = flume::bounded(1);
+        let (wake_preview, wake) = flume::bounded(1);
+        let latest = Arc::default();
+        let inbox = Inbox { rx, grid, wake, latest: Arc::clone(&latest) };
+        (Self { tx, pictures, latest, wake_preview, retired }, inbox)
+    }
+}
+
+struct Inbox {
+    rx: flume::Receiver<Job>,
+    grid: flume::Receiver<Job>,
+    wake: flume::Receiver<()>,
+    latest: Arc<std::sync::Mutex<Option<Job>>>,
+}
+impl Inbox {
+    fn next(&self) -> Option<Job> {
+        loop {
+            if let Ok(job) = self.rx.try_recv() { return Some(job); }
+            if let Some(job) = self.latest.lock().ok()?.take() { return Some(job); }
+            let received = flume::Selector::new()
+                .recv(&self.rx, |r| r.ok().map(Some))
+                .recv(&self.wake, |r| r.ok().map(|_| None))
+                .recv(&self.grid, |r| r.ok().map(Some))
+                .wait()?;
+            if received.is_some() { return received; }
+        }
+    }
+}
+fn deletion_interrupted(reason: &str, monitor: &portable::DeleteMonitor) -> String {
+    if monitor.submitted() {
+        format!("{reason}. Up to {} unverified. Check the folder before deleting again.", monitor.attempted())
+    } else {
+        format!("{reason}. No deletion submitted. Refresh to reconnect.")
     }
 }
 struct Operation {
@@ -330,6 +468,10 @@ struct Operation {
     wake: tokio::sync::Notify,
     retired: Arc<SessionSignal>,
     delete: Option<Arc<portable::DeleteMonitor>>,
+    started: tokio::time::Instant,
+    // Exactly one of the worker and cancellation can claim a queued job.
+    // 0 queued, 1 executing, 2 withdrawn, 3 driver call complete, 4 detaching.
+    stage: std::sync::atomic::AtomicU8,
     totals: std::sync::OnceLock<(usize, u64)>,
 }
 impl Operation {
@@ -339,23 +481,35 @@ impl Operation {
             wake: Default::default(),
             retired: retired.clone(),
             delete: delete.then(Default::default),
+            started: tokio::time::Instant::now(),
+            stage: Default::default(),
             totals: Default::default(),
         })
     }
+    fn claim(&self) -> bool {
+        self.stage.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
     fn cancel(&self) {
+        let _ = self.stage.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire);
         if !self.stop.swap(true, Ordering::AcqRel) {
             self.wake.notify_one();
         }
     }
+    fn complete(&self) -> bool {
+        self.stage.compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
     fn abandoned(&self, cancelled: bool) -> Event {
+        // Withdrawing a queued thumbnail/preview cannot interrupt a
+        // different job, especially a confirmed delete on the same device.
+        let reason = if cancelled { "Cancelled" } else { "Device timed out" };
+        self.cancel();
+        // Completion and retirement of an executing call are exclusive.
+        // A late timer may fire after the worker has already advanced.
+        if self.stage.compare_exchange(1, 4, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Event::Finish(Err(reason.into()));
+        }
         self.retired.closed.store(true, Ordering::Release);
         self.retired.wake.notify_waiters();
-        self.cancel();
-        let reason = if cancelled {
-            "Cancelled"
-        } else {
-            "Device timed out"
-        };
         let error = if let Some(d) = &self.delete {
             d.interrupt();
             format!("{reason} while {}", d.stage())
@@ -391,7 +545,11 @@ impl Operation {
         // Progress resets the inactivity limit, so time spent actually
         // copying or enumerating a large directory does not count as a stall.
         let timeout = if self.delete.is_some() {
-            Duration::from_secs(20)
+            // Even a driver repeatedly producing progress must eventually
+            // yield to the UI. Never enqueue an automatic delete retry.
+            let left = Duration::from_secs(90).saturating_sub(self.started.elapsed());
+            if left.is_zero() { return self.abandoned(false); }
+            left.min(Duration::from_secs(20))
         } else {
             Duration::from_secs(45)
         };
@@ -413,7 +571,7 @@ impl Operation {
                 biased;
                 _=&mut grace=>return self.abandoned(true),
                 event=rx.recv_async()=>match event.unwrap_or_else(disconnected){
-                    Event::Progress(..)=>continue,
+                    Event::Progress(..) | Event::Partial(..)=>continue,
                     terminal=>return terminal,
                 }
             }
@@ -423,6 +581,7 @@ impl Operation {
 
 enum Event {
     Progress(usize, u64),
+    Partial(usize, Vec<Object>),
     Finish(Result<(Vec<Object>, Reply), String>),
 }
 struct Job {
@@ -432,16 +591,27 @@ struct Job {
     cancel: Arc<Operation>,
     reply: flume::Sender<Event>,
 }
-fn worker(device: Device, rx: flume::Receiver<Job>, retired: Arc<SessionSignal>) {
+// A reconnect is allowed for one failed read using an old session. The
+// replacement worker starts with no snapshot and cannot retry recursively.
+fn reconnect_read(request: &Request, has_snapshot: bool) -> bool {
+    has_snapshot && matches!(request, Request::List)
+}
+
+fn worker(device: Device, rx: Inbox, retired: Arc<SessionSignal>) {
     // One apartment per open pane. Never reuse old object IDs after a
     // reconnect. A failed session is retired and refresh starts a new one.
     let mut session = None;
     while !retired.closed.load(Ordering::Acquire) {
-        let Ok(job) = rx.recv() else { break };
+        let Some(job) = rx.next() else { break };
         if retired.closed.load(Ordering::Acquire) {
             break;
         }
+        if !job.cancel.claim() {
+            let _ = job.reply.send(Event::Finish(Err("Cancelled".into())));
+            continue;
+        }
         if job.cancel.stop.load(Ordering::Acquire) {
+            if !job.cancel.complete() { break; }
             let _ = job.reply.send(Event::Finish(Err("Cancelled".into())));
             continue;
         }
@@ -468,19 +638,24 @@ fn worker(device: Device, rx: flume::Receiver<Job>, retired: Arc<SessionSignal>)
                 else {
                     anyhow::bail!("Expected a folder listing")
                 };
-                let mut matches = rows.into_iter().filter(|o| o.folder && o.name == name);
-                let Some(next) = matches.next() else {
-                    anyhow::bail!("Folder unavailable. Go up and choose the folder again.")
+                let Some(next) = portable::unique_folder(&rows, &name) else {
+                    // Reconnect only to the deepest unambiguous parent. Never
+                    // retarget a write, clipboard request or transfer there.
+                    anyhow::ensure!(matches!(job.request, Request::List), "Folder unavailable");
+                    return Ok((trail, Reply::Listing(rows)));
                 };
-                anyhow::ensure!(
-                    matches.next().is_none(),
-                    "Multiple folders have this name. Open the folder from its parent."
-                );
                 trail.push(next);
             }
-            let result = s.execute(trail.last(), job.request, &mut progress)?;
+            let result = if matches!(job.request, Request::List) {
+                s.browse(trail.last(), &mut progress, |count, rows| {
+                    let _ = job.reply.try_send(Event::Partial(count, rows));
+                })?
+            } else {
+                s.execute(trail.last(), job.request, &mut progress)?
+            };
             Ok((trail, result))
         })();
+        if !job.cancel.complete() { break; }
         let _ = job
             .reply
             .send(Event::Finish(result.map_err(|e| format!("{e:#}"))));
@@ -579,7 +754,7 @@ impl App {
             .portable
             .tabs
             .get_mut(&t)
-            .filter(|b| b.ready && b.filter.as_ref() != Some(&filter))
+            .filter(|b| (b.ready || !b.rows.is_empty()) && b.filter.as_ref() != Some(&filter))
         {
             b.project(filter);
             self.notify_pane(t, c);
@@ -626,7 +801,11 @@ impl App {
     }
     pub(crate) fn refresh_portable_devices(&mut self, t: TabId) {
         if self.is_pc_pane(t) || self.portable_path(t).is_some() {
-            self.portable.request_discovery();
+            // Repeated F5 joins a running discovery. Device notifications
+            // still request a trailing scan if hardware changes mid-discovery.
+            if !self.portable.scanning {
+                self.portable.request_discovery();
+            }
             if self
                 .portable
                 .tabs
@@ -639,6 +818,10 @@ impl App {
     }
     pub(crate) fn pump_portable(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if !self.portable.scanning && (!self.portable.scanned || self.portable.requested) {
+            self.portable.discoveries.retain(|worker| worker.strong_count() != 0);
+            if self.portable.discoveries.len() < 2 {
+            let lifetime = Arc::new(());
+            self.portable.discoveries.push(Arc::downgrade(&lifetime));
             self.portable.scanning = true;
             self.portable.requested = false;
             let generation = self.portable.generation.clone();
@@ -646,10 +829,16 @@ impl App {
             let _ = std::thread::Builder::new()
                 .name("fldr-wpd-discovery".into())
                 .spawn(move || {
+                    let _discovery = lifetime;
                     let _ = tx.send(portable::devices());
                 });
             c.spawn(async move |weak, c| {
-                let result = rx.recv_async().await;
+                let result = tokio::select! {
+                    reply = rx.recv_async() => reply,
+                    _ = c.background_executor().timer(Duration::from_secs(12)) => {
+                        Err(flume::RecvError::Disconnected)
+                    }
+                };
                 let _ = weak.update(c, |a, c| {
                     if !Arc::ptr_eq(&generation, &a.portable.generation) {
                         return;
@@ -686,6 +875,15 @@ impl App {
                         return;
                     }
                     let connected = |dev: &Device| devices.iter().any(|d| d.same_device(dev));
+                    for (&tab, browser) in &a.portable.tabs {
+                        if !connected(&browser.device) {
+                            if let Some(op) = browser.cancel.as_ref() { op.cancel(); }
+                            if let Some(monitor) = browser.cancel.as_ref().and_then(|op| op.delete.as_ref()) {
+                                a.portable.recovery.insert(tab, (browser.path.clone(),
+                                    deletion_interrupted("Disconnected", monitor)));
+                            }
+                        }
+                    }
                     a.portable.tabs.retain(|_, b| connected(&b.device));
                     if let Some((_, payload)) = &mut a.portable.clip {
                         // Drop disconnected COM objects, but retain ownership of
@@ -705,6 +903,10 @@ impl App {
                 });
             })
             .detach();
+            } else {
+                self.portable.scanned = true;
+                self.portable.requested = false;
+            }
         }
         for t in std::mem::take(&mut self.portable.pending) {
             self.load_portable(t, w, c);
@@ -748,12 +950,8 @@ impl App {
         }
         let workers = &mut self.portable.workers;
         let b = self.portable.tabs.entry(t).or_insert_with(|| {
-            let (tx, rx) = flume::bounded(3);
             let retired = Arc::new(SessionSignal::default());
-            let jobs = Queue {
-                tx,
-                retired: retired.clone(),
-            };
+            let (jobs, rx) = Queue::pair(retired.clone());
             let d = device.clone();
             // A driver may ignore cancellation. Do not leak an unlimited
             // number of blocked apartments if Refresh is pressed repeatedly.
@@ -797,6 +995,10 @@ impl App {
                 waiting_for_copy: false,
                 thumb: None,
                 previews: GridPreviews::default(),
+                viewer: Default::default(),
+                refresh: None,
+                history: Default::default(),
+                restore_top: None,
                 epoch: Arc::new(()),
             }
         });
@@ -807,6 +1009,49 @@ impl App {
             return;
         }
         b.stop();
+        b.restore_top = None;
+        let saved = b.history.iter().position(|(p, _)| p == &path)
+            .and_then(|i| b.history.remove(i)).map(|(_, saved)| saved);
+        b.refresh = if b.ready && (b.path == path || b.selection.selected.len() <= 256) {
+            let top = self.scroll_handles.get(&t).and_then(|scroll| {
+                let state = scroll.0.borrow();
+                let base = &state.base_handle;
+                first_scrolled_item(
+                    -f32::from(base.offset().y),
+                    f32::from(base.line_scroll_height()?),
+                    b.columns,
+                    &b.visible,
+                )
+            });
+            let selection = std::mem::take(&mut b.selection);
+            let anchors = [
+                selection.last_clicked_index,
+                selection.keyboard_cursor,
+                selection.selection_anchor,
+                top,
+            ];
+            // Retain only the selected objects and up to four anchors. Avoid
+            // holding two complete DCIM listings for the duration of Refresh.
+            let mut tracked = Vec::with_capacity(selection.selected.len() + anchors.len());
+            for (i, object) in b.rows.drain(..).enumerate() {
+                if selection.selected.contains(&i) || anchors.contains(&Some(i)) {
+                    tracked.push((i, object));
+                }
+            }
+            let view = RefreshView { tracked, selection, top };
+            if b.path == path {
+                Some(view)
+            } else {
+                b.history.retain(|(p, _)| p != &b.path);
+                if b.history.len() >= 6 { b.history.pop_front(); }
+                b.history.push_back((b.path.clone(), view));
+                saved
+            }
+        } else if b.path == path && b.waiting_for_copy {
+            b.refresh.take()
+        } else {
+            saved
+        };
         let common = b
             .trail
             .iter()
@@ -816,7 +1061,9 @@ impl App {
         b.trail.truncate(common);
         b.path = path;
         b.edit = None;
-        b.delete_errors.clear();
+        if !self.portable.recovery.get(&t).is_some_and(|(p, _)| p == &b.path) {
+            b.delete_errors.clear();
+        }
         b.thumb = None;
         b.ready = false;
         b.rows.clear();
@@ -846,8 +1093,10 @@ impl App {
         if b.cancel.is_some() {
             return;
         }
+        b.cancel_viewer();
         b.previews.cancel();
         let listing = matches!(request, Request::List);
+        let can_reconnect = reconnect_read(&request, b.refresh.is_some() || !b.trail.is_empty());
         let transfer = matches!(request, Request::Upload(_) | Request::Download(..));
         let deleting = matches!(request, Request::Delete(_));
         let cancel = Operation::new(&b.jobs.retired, deleting);
@@ -868,6 +1117,7 @@ impl App {
             cancel: cancel.clone(),
             reply,
         }) {
+            b.refresh = None;
             b.ready = false;
             b.status = "Device session unavailable. Refresh to reconnect.".into();
             self.notify_pane(t, c);
@@ -876,9 +1126,13 @@ impl App {
         }
         b.cancel = Some(cancel.clone());
         let dialog = transfer.then(|| progress::Dialog::start(self.hwnd, cancel.clone()));
-        b.delete_errors.clear();
+        if !listing { b.delete_errors.clear(); }
+        let recovery = self.portable.recovery.remove(&t)
+            .filter(|(path, _)| listing && path == &active)
+            .map(|(_, note)| note);
         b.status = if listing {
-            "Reading folder…"
+            recovery.as_deref().filter(|s| !s.is_empty())
+                .unwrap_or("Reading folder…")
         } else if deleting {
             "Deleting and verifying…"
         } else if transfer {
@@ -899,7 +1153,7 @@ impl App {
             let manual_image = if let Event::Finish(Ok((_, Reply::Thumbnail(bytes)))) = &mut event {
                 let bytes = std::mem::take(bytes);
                 c.background_executor()
-                    .spawn(async move { thumbnail(bytes) })
+                    .spawn(decode_thumbnail(bytes, cancel.stop.clone()))
                     .await
             } else {
                 None
@@ -919,19 +1173,47 @@ impl App {
                 }
                 if !current {
                     b.stop();
+                    b.refresh = None;
                     b.ready = false;
                     return false;
                 }
                 match event {
-                    Event::Progress(n, bytes) => {
-                        // Enumeration heartbeats keep the deadline alive without redrawing.
-                        if !transfer {
+                    Event::Partial(count, rows) => {
+                        if !listing || b.ready || cancel.stop.load(Ordering::Acquire) {
                             return true;
                         }
-                        b.status = format!("{n} files · {} transferred", format_size(bytes));
+                        // Read-only partial projection. No trail, clipboard,
+                        // selection or thumbnail is activated by this event.
+                        if !rows.is_empty() {
+                            b.rows = rows;
+                            b.visible.clear();
+                            b.counts = VisibleCounts::default();
+                            b.filter = None;
+                            b.epoch = Arc::new(());
+                        }
+                        b.status = format!("Reading folder… {count} items · preview of {}", b.rows.len());
+                    }
+                    Event::Progress(n, bytes) => {
+                        // Enumeration heartbeats keep the deadline alive without redrawing.
+                        if let Some(monitor) = &cancel.delete {
+                            let status = format!("Device · {} · {} submitted", monitor.stage(), monitor.attempted());
+                            if status == b.status { return true; }
+                            b.status = status;
+                        } else if transfer {
+                            b.status = format!("{n} files · {} transferred", format_size(bytes));
+                        } else {
+                            return true;
+                        }
                     }
                     Event::Finish(result) => {
                         b.cancel = None;
+                        // A completed read can still be queued behind Escape.
+                        // Never discard a terminal mutation or transfer result.
+                        let result = if listing && cancel.stop.load(Ordering::Acquire) && result.is_ok() {
+                            Err("Cancelled".into())
+                        } else {
+                            result
+                        };
                         match result {
                             Ok((trail, Reply::Listing(rows))) => {
                                 if trail.is_empty() {
@@ -944,43 +1226,67 @@ impl App {
                                         device.update_storage(&rows);
                                     }
                                 }
+                                let fallback = (trail.len() < active.folders.len())
+                                    .then(|| active.at_depth(trail.len()));
+                                if let Some(parent) = &fallback {
+                                    b.refresh = None;
+                                    b.history.clear();
+                                    b.path = parent.clone();
+                                }
                                 b.install_listing(trail, rows);
+                                if let Some(note) = recovery.as_ref() {
+                                    if note.is_empty() {
+                                        b.status = "Device reconnected. Folder refreshed.".into();
+                                    } else {
+                                        b.status.clone_from(note);
+                                    }
+                                }
+                                if let Some(parent) = fallback {
+                                    b.status.push_str(" Folder missing or ambiguous. Showing its parent.");
+                                    a.navigate_to(t, Location::Portable(parent), NavKind::Push);
+                                    // Already have the complete parent listing.
+                                    a.portable.pending.remove(&t);
+                                }
                                 a.scroll_handle_for(t)
                                     .scroll_to_item(0, gpui::ScrollStrategy::Top);
                                 a.notify_all_panes(c);
                             }
                             Ok((
                                 trail,
-                                Reply::Deleted {
-                                    rows,
-                                    deleted,
-                                    failed,
-                                },
+                                Reply::Deleted { remaining, deleted, failed, unverified },
                             )) => {
+                                // Confirmed IDs belong to this exact live session. Keep the
+                                // unchanged rows in place. Do not activate any new ID until
+                                // a fresh read resolves its name and full metadata.
+                                let mut rows = std::mem::take(&mut b.rows);
+                                let before = rows.len();
+                                rows.retain(|o| o.still_present(&remaining));
+                                let read_again = rows.len() != remaining.len()
+                                    || before - rows.len() != deleted || !failed.is_empty();
                                 b.install_listing(trail, rows);
+                                let rejected = failed.len().saturating_sub(unverified);
                                 b.status = match (deleted, failed.len()) {
                                     (1, 0) => "Permanently deleted 1 item.".into(),
                                     (n, 0) => format!("Permanently deleted {n} items."),
-                                    (n, issues) => {
-                                        format!("Deleted {n} · {issues} failed or unverified")
-                                    }
+                                    (n, _) => format!("Deleted {n} · {rejected} failed or skipped · {unverified} unverified"),
                                 };
-                                b.selection.selected =
-                                    portable::failed_delete_indices(&b.rows, &failed)
-                                        .into_iter()
-                                        .collect();
+                                b.selection.selected = portable::failed_delete_indices(&b.rows, &failed)
+                                    .into_iter().collect();
                                 b.delete_errors = failed;
                                 b.error_index = 0;
+                                if read_again {
+                                    a.portable.recovery.insert(t, (active.clone(), b.status.clone()));
+                                    a.portable.request_listing(t);
+                                }
                                 a.notify_all_panes(c);
                             }
                             Ok((_, Reply::Done)) => {
                                 a.load_portable(t, w, c);
                             }
-                            Ok((_, Reply::Preview(dir, path))) => {
-                                b.status.clear();
-                                if a.state.focused_tile == t {
-                                    a.preview_portable_file(t, dir, path, w, c);
-                                }
+                            // Viewer reads use a dedicated reply channel and cannot
+                            // replace a device listing or alter operation progress.
+                            Ok((_, Reply::Preview(..))) => {
+                                b.status = "Unexpected preview response".into();
                             }
                             Ok((_, Reply::Thumbnail(_))) => {
                                 b.thumb = manual_image;
@@ -999,13 +1305,9 @@ impl App {
                                         stage = monitor.stage(),
                                         "WPD deletion not verified"
                                     );
-                                    if monitor.submitted() {
-                                        format!(
-                                            "{e}. Deletion unverified. Refresh before retrying."
-                                        )
-                                    } else {
-                                        format!("{e}. Refresh to reconnect.")
-                                    }
+                                    deletion_interrupted(&e, monitor)
+                                } else if e == "Cancelled" && listing {
+                                    "Reading cancelled. Refresh to try again.".into()
                                 } else if e == "Cancelled" {
                                     "Cancelled. Refresh to check for completed items.".into()
                                 } else if transfer {
@@ -1017,7 +1319,9 @@ impl App {
                                         "{e}. Check the connection, unlock the device and refresh."
                                     )
                                 };
-                                if deleting {
+                                if deleting || (listing && e != "Cancelled") || b.jobs.retired() {
+                                    // A failed enumeration can be the first sign of a
+                                    // reconnect, even when the interface name is unchanged.
                                     if let Some((_, payload)) = &mut a.portable.clip {
                                         if payload.as_ref().is_some_and(|p| {
                                             Arc::ptr_eq(&p.jobs.retired, &cancel.retired)
@@ -1032,6 +1336,19 @@ impl App {
                                     || b.jobs.tx.is_disconnected()
                                 {
                                     b.invalidate();
+                                }
+                                if let Some(note) = recovery.as_ref().filter(|n| !n.is_empty()) {
+                                    b.status = format!("{note} {}", b.status);
+                                }
+                                if deleting || (can_reconnect && e != "Cancelled" && recovery.is_none()) {
+                                    // Re-resolve names from storage on a new worker.
+                                    // Old IDs, anchors and pending confirmations expire.
+                                    let note = if deleting { b.status.clone() } else {
+                                        String::new()
+                                    };
+                                    a.portable.close(t);
+                                    a.portable.recovery.insert(t, (active.clone(), note));
+                                    a.portable.request_listing(t);
                                 }
                                 a.portable.request_discovery();
                             }
@@ -1164,6 +1481,7 @@ impl App {
                     return false;
                 }
                 match event {
+                    Event::Partial(..) => return true,
                     Event::Progress(n, bytes) => {
                         a.portable.transfer = Some((
                             stop.clone(),
@@ -1429,7 +1747,8 @@ impl App {
             None
         };
         match cmd {
-            Open | Preview | Thumbnail => {
+            Preview => self.open_selected_device_preview(t, w, c),
+            Open | Thumbnail => {
                 let Some(o) = single else { return };
                 if o.folder {
                     if cmd != Open {
@@ -1439,17 +1758,10 @@ impl App {
                     next.folders.push(o.name.clone());
                     b.trail.push(o);
                     self.navigate_to(t, Location::Portable(next), NavKind::Push);
+                } else if cmd == Thumbnail {
+                    self.run_portable(t, Request::Thumbnail(o), w, c);
                 } else {
-                    self.run_portable(
-                        t,
-                        if cmd == Thumbnail {
-                            Request::Thumbnail(o)
-                        } else {
-                            Request::Preview(o)
-                        },
-                        w,
-                        c,
-                    );
+                    self.open_selected_device_preview(t, w, c);
                 }
             }
             Copy => {
@@ -1636,108 +1948,14 @@ impl App {
         true
     }
 
-    pub(crate) fn portable_key(
-        &mut self,
-        ev: &KeyDownEvent,
-        text: bool,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) -> bool {
-        let t = self.state.focused_tile;
-        let k = &ev.keystroke;
-        if k.modifiers.alt || k.modifiers.platform {
-            return false;
-        }
-        if let Some(claim) = self.active_claim() {
-            if !matches!(claim, crate::ui::overlay_focus::OverlayClaim::SearchFilter)
-                || text
-                || !matches!(k.key.as_str(), "enter" | "up" | "down")
-            {
-                return false;
-            }
-        }
-        if !self
-            .portable
-            .tabs
-            .get(&t)
-            .is_some_and(|b| self.portable_path(t) == Some(&b.path))
-        {
-            return false;
-        }
-        let Some(b) = self.portable.tabs.get_mut(&t) else {
-            return false;
-        };
-        if let Some(edit) = &b.edit {
-            match k.key.as_str() {
-                "escape" => self.portable_command(t, Command::Dismiss, w, c),
-                "enter" if !matches!(edit, Edit::Delete(_)) => {
-                    self.portable_command(t, Command::Confirm, w, c)
-                }
-                _ => return false,
-            }
-            return true;
-        }
-        if text {
-            return false;
-        }
-        let cmd = match (k.modifiers.control, k.key.as_str()) {
-            (true, "a") => {
-                b.selection.toggle_all_visible(&b.visible);
-                self.notify_pane(t, c);
-                c.notify();
-                return true;
-            }
-            (true, "c") => Command::Copy,
-            (true, "v") => Command::Paste,
-            (true, "n") if k.modifiers.shift => Command::Create,
-            (false, "delete") => Command::Delete,
-            (false, "f2") => Command::Rename,
-            (false, "enter") => Command::Open,
-            (false, "space") => Command::Preview,
-            (false, "escape") if b.cancel.is_some() => Command::Stop,
-            (false, "escape") => {
-                b.selection.clear();
-                Command::Dismiss
-            }
-            (false, "up" | "down" | "left" | "right" | "home" | "end") if !b.visible.is_empty() => {
-                let pos = b
-                    .selection
-                    .keyboard_cursor
-                    .or(b.selection.last_clicked_index)
-                    .and_then(|i| b.visible.iter().position(|&v| v == i));
-                let cols = b.columns.max(1);
-                let last = b.visible.len() - 1;
-                let idx = match k.key.as_str() {
-                    "home" => 0,
-                    "end" => last,
-                    _ if pos.is_none() => 0,
-                    "up" => pos.unwrap().saturating_sub(cols),
-                    "down" => (pos.unwrap() + cols).min(last),
-                    "left" => pos.unwrap().saturating_sub(1),
-                    _ => (pos.unwrap() + 1).min(last),
-                };
-                b.selection
-                    .navigate(b.visible[idx], &b.visible, k.modifiers.shift, false, None);
-                self.scroll_handle_for(t)
-                    .scroll_to_item(idx / cols, gpui::ScrollStrategy::Nearest);
-                self.notify_pane(t, c);
-                c.notify();
-                return true;
-            }
-            _ => return false,
-        };
-        self.portable_command(t, cmd, w, c);
-        true
-    }
-
     // One visible image at a time on the existing WPD apartment. Nothing is
     // scheduled for the rest of the directory or for hidden tabs.
     fn request_device_image(
         &mut self,
         t: TabId,
         epoch: &Arc<()>,
-        pos: usize,
         viewport: std::ops::Range<usize>,
+        active: bool,
         c: &mut Context<Self>,
     ) {
         if self.state.settings.eco_mode && self.eco_cleared {
@@ -1745,7 +1963,7 @@ impl App {
         }
         let Some(b) =
             self.portable.tabs.get_mut(&t).filter(|b| {
-                b.idle() && Arc::ptr_eq(epoch, &b.epoch) && b.previews.pending.is_none()
+                b.idle() && Arc::ptr_eq(epoch, &b.epoch)
             })
         else {
             return;
@@ -1758,11 +1976,19 @@ impl App {
         {
             return;
         }
-        let Some(&i) = b.visible.get(pos) else { return };
-        let key = b.previews.key(i);
-        if self.thumb_textures.contains_key(&key) || !b.previews.begin(i, pos, viewport) {
+        // Resume visible thumbnails after the viewer releases its read.
+        if b.viewer.upgrade().is_some() {
             return;
         }
+        let rows = &b.rows;
+        let textures = &self.thumb_textures;
+        let Some((i, pos)) = b.previews.next(&b.visible, viewport, active, |previews, i| {
+            super::portable_art::wants_thumbnail(&rows[i], true)
+                && !textures.contains_key(&previews.key(i))
+        }) else {
+            return;
+        };
+        let key = b.previews.key(i);
         let op = Operation::new(&b.jobs.retired, false);
         let (reply, rx) = flume::bounded(2);
         let job = Job {
@@ -1773,8 +1999,10 @@ impl App {
             reply,
         };
         if !b.jobs.submit(job) {
+            b.previews.attempted.remove(&i);
             return;
         }
+        b.previews.pending_pos = pos;
         b.previews.pending = Some(op.clone());
         let generation = b.previews.generation;
         c.spawn(async move |weak, c| {
@@ -1787,7 +2015,7 @@ impl App {
             };
             let image = if let Some(data) = bytes.filter(|_| !op.stop.load(Ordering::Acquire)) {
                 c.background_executor()
-                    .spawn(async move { thumbnail(data) })
+                    .spawn(decode_thumbnail(data, op.stop.clone()))
                     .await
             } else {
                 None
@@ -1943,6 +2171,14 @@ impl App {
             b.previews.attempted.clear();
         }
         b.columns = columns;
+        // Resolve the saved identity only after sorting/filtering and using
+        // the current grid width. A missing or filtered anchor falls back to top.
+        if b.ready && b.filter.is_some() {
+            if let Some(anchor) = b.restore_top.take() {
+                let pos = b.visible.iter().position(|&i| i == anchor).unwrap_or(0);
+                scroll.scroll_to_item_strict(pos / columns, gpui::ScrollStrategy::Top);
+            }
+        }
         let epoch = b.epoch.clone();
         // Keep destructive confirmation away from toolbar tooltips and the
         // menu that opened it. The backdrop belongs only to this pane.
@@ -2101,6 +2337,10 @@ impl App {
                     ),
             );
         }
+        if b.ready && b.jobs.retired() && b.cancel.is_none() {
+            b.invalidate();
+            b.status = "Device stopped responding. Refresh to reconnect.".into();
+        }
         let status = b.status.clone();
         let busy = b.cancel.is_some();
         let stop_label = if b.cancel.as_ref().is_some_and(|op| op.delete.is_some()) {
@@ -2110,7 +2350,7 @@ impl App {
         };
         let reconnect = !busy && !b.ready && !b.waiting_for_copy;
         let count = b.visible.len();
-        if details && b.ready {
+        if details && (b.ready || count != 0) {
             let mut header = h_flex()
                 .w_full()
                 .pl_2()
@@ -2146,6 +2386,8 @@ impl App {
                         .on_click(c.listener(move |a, _, _, c| {
                             if let Some(b) = a.portable.tabs.get_mut(&t).filter(|b| b.idle()) {
                                 b.sort = (col, b.sort.0 == col && !b.sort.1);
+                                b.previews.cancel();
+                                b.previews.attempted.clear();
                                 b.reorder();
                                 b.epoch = Arc::new(());
                                 a.notify_pane(t, c);
@@ -2193,7 +2435,7 @@ impl App {
                 let theme = cx.theme();
                 let (accent, ink) = super::portable_art::selection(a, t, theme);
                 let viewport = range.start * columns..(range.end * columns).min(count);
-                let show_thumbnails = grid && !(a.state.settings.eco_mode && a.eco_cleared);
+                let show_thumbnails = b.ready && grid && !(a.state.settings.eco_mode && a.eco_cleared);
                 let hover = theme.list_hover;
                 range
                     .map(|r| {
@@ -2202,6 +2444,7 @@ impl App {
                             let i = b.visible[pos];
                             let o = &b.rows[i];
                             let selected = b.selection.selected.contains(&i);
+                            let cursor = !selected && b.selection.keyboard_cursor == Some(i);
                             let key = super::portable_art::wants_thumbnail(o, show_thumbnails)
                                 .then(|| b.previews.key(i));
                             let thumb = key.as_ref().and_then(|k| a.grid_thumbnail(k));
@@ -2272,6 +2515,7 @@ impl App {
                                 .when(!grid, |d| d.px_2())
                                 .rounded_md()
                                 .when(selected, |d| d.bg(accent).text_color(ink))
+                                .when(cursor, |d| d.bg(hover))
                                 .when(!selected, |d| d.hover(move |d| d.bg(hover)))
                                 .child(if grid {
                                     content.into_any_element()
@@ -2282,41 +2526,25 @@ impl App {
                                         .child(content)
                                         .into_any_element()
                                 });
-                            if thumb.is_none()
-                                && key.is_some()
-                                && b.idle()
-                                && b.previews.pending.is_none()
-                                && !b.previews.attempted.contains_key(&i)
-                            {
+                            // A single callback per painted viewport. Skip measurement
+                            // rows, inactive windows and incomplete listings.
+                            if pos == viewport.start && show_thumbnails && b.idle() {
                                 let owner = view.clone();
                                 let epoch = epoch.clone();
                                 let viewport = viewport.clone();
                                 cell = cell.on_prepaint_child(move |_, w, c| {
-                                    if w.is_window_active() {
-                                        owner.update(c, |a, c| {
-                                            a.request_device_image(
-                                                t,
-                                                &epoch,
-                                                pos,
-                                                viewport.clone(),
-                                                c,
-                                            )
-                                        });
-                                    }
+                                    let active = w.is_window_active();
+                                    owner.update(c, |a, c| {
+                                        a.request_device_image(t, &epoch, viewport.clone(), active, c)
+                                    });
                                 });
                             }
                             if details {
-                                let size = if o.storage { o.capacity } else { o.size }
-                                    .map(format_size)
-                                    .unwrap_or_default();
+                                let size = if o.storage { o.capacity } else { o.size };
                                 let color = if selected { ink } else { muted };
                                 cell = cell.child(
-                                    div()
-                                        .w(px(102. * zoom))
-                                        .text_color(color)
-                                        .truncate()
-                                        .text_size(a.file_text(true))
-                                        .child(size),
+                                    crate::ui::views::details::size_column(size, a.file_text(true), color)
+                                        .w(px(102. * zoom)),
                                 );
                                 if width >= 460. * zoom {
                                     cell = cell.child(
@@ -2520,6 +2748,18 @@ impl App {
     }
 }
 
+// One job per pane and at most two full raster decodes across all windows.
+// A navigation may have superseded this thumbnail while it waited.
+async fn decode_thumbnail(bytes: Vec<u8>, stop: Arc<AtomicBool>) -> Option<Arc<RenderImage>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = SLOTS.acquire().await.ok()?;
+    if stop.load(Ordering::Acquire) {
+        return None;
+    }
+    let image = thumbnail(bytes)?;
+    (!stop.load(Ordering::Acquire)).then_some(image)
+}
+
 fn thumbnail(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
     use image::ImageDecoder;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -2546,7 +2786,7 @@ fn thumbnail(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
         .ok()?
         .thumbnail(256, 256);
     preview.apply_orientation(orientation);
-    let mut rgba = preview.to_rgba8();
+    let mut rgba = preview.into_rgba8();
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -2584,20 +2824,89 @@ mod recovery_tests {
     }
 
     #[test]
+    fn portable_refresh_anchor_uses_the_visible_order_and_grid_columns() {
+        let visible = [7, 2, 1, 9, 3, 6];
+        assert_eq!(first_scrolled_item(0., 24., 1, &visible), None);
+        assert_eq!(first_scrolled_item(25., 24., 1, &visible), Some(2));
+        assert_eq!(first_scrolled_item(25., 24., 3, &visible), Some(9));
+        assert_eq!(first_scrolled_item(48., 24., 3, &visible), None);
+        assert_eq!(first_scrolled_item(24., 0., 1, &visible), None);
+    }
+
+    #[test]
     fn portable_grid_limits_requests_to_the_viewport_and_listing() {
         let mut a = GridPreviews::default();
         let b = GridPreviews::default();
         assert_ne!(a.key(7), b.key(7));
         assert_ne!(a.key(7), a.key(8));
-        assert!(!a.begin(7, 1, 2..10));
-        assert!(a.begin(7, 2, 2..10));
-        assert!(!a.begin(7, 2, 2..10));
+        let visible: Vec<_> = (0..20).rev().collect();
+        assert_eq!(a.next(&visible, 2..10, true, |_, i| i == 18), None);
+        assert_eq!(a.next(&visible, 2..10, true, |_, i| i == 16), Some((16, 3)));
+        assert_eq!(a.next(&visible, 2..10, true, |_, i| i == 16), None);
+        a.pending_pos = 3;
         a.pending = Some(Operation::new(&Default::default(), false));
-        assert!(!a.begin(8, 3, 2..10));
-        a.cancel();
+        assert_eq!(a.next(&visible, 2..10, true, |_, _| true), None);
+        assert!(!a.pending.as_ref().unwrap().stop.load(Ordering::Acquire));
+        assert_eq!(a.next(&visible, 10..18, true, |_, _| true), None);
         assert!(a.pending.take().unwrap().stop.load(Ordering::Acquire));
-        assert!(a.begin(12, 11, 10..18));
-        assert!(a.begin(7, 2, 2..10));
+        assert_eq!(a.next(&visible, 10..18, true, |_, _| false), None);
+        assert_eq!(a.next(&visible, 2..10, true, |_, i| i == 16), Some((16, 3)));
+        assert_eq!(a.next(&visible, 2..10, false, |_, _| true), None);
+    }
+
+    #[test]
+    fn portable_reconnect_never_replays_a_write_or_retries_a_fresh_read() {
+        assert!(reconnect_read(&Request::List, true));
+        assert!(!reconnect_read(&Request::List, false));
+        for request in [
+            Request::Delete(Vec::new()),
+            Request::Create("Folder".into()),
+            Request::Upload(Vec::new()),
+            Request::Download(Vec::new(), PathBuf::new()),
+        ] {
+            assert!(!reconnect_read(&request, true));
+        }
+    }
+
+    #[test]
+    fn portable_navigation_precedes_obsolete_thumbnail_work() {
+        let signal = Arc::new(SessionSignal::default());
+        let (queue, inbox) = Queue::pair(signal.clone());
+        let submit = |request| Job {
+            trail: vec![], descend: vec![], request,
+            cancel: Operation::new(&signal, false), reply: flume::bounded(1).0,
+        };
+        queue.pictures.try_send(submit(Request::Upload(vec![]))).ok().unwrap();
+        assert!(queue.submit(submit(Request::List)));
+        assert!(matches!(inbox.next().unwrap().request, Request::List));
+        assert!(matches!(inbox.next().unwrap().request, Request::Upload(_)));
+        drop(queue);
+        assert!(inbox.next().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn portable_never_extends_delete_forever() {
+        let op = Operation::new(&Default::default(), true);
+        assert!(op.claim()); // The driver is running and still sending progress.
+        let (tx, rx) = flume::bounded(2);
+        tokio::time::advance(Duration::from_secs(91)).await;
+        tx.send(Event::Progress(0, 0)).unwrap();
+        assert!(matches!(op.receive(&rx, tokio::time::sleep).await,
+            Event::Finish(Err(e)) if e.contains("timed out")));
+        assert!(op.retired.closed.load(Ordering::Acquire));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn portable_cancel_discards_queued_preview_and_progress() {
+        let op = Operation::new(&Default::default(), false);
+        let (tx, rx) = flume::bounded(3);
+        tx.send(Event::Partial(16, vec![])).unwrap();
+        tx.send(Event::Progress(0, 0)).unwrap();
+        tx.send(Event::Finish(Err("Cancelled".into()))).unwrap();
+        op.cancel();
+        assert!(matches!(op.receive(&rx, tokio::time::sleep).await,
+            Event::Finish(Err(e)) if e == "Cancelled"));
+        assert!(!op.retired.closed.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2619,6 +2928,7 @@ mod recovery_tests {
     async fn portable_stalled_delete_detaches_and_rejects_late_completion() {
         let retired = Arc::new(SessionSignal::default());
         let op = Operation::new(&retired, true);
+        assert!(op.claim());
         let (tx, rx) = flume::bounded(2);
         let Event::Finish(Err(message)) = op.receive(&rx, tokio::time::sleep).await else {
             panic!("stalled operation must end")
@@ -2633,11 +2943,7 @@ mod recovery_tests {
         let fresh = Operation::new(&Default::default(), true);
         assert!(!Arc::ptr_eq(&op, &fresh));
         assert!(!fresh.retired.closed.load(Ordering::Acquire));
-        let (old_tx, _old_rx) = flume::bounded(1);
-        let queue = Queue {
-            tx: old_tx,
-            retired,
-        };
+        let (queue, _inbox) = Queue::pair(retired);
         assert!(!queue.submit(Job {
             trail: vec![],
             descend: vec![],
@@ -2645,6 +2951,38 @@ mod recovery_tests {
             cancel: op,
             reply: tx
         }));
+    }
+
+    #[test]
+    fn portable_only_a_running_job_can_retire_its_worker() {
+        let session = Arc::new(SessionSignal::default());
+        let old = Operation::new(&session, false);
+        assert!(old.claim() && old.complete());
+        let current = Operation::new(&session, true);
+        assert!(current.claim());
+        let queued = Operation::new(&session, false);
+        let _ = queued.abandoned(false);
+        assert!(!queued.claim());
+        let _ = old.abandoned(true);
+        assert!(!session.closed.load(Ordering::Acquire));
+        let _ = current.abandoned(false);
+        assert!(session.closed.load(Ordering::Acquire));
+        assert!(!current.complete());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn portable_withdrawn_thumbnail_cannot_retire_an_active_delete() {
+        let session = Arc::new(SessionSignal::default());
+        let delete = Operation::new(&session, true);
+        assert!(delete.claim());
+        let thumbnail = Operation::new(&session, false);
+        let (_tx, rx) = flume::bounded(2);
+        thumbnail.cancel();
+        assert!(!thumbnail.claim());
+        assert!(matches!(thumbnail.receive(&rx,tokio::time::sleep).await,
+            Event::Finish(Err(s)) if s == "Cancelled"));
+        assert!(!session.closed.load(Ordering::Acquire));
+        assert!(!delete.stop.load(Ordering::Acquire));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2655,6 +2993,7 @@ mod recovery_tests {
         let (_ptx, prx) = flume::bounded(2);
         let (_dtx, drx) = flume::bounded(2);
         let start = tokio::time::Instant::now();
+        assert!(preview.claim());
         preview.cancel();
         let (_, outcome) = tokio::join!(
             preview.receive(&prx, tokio::time::sleep),

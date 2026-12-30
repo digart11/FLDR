@@ -32,20 +32,8 @@ fn read_text(v: &Version, ext: &str, out: &mut Content) -> Result<(), String> {
     const CAP: u64 = 128 * 1024;
     let bytes = prefix(&v.path, CAP)?;
     let clipped = v.bytes > CAP;
-    let (mut source, encoding) = if bytes.starts_with(&[255,254]) || bytes.starts_with(&[254,255]) {
-        let little = bytes[0] == 255;
-        let units: Vec<_> = bytes[2..].chunks_exact(2).map(|b| if little {
-            u16::from_le_bytes([b[0],b[1]]) } else { u16::from_be_bytes([b[0],b[1]]) }).collect();
-        (String::from_utf16_lossy(&units), if little {"UTF-16 LE"} else {"UTF-16 BE"})
-    } else {
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        if bytes.contains(&0) { return Ok(()); }
-        let s = match std::str::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(e) if clipped && e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or(""),
-            Err(_) => return Ok(()),
-        };
-        (s.to_owned(), "UTF-8")
+    let Some((mut source, encoding)) = preview::encoding::decode_text(&bytes, clipped) else {
+        return Ok(());
     };
     let count = source.lines().count();
     let lang = syntax::detect_lang(ext);
@@ -146,6 +134,8 @@ pub fn load_progressive(v:&Version, edge:u32, page:u32, cancelled:impl Fn()->boo
     let mut out=Content::default();
     if !v.file || cancelled(){return Err("Item unavailable".into());}
     let path=&v.path;
+    // A queued read can outlive the metadata snapshot used to request it.
+    if preview::is_cloud_placeholder(path) { return Err("Protected or offline item".into()); }
     let ext=path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let ext=ext.as_str();
     let heif = preview::heif::supported(path);

@@ -216,7 +216,8 @@ fn hash_preview_result(
 ) {
     match result {
         None => 0u8.hash(hasher),
-        Some(PreviewResult::Text { lines, text }) => {
+        Some(PreviewResult::Text { lines, text, encoding }) => {
+            encoding.hash(hasher);
             1u8.hash(hasher);
             lines.len().hash(hasher);
             text.len().hash(hasher);
@@ -404,14 +405,38 @@ pub(super) fn preview_language_for_path(path: &Path) -> &'static str {
 /// Upload tightly-packed RGBA8 (`width*height*4`) to a gpui `RenderImage`. gpui's
 /// renderer expects BGRA, so we swap R/B per pixel (same as gpui's own decoder).
 pub fn rgba_to_render_image(rgba: &[u8], width: usize, height: usize) -> Option<Arc<RenderImage>> {
-    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
-        return None;
-    }
-    let mut buf = rgba[..width * height * 4].to_vec();
-    for pixel in buf.chunks_exact_mut(4) {
+    let size = width.checked_mul(height)?.checked_mul(4)?;
+    owned_rgba_to_render_image(rgba.get(..size)?.to_vec(), width, height)
+}
+
+fn owned_bgra(mut rgba: Vec<u8>, width: usize, height: usize) -> Option<image::RgbaImage> {
+    let size = width.checked_mul(height)?.checked_mul(4)?;
+    if size == 0 || rgba.len() < size { return None; }
+    let (width, height) = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    rgba.truncate(size);
+    for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, buf)?;
+    image::RgbaImage::from_raw(width, height, rgba)
+}
+
+#[test]
+fn thumbnail_owned_buffer_preserves_alpha_and_allocation() {
+    let data = vec![1, 2, 3, 4, 11, 12, 13, 0];
+    let ptr = data.as_ptr();
+    let bgra = owned_bgra(data, 2, 1).unwrap().into_raw();
+    assert_eq!(ptr, bgra.as_ptr());
+    assert_eq!(bgra, [3, 2, 1, 4, 13, 12, 11, 0]);
+    assert!(owned_bgra(vec![0; 3], 1, 1).is_none());
+    assert!(owned_bgra(vec![], usize::MAX, usize::MAX).is_none());
+}
+
+/// Grid and Shell worker buffers are owned by the receiving UI task. Reuse
+/// that allocation for the renderer, keeping the borrowed inspector path.
+pub(crate) fn owned_rgba_to_render_image(
+    rgba: Vec<u8>, width: usize, height: usize,
+) -> Option<Arc<RenderImage>> {
+    let image = owned_bgra(rgba, width, height)?;
     let frame = image::Frame::new(image);
     Some(Arc::new(RenderImage::new(vec![frame])))
 }
@@ -427,10 +452,11 @@ impl App {
         path: PathBuf,
         text: &str,
         lang: &str,
+        read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let same = self.preview_editor.as_ref().is_some_and(|e| e.path == path);
+        let same = self.preview_editor.as_ref().is_some_and(|e| e.path == path && e.read_only == read_only);
         if same {
             return true;
         }
@@ -483,6 +509,7 @@ impl App {
         self.preview_editor = Some(crate::app::PreviewEditor {
             state: state_entity,
             path,
+            read_only,
             cached_text: text_str,
             dirty: false,
             editing: true,
@@ -1212,7 +1239,19 @@ impl App {
                 let status = rust_i18n::t!(status).to_string();
                 properties.push((rust_i18n::t!("info_statistics").to_string(), status.clone()));
                 if let Some(snapshot) = cache.entry(&entry.path) {
-                    if snapshot.stats.report.done {
+                    let report = &snapshot.stats.report;
+                    if matches!(cell, SizeCell::Failed | SizeCell::Partial(_)) {
+                        let reason = report.first_error.clone().unwrap_or_else(|| {
+                            if report.skipped > 0 {
+                                rust_i18n::t!("info_stats_excluded").into_owned()
+                            } else {
+                                rust_i18n::t!("info_stats_unavailable").into_owned()
+                            }
+                        });
+                        properties.push((rust_i18n::t!("info_stats_reason").to_string(), reason));
+                    }
+                    if report.done && matches!(snapshot.stats.state, fldr_model::folder_stats::State::Completed
+                        | fldr_model::folder_stats::State::Partial) {
                         properties.push((rust_i18n::t!("info_total_size").to_string(), format!("{} bytes — {status}", snapshot.stats.report.bytes)));
                         properties.push((rust_i18n::t!("info_recursive_folders").to_string(), crate::ui::folder_stats_presentation::count(cache.display_metric(&entry.path, Metric::Folders, now))));
                         properties.push((rust_i18n::t!("properties_files").to_string(), crate::ui::folder_stats_presentation::count(cache.display_metric(&entry.path, Metric::Files, now))));
@@ -1639,7 +1678,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tab = self.state.focused_tile;
-        let Some(PreviewResult::Text { text, .. }) = self.state.preview.results.get(&tab) else {
+        let Some(PreviewResult::Text { text, encoding, .. }) = self.state.preview.results.get(&tab) else {
             return div().into_any_element();
         };
         let raw = text.clone();
@@ -1649,7 +1688,9 @@ impl App {
         let lang = preview_language_for_path(&path);
 
         // Ensure the editor entity exists (creates lazily or on file change).
-        self.ensure_preview_editor(path, &raw, lang, window, cx);
+        let read_only = encoding != "UTF-8" || !path.is_absolute()
+            || path.to_string_lossy().starts_with("remote-preview:");
+        self.ensure_preview_editor(path, &raw, lang, read_only, window, cx);
 
         let Some(editor) = self.preview_editor.as_ref() else {
             return div().into_any_element();
@@ -1661,7 +1702,7 @@ impl App {
         state_ref.update(cx, |state, _| {
             state.set_scroll_smooth(smooth_ease, smooth_boost);
         });
-        let raw_for_copy = raw.clone();
+        let raw_for_copy = raw;
 
         let (surface, border) = {
             let t = cx.theme();
@@ -1682,7 +1723,7 @@ impl App {
             .overflow_hidden()
             .child(
                 gpui_component::input::Input::new(&state_ref)
-                    .disabled(editor.path.to_string_lossy().starts_with("remote-preview:"))
+                    .disabled(editor.read_only)
                     .h_full()
                     .appearance(false),
             )
@@ -1719,6 +1760,10 @@ impl App {
                             gpui::SharedString::from(format!("preview-md-{:?}", tab)),
                             source.clone(),
                         )
+                        .style(gpui_component::text::TextViewStyle {
+                            preview_link_filter: Some(fldr_core::fs::preview::web_link),
+                            ..Default::default()
+                        })
                         .selectable(true)
                         .scrollable(true)
                         .scroll_smooth(smooth_ease, smooth_boost)

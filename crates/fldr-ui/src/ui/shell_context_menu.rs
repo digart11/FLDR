@@ -58,6 +58,29 @@ fn duplicate_verb(verb: Option<&str>, chooser: bool, copy_path: bool) -> bool {
         || (copy_path && ["copyaspath", "windows.copyaspath", "copypath"].iter().any(|name| v.eq_ignore_ascii_case(name))))
 }
 
+/// Only the legacy local fallback (e.g. a sidebar path absent from the
+/// listing) needs a filesystem probe. Never ask the UI thread to resolve
+/// an unknown drive, Windows share, device namespace or network mapping.
+#[cfg(windows)]
+fn known_local_context_path(path: &std::path::Path, drives: &[fldr_core::fs::mounts::DriveInfo]) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    let Prefix::Disk(letter) = prefix.kind() else { return false };
+    path.has_root() && drives.iter().any(|drive| {
+        !drive.is_network && !drive.is_removable &&
+            matches!(drive.mount_point.components().next(), Some(Component::Prefix(root))
+                if matches!(root.kind(), Prefix::Disk(local) if local == letter))
+    })
+}
+
+fn context_folder_probe(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    if !known_local_context_path(path, &fldr_core::fs::mounts::list_drives()) {
+        return false;
+    }
+    path.is_dir()
+}
+
 fn native_open_with(item: &UiNativeItem) -> bool {
     item.verb.as_deref().is_some_and(|verb| verb.eq_ignore_ascii_case("openwith"))
 }
@@ -658,7 +681,7 @@ impl App {
             }
         };
         let folder = paths.len() == 1 && !drive && !virtual_members && !is_network_root
-            && !private && !is_recycle_bin && (can_bookmark || (selected_kind != Some(fldr_model::file_entry::FileKind::File) && paths[0].is_dir()));
+            && !private && !is_recycle_bin && (can_bookmark || (selected_kind != Some(fldr_model::file_entry::FileKind::File) && context_folder_probe(&paths[0])));
         let chooser = shell_allowed && !folder && !drive && paths.len() == 1;
 
         let selection: Vec<(Option<String>, bool)> = paths
@@ -1719,6 +1742,7 @@ impl App {
             .map(|m| m.paths.clone())
             .unwrap_or_default();
         let menu_anchor = self.ctx_menu.as_ref().map(|m| m.anchor);
+        let menu_folder = self.ctx_menu.as_ref().is_some_and(|m| m.folder);
         let background = self.ctx_menu.as_ref().is_some_and(|m| m.background);
         let server_path = self.ctx_menu.as_ref().filter(|m| m.background)
             .and_then(|m| m.paths.first())
@@ -1890,7 +1914,7 @@ impl App {
             FldrCmd::OpenTerminal => {
                 if !background {
                     if let [dir] = menu_paths.as_slice() {
-                        if dir.is_dir() && !fldr_core::vault::is_private_path(dir)
+                        if menu_folder && !fldr_core::vault::is_private_path(dir)
                             && !fldr_core::vault::live::is_private(dir) {
                             self.process_actions(vec![Action::OpenTerminal { dir: dir.clone() }]);
                         }
@@ -2472,6 +2496,22 @@ fn raw_icon_to_texture(raw: crate::shell_menu::RawIcon) -> Option<Arc<RenderImag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn context_path_never_probes_unmapped_drives_or_network_paths() {
+        use std::path::Path;
+        let drive = |root: &str, network: bool| fldr_core::fs::mounts::DriveInfo {
+            label: String::new(), mount_point: root.into(), total_bytes: 0,
+            available_bytes: 0, is_removable: false, is_system: false, is_network: network,
+        };
+        let snapshot = [drive(r"D:\", false), drive(r"Y:\", true)];
+        assert!(known_local_context_path(Path::new(r"d:\data"), &snapshot));
+        for path in [r"\\server\share\folder", r"Y:\offline", r"Z:\unknown",
+                     r"\\?\UNC\server\share", r"\\.\D:\", r"D:relative"] {
+            assert!(!known_local_context_path(Path::new(path), &snapshot), "{path}");
+        }
+    }
 
     #[test]
     fn browser_groups_and_available_sort_columns() {

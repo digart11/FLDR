@@ -23,6 +23,14 @@ impl<V> Cache<V> {
         Self { entries: lru::LruCache::unbounded(), bytes: 0, budget }
     }
 
+    fn trim(&mut self, target: usize, mut retire: impl FnMut(&V)) {
+        while self.bytes > target {
+            let Some((_, (old, evicted))) = self.entries.pop_lru() else { break; };
+            retire(&old);
+            self.bytes = self.bytes.saturating_sub(evicted);
+        }
+    }
+
     fn insert(&mut self, key: PathBuf, value: V, bytes: usize, mut retire: impl FnMut(&V)) {
         if let Some((old, previous)) = self.entries.pop(&key) {
             retire(&old);
@@ -30,11 +38,7 @@ impl<V> Cache<V> {
         }
         // An image larger than the entire budget must not flush the hot cache.
         if bytes > self.budget { return; }
-        while self.bytes.saturating_add(bytes) > self.budget {
-            let Some((_, (old, evicted))) = self.entries.pop_lru() else { break; };
-            retire(&old);
-            self.bytes = self.bytes.saturating_sub(evicted);
-        }
+        self.trim(self.budget - bytes, retire);
         self.bytes += bytes;
         self.entries.put(key, (value, bytes));
     }
@@ -46,6 +50,27 @@ impl ThumbnailCache {
             inner: RefCell::new(Cache::new(megabytes.clamp(1, 4096) * 1024 * 1024)),
             retired: RefCell::default(),
         }
+    }
+
+    // Apply live preference changes and return to the configured ceiling on
+    // activation. Reducing the limit preserves the most recently used images.
+    pub(crate) fn set_budget(&self, configured_mb: usize, inactive: bool, visible: usize) {
+        let configured = configured_mb.clamp(1, 4096) * 1024 * 1024;
+        // Leave room for the displayed 256px grid plus keys and sentinels.
+        // A viewport larger than a fixed cold budget would evict and decode
+        // its own images continuously. Never exceed the user's setting.
+        let viewport = visible.saturating_mul(264 * 1024).saturating_add(2 * 1024 * 1024);
+        let budget = if inactive { configured.min(viewport.max(32 * 1024 * 1024)) } else { configured };
+        let mut cache = self.inner.borrow_mut();
+        if cache.budget == budget { return; }
+        cache.budget = budget;
+        cache.trim(budget, |old| self.retire(old));
+    }
+
+    pub(crate) fn has_decode_headroom(&self) -> bool {
+        let cache = self.inner.borrow();
+        // Reserve one maximum native thumbnail per background admission slot.
+        cache.budget.saturating_sub(cache.bytes) >= 3 * 264 * 1024
     }
 
     fn retire(&self, state: &ThumbState) {
@@ -120,6 +145,26 @@ impl ThumbnailCache {
 mod tests {
     use super::{Cache, ThumbState, ThumbnailCache};
     use crate::ui::inspector::rgba_to_render_image;
+
+    #[test]
+    fn eco_budget_drops_cold_entries_and_restores_the_configured_limit() {
+        const MIB: usize = 1024 * 1024;
+        let cache = ThumbnailCache::new(128);
+        for key in ["cold", "hot"] {
+            cache.inner.borrow_mut().insert(key.into(), ThumbState::Loading { retry: false }, 20 * MIB, |_| {});
+        }
+        cache.set_budget(128, true, 256);
+        assert!(cache.inner.borrow().budget > 64 * MIB);
+        assert!(cache.has_decode_headroom());
+        cache.set_budget(128, true, 0);
+        assert!(!cache.contains_key(std::path::Path::new("cold")));
+        assert!(cache.contains_key(std::path::Path::new("hot")));
+        cache.set_budget(8, true, 256);
+        assert_eq!(cache.inner.borrow().budget, 8 * MIB);
+        assert_eq!(cache.inner.borrow().bytes, 0);
+        cache.set_budget(128, false, 0);
+        assert_eq!(cache.inner.borrow().budget, 128 * MIB);
+    }
 
     #[test]
     fn portable_thumbnail_retires_without_a_filesystem_key() {

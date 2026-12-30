@@ -670,6 +670,12 @@ impl TabState {
         true
     }
 
+    /// Display only: keep the last completed strip during same-directory updates.
+    /// Readiness and installation still require an exact listing revision.
+    pub fn displayed_folder_summary(&self) -> Option<FolderSummary> {
+        self.summary.map(|(_, summary)| summary)
+    }
+
     pub fn summary_ready(&self) -> bool {
         self.summary.is_some_and(|(version, _)| version == self.entries_version)
     }
@@ -1045,6 +1051,7 @@ impl TabState {
         self.pending_reveal = None;
         self.reveal_after_layout = false;
         self.pending_summary = None;
+        self.summary = None;
         self.category = None;
         self.hidden_override = None;
         self.collect_hidden = false;
@@ -1599,6 +1606,23 @@ mod tests {
         let source = (b.entries_version, true, true);
         b.set_entries(vec![entry("two", FileKind::File)].into());
         assert!(!b.filter_source_current(source));
+    }
+
+    #[test]
+    fn folder_summary_stays_visible_only_within_one_directory() {
+        let mut tab = TabState::default();
+        tab.last_nav_op_id = 8;
+        tab.set_entries(vec![entry("first.jpg", FileKind::File)].into());
+        let shown = tab.folder_summary();
+        tab.set_entries(vec![entry("next.zip", FileKind::File)].into());
+        assert!(!tab.summary_ready());
+        assert_eq!(tab.displayed_folder_summary(), Some(shown));
+        let version = tab.entries_version;
+        tab.pending_summary = Some((8, version));
+        tab.begin_navigation_preserving_filter(true);
+        assert_eq!(tab.displayed_folder_summary(), None);
+        assert!(!tab.install_summary(8, version, shown));
+        assert!(!tab.summary_ready());
     }
 
     #[test]

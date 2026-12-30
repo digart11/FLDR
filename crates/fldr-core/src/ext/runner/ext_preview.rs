@@ -42,6 +42,9 @@ struct ExtSlide {
 
 pub(crate) fn run_declarative_preview(cmd: &CommandRef, input: &Path) -> PreviewResult {
     use fldr_model::ext_model::PreviewOutput;
+    if !crate::fs::preview::helper_input(input) {
+        return PreviewResult::Error("Preview extension unavailable for this location".into());
+    }
     let ext = match cmd.command.output {
         PreviewOutput::Image => "png",
         _ => "json",
@@ -62,20 +65,35 @@ pub(crate) fn run_declarative_preview(cmd: &CommandRef, input: &Path) -> Preview
         use std::os::windows::process::CommandExt;
         cmd_proc.creation_flags(0x0800_0000);
     }
-    let ran = cmd_proc.output();
+    let ran = crate::fs::preview::run_file_helper(&mut cmd_proc);
     let result = match ran {
-        Ok(out) if out.status.success() => match cmd.command.output {
+        Ok(out) if out.success() => match cmd.command.output {
             PreviewOutput::Image => super::img::image_file_to_preview(&output),
-            _ => std::fs::read_to_string(&output)
+            _ => read_preview_json(&output)
                 .map_err(|e| e.to_string())
                 .and_then(|json| ext_preview_from_json(&json))
                 .unwrap_or_else(PreviewResult::Error),
         },
-        Ok(out) => PreviewResult::Error(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        Ok(out) => PreviewResult::Error(format!("Preview extension failed ({out})")),
         Err(e) => PreviewResult::Error(e.to_string()),
     };
     let _ = std::fs::remove_file(output);
     result
+}
+
+fn read_preview_json(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > LIMIT || crate::fs::preview::is_cloud_placeholder(path) {
+        return Err(std::io::Error::other("Invalid or oversized preview output"));
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)?.take(LIMIT + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > LIMIT {
+        return Err(std::io::Error::other("Preview exceeds 2 MiB"));
+    }
+    Ok(text)
 }
 
 pub(crate) fn ext_preview_from_json(json: &str) -> Result<PreviewResult, String> {
@@ -115,6 +133,16 @@ pub(crate) fn ext_preview_from_json(json: &str) -> Result<PreviewResult, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_json_requires_a_bounded_regular_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"{}").unwrap();
+        assert_eq!(read_preview_json(file.path()).unwrap(), "{}");
+        file.as_file().set_len(2 * 1024 * 1024 + 1).unwrap();
+        assert!(read_preview_json(file.path()).is_err());
+        assert!(read_preview_json(file.path().parent().unwrap()).is_err());
+    }
 
     #[test]
     fn invalid_preview_json_becomes_error() {

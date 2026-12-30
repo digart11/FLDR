@@ -44,7 +44,7 @@ exclude = ["vendor/gpui-component-fork", "vendor/gpui-ce", "vendor/gpui-ce/crate
 resolver = "2"
 
 [workspace.package]
-version = "1.5.0"
+version = "1.6.0"
 
 [workspace.dependencies]
 fldr-model = { path = "crates/fldr-model", default-features = false }

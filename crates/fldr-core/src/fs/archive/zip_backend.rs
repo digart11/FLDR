@@ -1,11 +1,11 @@
 //! ZIP archive provider.
 
-use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::common::{build_synthetic_ancestors, ensure_parent_dir, path_to_dir_key};
+use super::common::{build_synthetic_ancestors, write_new_member, member_path, path_to_dir_key, MAX_BUFFERED_BYTES};
 use super::{check_cancel, make_entry, ArchiveProvider, CancelReader, FileVisitor};
 use fldr_model::file_entry::FileEntry;
 
@@ -17,6 +17,23 @@ pub struct ZipProvider {
     path: PathBuf,
     /// `inner_dir` (with trailing '/') → direct children entries
     index: HashMap<String, Vec<FileEntry>>,
+    members: HashMap<PathBuf, Member>,
+}
+
+struct Member {
+    index: usize,
+    raw: Vec<u8>,
+    size: u64,
+    crc: u32,
+}
+
+fn checked_name<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Option<PathBuf> {
+    entry.enclosed_name()?;
+    if entry.is_symlink() || entry.unix_mode().is_some_and(|m| !matches!(m & 0o170000, 0 | 0o040000 | 0o100000)) {
+        return None;
+    }
+    let name = entry.name().ok()?;
+    member_path(&name, entry.is_dir())
 }
 
 impl ZipProvider {
@@ -30,30 +47,24 @@ impl ZipProvider {
         let mut zip = zip::ZipArchive::new(CancelReader(file, cancel))?;
         let mut index: HashMap<String, Vec<FileEntry>> = HashMap::new();
 
-        // Seed the root so `list("")` works even for empty archives.
+        anyhow::ensure!(!zip.has_duplicate_names(), "Duplicate ZIP member");
+        let mut members = HashMap::new();
+        let mut seen = HashSet::new();
         index.entry(String::new()).or_default();
 
         for i in 0..zip.len() {
             check_cancel(cancel)?;
-            let entry = zip.by_index(i)?;
-            // enclosed_name() rejects zip-slip paths (../, absolute, etc.).
-            let mut inner = match entry.enclosed_name() {
-                Some(n) => n.to_path_buf(),
-                None => continue,
-            };
-            let s = inner.to_string_lossy();
-            if s.ends_with('/') || s.ends_with('\\') {
-                let mut s = s.into_owned();
-                s.pop();
-                if s.is_empty() {
-                    continue;
-                }
-                inner = PathBuf::from(s);
-            }
-            let raw_name = entry.name()?;
-            // Skip __MACOSX cruft and other meta entries.
-            if raw_name.starts_with("__MACOSX/") || raw_name.ends_with(".DS_Store") {
+            let entry = zip.by_index_with_options(i, zip::ZipReadOptions::new().enforce_header_consistency(true))?;
+            let Some(inner) = checked_name(&entry) else { continue };
+            let key = inner.to_string_lossy().replace('\\', "/");
+            if key.starts_with("__MACOSX/") || key.ends_with(".DS_Store") {
                 continue;
+            }
+            anyhow::ensure!(seen.insert(key.to_lowercase()), "Ambiguous ZIP member");
+            if !entry.is_dir() {
+                members.insert(inner.clone(), Member {
+                    index: i, raw: entry.name_raw().to_vec(), size: entry.size(), crc: entry.crc32(),
+                });
             }
             let is_dir = entry.is_dir();
             let size = if is_dir { None } else { Some(entry.size()) };
@@ -69,13 +80,35 @@ impl ZipProvider {
             build_synthetic_ancestors(path, &inner, &mut index);
 
             let file_entry = make_entry(path, inner.clone(), name, is_dir, size);
-            index.entry(parent_key).or_default().push(file_entry);
+            let children = index.entry(parent_key).or_default();
+            if !is_dir || !children.iter().any(|e| e.path() == inner) {
+                children.push(file_entry);
+            }
         }
 
         Ok(Self {
             path: path.to_path_buf(),
             index,
+            members,
         })
+    }
+
+    fn open_member<'a, R: Read + Seek>(
+        &self, zip: &'a mut zip::ZipArchive<R>, path: &Path,
+    ) -> anyhow::Result<zip::read::ZipFile<'a, R>> {
+        let key = path.to_str().and_then(|s| member_path(s, false))
+            .ok_or_else(|| anyhow::anyhow!("Invalid ZIP path"))?;
+        let member = self.members.get(&key).ok_or_else(|| anyhow::anyhow!("Missing ZIP member"))?;
+        let entry = zip.by_index_with_options(
+            member.index, zip::ZipReadOptions::new().enforce_header_consistency(true),
+        )?;
+        anyhow::ensure!(
+            !entry.is_dir() && entry.name_raw() == member.raw.as_slice()
+                && checked_name(&entry).as_ref() == Some(&key)
+                && entry.size() == member.size && entry.crc32() == member.crc,
+            "ZIP member changed since listing"
+        );
+        Ok(entry)
     }
 }
 
@@ -86,12 +119,13 @@ impl ArchiveProvider for ZipProvider {
     }
 
     fn read_bytes(&self, inner_path: &Path) -> anyhow::Result<Box<dyn Read + Send>> {
-        let name = inner_path.to_string_lossy().replace('\\', "/");
-        let file = std::fs::File::open(&self.path)?;
-        let mut zip = zip::ZipArchive::new(file)?;
-        let mut entry = zip.by_name(&name)?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&self.path)?)?;
+        let entry = self.open_member(&mut zip, inner_path)?;
+        let size = entry.size();
+        anyhow::ensure!(size <= MAX_BUFFERED_BYTES, "ZIP preview exceeds memory limit");
+        let mut buf = Vec::new();
+        entry.take(size + 1).read_to_end(&mut buf)?;
+        anyhow::ensure!(buf.len() as u64 == size, "ZIP member size mismatch");
         Ok(Box::new(Cursor::new(buf)))
     }
 
@@ -108,34 +142,25 @@ impl ArchiveProvider for ZipProvider {
         let mut zip = archive?;
         for path in paths {
             check_cancel(cancel)?;
-            let name = path.to_string_lossy().replace('\\', "/");
-            let idx = zip
-                .index_for_name(&name)
-                .or_else(|| zip.index_for_name(&name.replace('/', "\\")))
-                .ok_or_else(|| anyhow::anyhow!("Missing ZIP entry: {name}"))?;
-            let mut entry = zip
-                .by_index(idx)
-                .map_err(|e| anyhow::anyhow!("Cannot open ZIP entry {name}: {e}"))?;
-            anyhow::ensure!(
-                !entry.is_dir() && entry.enclosed_name().as_deref() == Some(path.as_path()),
-                "Invalid ZIP entry: {name}"
-            );
-            let result = visit(path, &mut entry);
+            let entry = self.open_member(&mut zip, path)?;
+            let size = entry.size();
+            anyhow::ensure!(size <= super::bomb_guard::BombGuard::default().max_total_bytes, "ZIP entry too large");
+            let mut bounded = entry.take(size + 1);
+            let result = visit(path, &mut bounded);
             check_cancel(cancel)?;
             result?;
+            anyhow::ensure!(bounded.limit() == 1, "ZIP member size mismatch");
         }
         check_cancel(cancel)
     }
 
     fn extract_to(&self, inner_path: &Path, dest: &Path) -> anyhow::Result<()> {
-        let name = inner_path.to_string_lossy().replace('\\', "/");
-        let file = std::fs::File::open(&self.path)?;
-        let mut zip = zip::ZipArchive::new(file)?;
-        let mut entry = zip.by_name(&name)?;
-        ensure_parent_dir(dest)?;
-        let mut out = std::fs::File::create(dest)?;
-        std::io::copy(&mut entry, &mut out)?;
-        Ok(())
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&self.path)?)?;
+        let entry = self.open_member(&mut zip, inner_path)?;
+        let size = entry.size();
+        anyhow::ensure!(size <= super::bomb_guard::BombGuard::default().max_total_bytes, "ZIP entry too large");
+        let mut bounded = entry.take(size + 1);
+        write_new_member(dest, &mut bounded, Some(size))
     }
 
     fn archive_path(&self) -> &Path {
@@ -164,6 +189,34 @@ mod tests {
         }
         zip.finish().unwrap();
         tmp
+    }
+
+    #[test]
+    fn zip_rejects_aliases_links_and_changed_members_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("invalid");
+        assert!(write_new_member(&output, &mut &b"too long"[..], Some(2)).is_err());
+        assert!(!output.exists());
+        let duplicate = make_test_zip(&[("a.txt", Some("a")), ("A.txt", Some("b"))]);
+        assert!(ZipProvider::new(duplicate.path()).is_err());
+        let tmp = make_test_zip(&[("café.txt", Some("old"))]);
+        let provider = ZipProvider::new(tmp.path()).unwrap();
+        let dest = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(dest.path(), b"keep").unwrap();
+        assert!(provider.extract_to(Path::new("café.txt"), dest.path()).is_err());
+        assert_eq!(std::fs::read(dest.path()).unwrap(), b"keep");
+        let changed = make_test_zip(&[("café.txt", Some("new"))]);
+        std::fs::copy(changed.path(), tmp.path()).unwrap();
+        assert!(provider.read_bytes(Path::new("café.txt")).is_err());
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(tmp.path()).unwrap());
+        writer.add_symlink("link", "other", zip::write::SimpleFileOptions::default()).unwrap();
+        drop(writer.finish().unwrap());
+        let provider = ZipProvider::new(tmp.path()).unwrap();
+        assert!(provider.list(Path::new("")).unwrap().is_empty());
+        assert!(provider.read_bytes(Path::new("link")).is_err());
+        for bad in ["../x", "a/../x", "a//b", "x:ads", "LPT¹.ext", "CON.txt", "x."] {
+            assert!(member_path(bad, false).is_none(), "{bad}");
+        }
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct DirPreviewEntry {
 #[derive(Debug, Clone)]
 pub enum PreviewResult {
     Text {
+        /// Keep transcoded previews read-only. The editor saves plain UTF-8.
+        encoding: String,
         /// Syntax-highlighted spans as `([r, g, b, a], text)`; alpha `0` means
         /// "use the default foreground" (line breaks). UI converts to its color type.
         lines: Vec<([u8; 4], String)>,

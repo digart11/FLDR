@@ -21,6 +21,9 @@ pub struct TextViewStyle {
     /// The style refinement for code blocks.
     pub code_block: StyleRefinement,
     pub is_dark: bool,
+    /// In an untrusted preview, render images as text and filter explicit
+    /// link activation after Markdown reference resolution.
+    pub preview_link_filter: Option<fn(&str) -> bool>,
 }
 
 impl PartialEq for TextViewStyle {
@@ -28,6 +31,11 @@ impl PartialEq for TextViewStyle {
         self.paragraph_gap == other.paragraph_gap
             && self.heading_base_font_size == other.heading_base_font_size
             && self.highlight_theme == other.highlight_theme
+            && match (self.preview_link_filter, other.preview_link_filter) {
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -40,6 +48,7 @@ impl Default for TextViewStyle {
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
             is_dark: false,
+            preview_link_filter: None,
         }
     }
 }

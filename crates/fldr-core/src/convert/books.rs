@@ -14,7 +14,15 @@ struct Book {
     text: String,
 }
 
+#[test]
+fn book_xml_accepts_plain_doctypes_but_rejects_entity_declarations() {
+    assert!(parse_xml("<!DOCTYPE html><html/>").is_ok());
+    assert!(parse_xml("<!DOCTYPE html [<!ENTITY name 'text'>]><html/>").is_err());
+}
+
 fn parse_xml(text: &str) -> Result<roxmltree::Document<'_>> {
+    // XHTML books can require a doctype. Entity declarations are unnecessary.
+    ensure!(!text.contains("<!ENTITY"), "XML entity declarations are disabled");
     Ok(roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {

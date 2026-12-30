@@ -26,6 +26,7 @@ pub(crate) struct ContextInfo {
     pub stats: fldr_model::folder_stats::Cache,
     coordinator: Option<fldr_core::fs::statistics::Coordinator>,
     checking: HashSet<PathBuf>,
+    access_generation: Arc<std::sync::atomic::AtomicU64>,
     pub stats_sort_armed: bool,
     pub stats_persist_armed: bool,
     pub stats_loaded: bool,
@@ -37,6 +38,27 @@ pub(crate) struct ContextInfo {
 }
 
 impl ContextInfo {
+    /// A pending batch may have checked one row before a slow second probe.
+    /// Restoring the window must never reuse that first row's old permission.
+    fn retire_access_checks(&mut self) {
+        self.access_generation.fetch_add(1, Ordering::Relaxed);
+        self.checking.clear();
+    }
+
+    pub(super) fn current_access_generation(&self) -> u64 {
+        self.access_generation.load(Ordering::Relaxed)
+    }
+
+    fn apply_access_checks(&mut self, generation: u64, checks: Vec<(PathBuf, bool)>) -> bool {
+        if self.current_access_generation() != generation { return false; }
+        for (path, allowed) in checks {
+            if self.checking.remove(&path) {
+                self.stats.validated(path, allowed);
+            }
+        }
+        true
+    }
+
     /// Only a full queue can recover by waiting. An abandoned receiver
     /// cannot persist a snapshot, even if we rebuild it every second.
     pub(super) fn persist_stats_needs_retry(&mut self) -> bool {
@@ -56,6 +78,31 @@ impl ContextInfo {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn statistics_resume_ignores_old_access_even_when_same_path_is_pending_again() {
+    use fldr_model::folder_stats::{DirectoryStats, SizeCell};
+    let mut info = ContextInfo::default();
+    let path = PathBuf::from("private");
+    let now = Instant::now();
+    info.stats.set_visible([path.clone()]);
+    info.stats.install_visible(DirectoryStats::new(path.clone(), SizeReport {
+        bytes: 123, done: true, ..Default::default()
+    }), now);
+    info.stats.guard_visible();
+    let old = info.current_access_generation();
+    info.checking.insert(path.clone());
+    info.retire_access_checks();
+    assert!(info.checking.insert(path.clone()));
+    assert!(!info.apply_access_checks(old, vec![(path.clone(), true)]));
+    assert!(info.checking.contains(&path));
+    assert_eq!(info.stats.display_cell(&path, now), SizeCell::Unknown);
+    let current = info.current_access_generation();
+    assert!(info.apply_access_checks(current, vec![(path.clone(), false)]));
+    assert_eq!(info.stats.len(), 0);
+    assert!(info.checking.is_empty());
 }
 
 #[cfg(test)]
@@ -120,7 +167,7 @@ impl App {
         });
     }
     pub(crate) fn arm_stats_persistence(&mut self) {
-        if !self.context_info.stats_loaded
+        if self.stats_minimized || !self.context_info.stats_loaded
             || self.context_info.stats_writer.is_none()
             || self.context_info.stats_persist_armed
         {
@@ -128,8 +175,9 @@ impl App {
         }
         self.context_info.stats_persist_armed = true;
         let tx = self.tx.clone();
+        let seconds = if self.state.settings.eco_mode && self.was_inactive { 5 } else { 1 };
         self.rt.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
             let _ = tx.send(BgResult::FolderStatsPersist);
         });
     }
@@ -264,40 +312,52 @@ impl App {
         });
         let Work { tab, generation, paths, cancel } = work;
         let tx = self.tx.clone();
+        let (heartbeat, watch) = tokio::sync::watch::channel(false);
+        let failure = tx.clone();
+        let stop = cancel.clone();
+        self.rt.spawn(async move {
+            if let Some(report) = size_job::interrupted(watch, stop).await {
+                let _ = failure.send(BgResult::FolderSizeUpdate { tab, generation, report });
+            }
+        });
         coordinator.visible(&visible);
-        coordinator.submit(fldr_core::fs::statistics::Request {
+        coordinator.submit_with_activity(fldr_core::fs::statistics::Request {
             paths, directories, cancel, automatic: automatic.is_some(), concurrency: automatic.unwrap_or(1),
             progress: Box::new(move |report| {
+                let _ = heartbeat.send(report.done);
                 let _ = tx.send(BgResult::FolderSizeUpdate { tab, generation, report });
             }),
             result: Box::new(move |stats| {
                 inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(stats);
             }),
-        });
+        }, automatic.is_some() && self.state.settings.eco_mode && self.was_inactive);
     }
     pub(crate) fn validate_statistics(&mut self) {
+        if self.stats_minimized { return; }
         let paths: Vec<_> = self.context_info.stats.validation_paths().into_iter()
             .filter(|p| self.context_info.checking.insert(p.clone())).collect();
         if paths.is_empty() { return; }
         let tx = self.tx.clone();
+        let current = self.context_info.access_generation.clone();
+        let generation = self.context_info.current_access_generation();
         self.rt.spawn_blocking(move || {
-            let checks = paths.into_iter().map(|path| {
+            let mut checks = Vec::with_capacity(paths.len());
+            for path in paths {
+                if current.load(Ordering::Relaxed) != generation { return; }
                 let allowed = fldr_core::fs::statistics::accessible(&path);
-                (path, allowed)
-            }).collect();
-            let _ = tx.send(BgResult::FolderStatsAccess(checks));
+                checks.push((path, allowed));
+            }
+            let _ = tx.send(BgResult::FolderStatsAccess { generation, checks });
         });
     }
-    pub(crate) fn statistics_access(&mut self, checks: Vec<(PathBuf, bool)>) {
-        for (path, allowed) in checks {
-            self.context_info.checking.remove(&path);
-            self.context_info.stats.validated(path, allowed);
-        }
+    pub(crate) fn statistics_access(&mut self, generation: u64, checks: Vec<(PathBuf, bool)>) -> bool {
+        if !self.context_info.apply_access_checks(generation, checks) { return false; }
         self.resort_folder_statistics();
         self.arm_automatic_statistics();
+        true
     }
     pub(crate) fn apply_folder_size(&mut self, tab: TabId, generation: u64, report: SizeReport) {
-        let Some(job) = self.context_info.scan.as_mut().filter(|job| job.tab == tab && job.generation == generation) else { return; };
+        let Some(job) = self.context_info.scan.as_mut().filter(|job| !job.report.done && job.tab == tab && job.generation == generation) else { return; };
         let Some(ticket) = job.stats_ticket else { return; };
         let now = Instant::now();
         if let Some(inbox) = &job.stats_inbox {
@@ -309,7 +369,9 @@ impl App {
         if !job.apply(tab, generation, report) { return; }
         // Results now belong to directories, not a persistent selection notice.
         if done {
-            job.dismissed = true;
+            // Only explicit failures need an explanatory, dismissible notice.
+            job.dismissed = self.context_info.automatic.running || cancelled
+                || (job.report.errors == 0 && job.report.skipped == 0);
             self.context_info.stats.finish_missing(ticket, cancelled, now);
             if self.context_info.automatic.running {
                 if cancelled { self.context_info.stats.retry_cancelled_scan(ticket); }
@@ -341,6 +403,7 @@ impl App {
         });
     }
     pub(crate) fn resort_folder_statistics(&mut self) {
+        if self.stats_minimized { return; }
         // New statistics must not move row indices underneath a marquee,
         // native drag, inline rename or column interaction. Retry in memory only.
         if self.rubber.is_some() || self.details_drag_press.is_some() || self.rename_edit.is_some()
@@ -374,16 +437,41 @@ impl App {
     pub(crate) fn statistics_changes(&mut self, changes: Vec<(PathBuf,bool)>) {
         if changes.is_empty() || self.context_info.stats.len() == 0 { return; }
         if let Some(c) = &self.context_info.coordinator { c.changed(changes.clone()); }
-        let external = changes.iter().any(|(p,_)| !fldr_core::fs::stats_cache::writer_event(p));
-        for (path, subtree) in changes {
-            self.context_info.stats.mutation(&fldr_model::folder_stats::Mutation { path, subtree, suppress: subtree });
+        let events = changes.into_iter().map(|(path, subtree)| {
+            fldr_model::folder_stats::Mutation { path, subtree, suppress: subtree }
+        });
+        if self.watched_statistics(events) {
+            self.dirty_panes.extend(self.state.tab_states.keys().copied());
         }
+    }
+
+    // The listing and recursive watches can report the same change. Both
+    // must honor the same per-branch deadline, including mixed writer bursts.
+    pub(crate) fn watched_statistics(
+        &mut self, changes: impl IntoIterator<Item = fldr_model::folder_stats::Mutation>,
+    ) -> bool {
+        let now = Instant::now();
+        let defer = fldr_core::fs::folder_size::rc2_enabled();
+        let mut changed = false;
+        let mut external = false;
+        for event in changes {
+            let stats = &mut self.context_info.stats;
+            if fldr_core::fs::stats_cache::writer_event(&event.path) {
+                changed |= stats.snapshot_mutation(&event);
+            } else if defer {
+                external |= stats.watch_mutation(&event, now);
+            } else {
+                stats.mutation(&event);
+                external = true;
+            }
+        }
+        if self.stats_minimized || !(changed || external) { return false; }
         if external {
             self.arm_stats_persistence();
             self.coalesce_statistics();
         }
         self.resort_folder_statistics();
-        self.dirty_panes.extend(self.state.tab_states.keys().copied());
+        true
     }
     pub(crate) fn invalidate_folder_stats_paths(&mut self, paths: &[PathBuf]) {
         self.arm_stats_persistence();

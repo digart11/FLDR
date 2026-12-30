@@ -13,3 +13,6 @@ pub mod navigation;
 pub use catalog::*;
 pub use service::*;
 pub use volume_index::*;
+
+#[cfg(windows)]
+pub mod native;

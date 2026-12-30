@@ -59,8 +59,8 @@ pub(crate) fn responsive_layout(
 
 /// Reserve room for a long formatted size using the row's current font.
 pub(crate) fn split_size_minimum(window: &Window, zoom: f32, font: &gpui::Font, font_size: gpui::Pixels) -> f32 {
-    // A partial size just below the largest u64-sized TB value, with a decimal.
-    let sample = "\u{2265}16777215.9 TB";
+    // Four integral digits, one fractional digit and a fixed suffix slot.
+    let sample = "8888.8  MB";
     let line = crate::ui::surface::shape_text(sample, font, font_size, gpui::transparent_black(), window);
     (crate::ui::surface::line_width(&line) + (CELL_PAD + 2.0) * zoom).ceil()
 }

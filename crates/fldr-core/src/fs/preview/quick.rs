@@ -62,6 +62,7 @@ fn decode_with_animation(
     animation: &mut Option<Vec<u8>>,
 ) -> Result<Option<Picture>, String> {
     let path = &v.path;
+    if super::is_cloud_placeholder(path) { return Err("Protected or offline item".into()); }
     let ext = path
         .extension()
         .unwrap_or_default()
@@ -190,10 +191,7 @@ fn raster(data: &[u8], edge: u32, cancelled: impl Fn() -> bool) -> Result<Option
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(192 * MIB);
-    limits.max_image_width = Some(32768);
-    limits.max_image_height = Some(32768);
+    let limits = super::raster_limits();
     reader.limits(limits);
     // Cargo feature unification may enable more codecs than this viewer supports.
     use image::ImageFormat::{Bmp, Gif, Ico, Jpeg, Png, Tiff, WebP};

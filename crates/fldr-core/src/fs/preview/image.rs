@@ -2,27 +2,40 @@
 // reason: image ops run on blocking workers, sync fs is intentional.
 
 use std::path::Path;
-use image::ImageDecoder as _;
 
 use fldr_model::preview_cache::{ImageData, PreviewResult};
 
 use super::{MAX_IMAGE_PREVIEW_EDGE, MAX_MULTI_THUMBNAIL_EDGE};
 
+/// Parse SVG as a self-contained document. A string href may resolve to
+/// a local path even without a configured resource directory. Use UTF-8
+/// input directly so automatic SVGZ expansion cannot bypass the read limit.
+pub fn load_svg_tree(path: &Path) -> Option<resvg::usvg::Tree> {
+    use std::io::Read as _;
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    if super::is_cloud_placeholder(path) { return None; }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT { return None; }
+    let mut source = String::new();
+    file.take(LIMIT + 1).read_to_string(&mut source).ok()?;
+    if source.len() as u64 > LIMIT { return None; }
+    let mut opts = resvg::usvg::Options::default();
+    opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    opts.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+    resvg::usvg::Tree::from_str(&source, &opts).ok()
+}
+
 pub fn decode_svg(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, usize)> {
-    if super::is_cloud_placeholder(path) {
-        return None;
-    }
-    let data = std::fs::read(path).ok()?;
-    let opts = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(&data, &opts).ok()?;
+    if max_edge == 0 { return None; }
+    let max_edge = max_edge.min(super::quick::MAX_EDGE);
+    let tree = load_svg_tree(path)?;
     let size = tree.size();
     let (w, h) = (size.width(), size.height());
-    if w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    let scale = (max_edge as f32 / w).min(max_edge as f32 / h).max(0.01);
-    let target_w = (w * scale).round().max(1.0) as u32;
-    let target_h = (h * scale).round().max(1.0) as u32;
+    let scale = max_edge as f32 / w.max(h);
+    if !scale.is_finite() || scale <= 0.0 { return None; }
+    let target_w = ((w * scale).round() as u32).clamp(1, max_edge);
+    let target_h = ((h * scale).round() as u32).clamp(1, max_edge);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(target_w, target_h)?;
     resvg::render(
         &tree,
@@ -71,7 +84,7 @@ pub(super) fn preview_image(path: &Path) -> PreviewResult {
     let original_width = img.width() as usize;
     let original_height = img.height() as usize;
     let img = img.thumbnail(MAX_IMAGE_PREVIEW_EDGE, MAX_IMAGE_PREVIEW_EDGE);
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (width, height) = rgba.dimensions();
     let exif = read_exif(path);
     PreviewResult::Image {
@@ -106,18 +119,19 @@ pub(super) fn preview_thumbnail(path: &Path) -> Result<(Vec<u8>, usize, usize), 
 fn oriented_image(path: &Path) -> Result<image::DynamicImage, image::ImageError> {
     // Decoder metadata includes EXIF tag 274 for JPEG/TIFF and orientation in
     // other supported containers. Apply it exactly once, before sizing/upload.
-    let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut image = image::DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+    super::thumbnail::decode_raster(image::ImageReader::open(path)?.with_guessed_format()?, true)
 }
 
 pub(super) fn decode_cover(data: &[u8]) -> Option<ImageData> {
-    let img = image::load_from_memory(data)
+    decode_cover_at(data, MAX_MULTI_THUMBNAIL_EDGE)
+}
+
+pub(super) fn decode_cover_at(data: &[u8], edge: u32) -> Option<ImageData> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let img = super::thumbnail::decode_raster(reader, true)
         .ok()?
-        .thumbnail(MAX_MULTI_THUMBNAIL_EDGE, MAX_MULTI_THUMBNAIL_EDGE);
-    let rgba = img.to_rgba8();
+        .thumbnail(edge, edge);
+    let rgba = img.into_rgba8();
     let (width, height) = rgba.dimensions();
     Some(ImageData {
         rgba: rgba.into_raw(),
@@ -228,6 +242,22 @@ mod tests {
             let PreviewResult::Image { original_width, original_height, .. } = preview_image(&path) else { panic!("image preview"); };
             assert_eq!((original_width, original_height), (expected.width() as usize, expected.height() as usize));
         }
+    }
+
+    #[test]
+    fn svg_preview_bounds_dimensions_and_never_resolves_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg = dir.path().join("photo.svg");
+        let png = dir.path().join("external.png");
+        image::RgbImage::from_pixel(1, 1, image::Rgb([255, 0, 0])).save(&png).unwrap();
+        let href = png.to_string_lossy().replace('&', "&amp;");
+        std::fs::write(&svg, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000000" height="1000000"><image width="1000000" height="1000000" href="{href}"/></svg>"#)).unwrap();
+        assert!(decode_svg(&svg, 0).is_none());
+        let (pixels, w, h) = decode_svg(&svg, 32).unwrap();
+        assert_eq!((w, h), (32, 32));
+        assert!(pixels.iter().all(|byte| *byte == 0));
+        std::fs::File::create(&svg).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+        assert!(load_svg_tree(&svg).is_none());
     }
 
     #[test]

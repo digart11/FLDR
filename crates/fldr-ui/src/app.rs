@@ -14,6 +14,7 @@ use fldr_model::pane::TabData;
 use fldr_core::util::config::{save_profiles, save_session, save_settings};
 
 pub mod actions;
+mod activity;
 mod bg;
 pub(crate) mod context_info;
 #[cfg(feature = "provider-host")]
@@ -295,6 +296,7 @@ pub struct App {
     /// share shaped Details rows instead of rebuilding one cache per pane.
     pub(crate) details_row_texts: crate::ui::views::details_ring::DetailsRowTextCache,
     pub(crate) grid_hit: HashMap<TileId, GridHitModel>,
+    pub(crate) watcher_layouts: HashMap<TileId, crate::ui::view_continuity::WatcherLayout>,
     pub(crate) grid_hover: Option<(TileId, usize)>,
     pub(crate) list_hit: HashMap<TileId, GridHitModel>,
     pub(crate) list_hover: Option<(TileId, usize)>,
@@ -420,7 +422,9 @@ pub struct App {
     // Sidebar interaction model for monolithic custom element rendering
     pub(crate) sidebar_hit_model: Option<SidebarHitModel>,
 
+    pub(crate) stats_minimized: bool,
     pub(crate) was_inactive: bool,
+    last_eco_mode: bool,
     pub(crate) inactive_since: Option<Instant>,
     pub(crate) eco_cleared: bool,
     pub(crate) ctx_menu: Option<crate::ui::shell_context_menu::CtxMenuState>,
@@ -1120,6 +1124,8 @@ pub(crate) struct PreviewEditor {
     pub(crate) state: Entity<InputState>,
     /// Absolute path of the file being previewed/edited.
     pub(crate) path: PathBuf,
+    /// Transcoded, archive and remote previews must never write back as UTF-8.
+    pub(crate) read_only: bool,
     /// Most recent text content, kept current by the Change subscription.
     /// Used by `SavePreviewFile` without needing `cx`.
     pub(crate) cached_text: String,

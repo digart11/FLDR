@@ -370,8 +370,10 @@ fn collect_tools(extensions: &[Extension]) -> HashMap<String, PathBuf> {
             if !platform_matches(&tool.os, &tool.arch) {
                 continue;
             }
-            let path = ext.dir.join(&tool.path);
-            if installed_tool_ok(&tool.name, &path) {
+            let Ok(relative) = super::tool_package::relative(&tool.path) else { continue };
+            let path = ext.dir.join(relative);
+            let (Ok(root), Ok(target)) = (ext.dir.canonicalize(), path.canonicalize()) else { continue };
+            if target.starts_with(root) && installed_tool_ok(&tool.name, &path) {
                 tools.insert(tool.name.clone(), path);
             }
         }
@@ -416,23 +418,41 @@ pub fn binary_path(name: &str) -> Option<PathBuf> {
 
 fn binary_path_uncached(name: &str) -> Option<PathBuf> {
     let direct = Path::new(name);
-    if direct.is_file() {
-        return Some(direct.to_path_buf());
+    if direct.is_absolute() {
+        return direct.is_file().then(|| direct.to_path_buf());
     }
-    let Some(paths) = std::env::var_os("PATH") else {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || direct.file_name().is_none() {
         return None;
-    };
-    std::env::split_paths(&paths)
-        .find_map(|dir| {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                Some(candidate)
-            } else {
-                let exe = candidate.with_extension("exe");
-                exe.is_file().then_some(exe)
-            }
-        })
-        .or_else(|| well_known_binary_path(name))
+    }
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    search_binary(direct, std::env::split_paths(&paths)).or_else(|| well_known_binary_path(name))
+}
+
+fn search_binary(name: &Path, paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let add_exe = cfg!(windows) && name.extension().is_none();
+    paths.filter(|dir| dir.is_absolute()).find_map(|dir| {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !add_exe { return None; }
+        let exe = candidate.with_extension("exe");
+        exe.is_file().then_some(exe)
+    })
+}
+
+#[test]
+fn helper_lookup_skips_relative_directories_and_preserves_extensions() {
+    let root = tempfile::tempdir().unwrap();
+    let executable = root.path().join("helper.exe");
+    std::fs::write(&executable, b"fixture").unwrap();
+    let paths = || [PathBuf::new(), PathBuf::from("."), root.path().to_owned()].into_iter();
+    assert_eq!(search_binary(Path::new("helper.exe"), paths()), Some(executable.clone()));
+    assert_eq!(search_binary(Path::new("helper.cmd"), paths()), None);
+    #[cfg(windows)]
+    assert_eq!(search_binary(Path::new("helper"), paths()), Some(executable));
+    assert_eq!(search_binary(Path::new("Cargo.toml"), paths()), None);
+    assert!(binary_path_uncached("./Cargo.toml").is_none());
 }
 
 #[cfg(windows)]
@@ -454,6 +474,7 @@ fn find_in_program_files(dir_prefix: &str, exe_name: &str) -> Option<PathBuf> {
     ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
         .into_iter()
         .filter_map(std::env::var_os)
+        .filter(|root| Path::new(root).is_absolute())
         .flat_map(|root| std::fs::read_dir(root).ok().into_iter().flatten())
         .filter_map(Result::ok)
         .map(|entry| entry.path())

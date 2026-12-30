@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "target": "x86_64-pc-windows-msvc",
-  "cargoLockSha256": "64bff17985fa60e69d84197d32727c9f20cdc2caa93c6eedeb164f7c63163bb8",
+  "cargoLockSha256": "a46360248b6a469ba5a8f64faa760998f1c4bc4ea99ad051d4c518236c6fc561",
   "coverage": "All-feature workspace metadata, default Windows release graph, and explicit bundled resources. Build/development entries may not be shipped.",
   "packages": [
     {
@@ -224,24 +224,6 @@
         {
           "file": "LICENSE-MIT",
           "text": "1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20"
-        }
-      ]
-    },
-    {
-      "name": "ahash",
-      "version": "0.8.12",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/tkaitchuck/ahash",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "d03325792f3dbc2674fb489cc812dc0e792f4c627a660275ebabe1d9a229de62"
         }
       ]
     },
@@ -2473,42 +2455,6 @@
       ]
     },
     {
-      "name": "const-random",
-      "version": "0.1.18",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/tkaitchuck/constrandom",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a"
-        }
-      ]
-    },
-    {
-      "name": "const-random-macro",
-      "version": "0.1.16",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/tkaitchuck/constrandom",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE-APACHE",
-          "text": "954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76"
-        },
-        {
-          "file": "LICENSE-MIT",
-          "text": "ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a"
-        }
-      ]
-    },
-    {
       "name": "constant_time_eq",
       "version": "0.6.2",
       "ecosystem": "cargo",
@@ -2771,20 +2717,6 @@
         {
           "file": "LICENSE-MIT",
           "text": "5a7d13c6710cdec29e74eb3172b80712049c34099ab7259661ada051fc90777b"
-        }
-      ]
-    },
-    {
-      "name": "crunchy",
-      "version": "0.2.4",
-      "ecosystem": "cargo",
-      "declaredLicense": "MIT",
-      "source": "https://github.com/eira-fransham/crunchy",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "e35e8f8a37b546c01c7eb82d11d7554bb6292a29fc6147c21765d1e9c40b2bae"
         }
       ]
     },
@@ -4034,7 +3966,7 @@
     },
     {
       "name": "fldr",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -4072,7 +4004,7 @@
     },
     {
       "name": "fldr-core",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -4110,7 +4042,7 @@
     },
     {
       "name": "fldr-model",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -4167,7 +4099,7 @@
     },
     {
       "name": "fldr-ui",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "ecosystem": "cargo",
       "declaredLicense": "AGPL-3.0-or-later",
       "source": "https://github.com/digart11/FLDR",
@@ -5233,10 +5165,10 @@
     },
     {
       "name": "hashlink",
-      "version": "0.9.1",
+      "version": "0.12.3",
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
-      "source": "https://github.com/kyren/hashlink",
+      "source": "https://github.com/djc/hashlink",
       "scope": "windows-release",
       "notices": [
         {
@@ -6407,7 +6339,7 @@
     },
     {
       "name": "libsqlite3-sys",
-      "version": "0.30.1",
+      "version": "0.39.1",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/rusqlite/rusqlite",
@@ -6415,7 +6347,7 @@
       "notices": [
         {
           "file": "LICENSE",
-          "text": "1b22c746764567f538d003a5ed8abf27e3957939727be7e896f928a37724c40f"
+          "text": "6061b8ea5b16d94a796c9837aadc73a8e72a11b3045c98d3a0712d2a0fef84ac"
         }
       ]
     },
@@ -9713,7 +9645,7 @@
     },
     {
       "name": "rusqlite",
-      "version": "0.32.1",
+      "version": "0.41.0",
       "ecosystem": "cargo",
       "declaredLicense": "MIT",
       "source": "https://github.com/rusqlite/rusqlite",
@@ -9721,7 +9653,7 @@
       "notices": [
         {
           "file": "LICENSE",
-          "text": "1b22c746764567f538d003a5ed8abf27e3957939727be7e896f928a37724c40f"
+          "text": "6061b8ea5b16d94a796c9837aadc73a8e72a11b3045c98d3a0712d2a0fef84ac"
         }
       ]
     },
@@ -11226,7 +11158,7 @@
       "ecosystem": "cargo",
       "declaredLicense": "MIT OR Apache-2.0",
       "source": "https://github.com/rust-lang/socket2",
-      "scope": "windows-release",
+      "scope": "development-or-optional",
       "notices": [
         {
           "file": "LICENSE-APACHE",
@@ -12232,20 +12164,6 @@
         {
           "file": "LICENSE-MIT",
           "text": "7fdbca77dec6709aaa7ce778f43f3e8c5c860302c029f989dddc141bb036c87a"
-        }
-      ]
-    },
-    {
-      "name": "tiny-keccak",
-      "version": "2.0.2",
-      "ecosystem": "cargo",
-      "declaredLicense": "CC0-1.0",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "scope": "windows-release",
-      "notices": [
-        {
-          "file": "LICENSE",
-          "text": "6d489af6292662d9e36d34ce49423784984a5f6e41d7b58f49b01264df59fa03"
         }
       ]
     },
@@ -15449,9 +15367,9 @@
     }
   ],
   "missingNotices": [],
-  "textCount": 483,
+  "textCount": 481,
   "inputHashes": {
-    "Cargo.lock": "64bff17985fa60e69d84197d32727c9f20cdc2caa93c6eedeb164f7c63163bb8",
+    "Cargo.lock": "a46360248b6a469ba5a8f64faa760998f1c4bc4ea99ad051d4c518236c6fc561",
     "legal/assets.json": "fbb105ad315e49569f16aedb2b7cf15f5525947ac0e93ab7c0d179a216cc8df6",
     "legal/notice-overrides.json": "b9bbbe74ec06090af661026a29c0e7f4052518d1379e9fd29eb80949e4e98dd9"
   }

@@ -1192,7 +1192,7 @@ pub(crate) async fn rename_file(
     affected_tabs: Vec<fldr_model::pane::TabId>,
     owner: Option<isize>,
     parking: bool,
-) -> bool {
+) -> Option<PathBuf> {
     let expected = parking.then(|| to.clone());
     let operation = Operation::Rename {
         source: from.clone(),
@@ -1202,27 +1202,27 @@ pub(crate) async fn rename_file(
         execute(operation, owner, Arc::new(AtomicBool::new(false)), true)
     })
     .await;
-    let result = match result {
-        // Shell can choose a different name after a collision. Never use a
-        // planned temporary path unless PostRenameItem confirmed that path.
-        Ok(Ok(actual)) if parking && actual != expected => Err(vec![OpError {
-            path: actual.unwrap_or(from),
-            kind: OpErrorKind::OwnershipUnknown,
-        }]),
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => Err(vec![error]),
-        Err(error) => Err(vec![OpError {
+    // A collision can change the name. Preserve the Shell-confirmed path
+    // even if the unexpected parking name prevents the next batch step.
+    let (actual, result) = match result {
+        Ok(Ok(Some(path))) if parking && Some(&path) != expected.as_ref() => {
+            let error = OpError { path: path.clone(), kind: OpErrorKind::OwnershipUnknown };
+            (Some(path), Err(vec![error]))
+        }
+        Ok(Ok(Some(path))) => (Some(path), Ok(())),
+        Ok(Ok(None)) => (None, Err(vec![OpError { path: from, kind: OpErrorKind::OwnershipUnknown }])),
+        Ok(Err(error)) => (None, Err(vec![error])),
+        Err(error) => (None, Err(vec![OpError {
             path: from,
             kind: OpErrorKind::Msg(error.to_string()),
-        }]),
+        }])),
     };
-    let renamed = result.is_ok();
     let _ = tx.send(fldr_model::app_state::BgResult::OpComplete {
         id,
         result,
         affected_tabs,
     });
-    renamed
+    actual
 }
 
 #[cfg(test)]

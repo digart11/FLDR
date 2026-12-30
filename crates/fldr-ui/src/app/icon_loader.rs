@@ -191,10 +191,7 @@ fn rasterize_tier(tree: &resvg::usvg::Tree, target_px: u32) -> Option<Arc<Render
 }
 
 fn rasterize_multi(svg_path: &Path) -> Option<Arc<MultiResIcon>> {
-    #[allow(clippy::disallowed_methods)] // reason: runs inside spawn_blocking
-    let data = std::fs::read(svg_path).ok()?;
-    let opts = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(&data, &opts).ok()?;
+    let tree = fldr_core::fs::preview::load_svg_tree(svg_path)?;
 
     let small = rasterize_tier(&tree, TIER_SMALL)?;
     let medium = rasterize_tier(&tree, TIER_MEDIUM)?;
@@ -212,10 +209,7 @@ fn rasterize_multi(svg_path: &Path) -> Option<Arc<MultiResIcon>> {
 /// Standalone rasterisation to 256px for tests or direct single-texture usage.
 #[allow(dead_code)]
 pub fn rasterize(svg_path: &Path) -> Option<Arc<RenderImage>> {
-    #[allow(clippy::disallowed_methods)]
-    let data = std::fs::read(svg_path).ok()?;
-    let opts = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(&data, &opts).ok()?;
+    let tree = fldr_core::fs::preview::load_svg_tree(svg_path)?;
     rasterize_tier(&tree, TIER_FULL)
 }
 

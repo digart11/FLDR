@@ -207,6 +207,18 @@ impl Worker {
                 self.finish();
                 return;
             }
+            #[cfg(windows)]
+            if self.mode == ScanMode::Folder && crate::search::native::has_hints(&root) {
+                if let Some(tree) = super::tree::indexed(&root, || {
+                    self.cancel.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire)
+                }) {
+                    self.store_tree(tree, &root);
+                    return;
+                }
+                // A stale persisted root cannot certify an older analysis.
+                self.walk_tree(&root);
+                return;
+            }
             if let Some(snapshot) = super::tree::cached_snapshot(&root, self.snapshot.generation) {
                 self.send_final(snapshot);
                 return;

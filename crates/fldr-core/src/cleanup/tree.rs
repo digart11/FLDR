@@ -281,6 +281,32 @@ impl SpaceTree {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn indexed(root: &Path, stop: impl Fn() -> bool) -> Option<SpaceTree> {
+    let mut builder = TreeBuilder::new(FILE_KEEP);
+    let mut parents = std::collections::HashMap::new();
+    let mut current = 0;
+    let base = fldr_model::folder_stats::key(root);
+    let complete = crate::search::native::visit_tree(root, stop, |path, item| {
+        if let Some((name, size)) = item {
+            builder.add_file(current, name, size);
+        } else {
+            if super::policy::protected(path) || path.as_os_str().len() > 16_384
+                || path.strip_prefix(&base).map_or(true, |p| p.components().count() >= 128) {
+                return false;
+            }
+            if path != base {
+                let Some(parent) = path.parent().and_then(|p| parents.get(p)).copied() else { return false };
+                let Some(name) = path.file_name().and_then(|v| v.to_str()) else { return false };
+                current = builder.add_dir(parent, name);
+            }
+            parents.insert(path.to_owned(), current);
+        }
+        true
+    });
+    complete.then(|| builder.finish(root.to_owned(), ScanBackend::NativeDirectory))
+}
+
 static TREE: Mutex<Option<Arc<SpaceTree>>> = Mutex::new(None);
 
 pub fn store(tree: Arc<SpaceTree>) {

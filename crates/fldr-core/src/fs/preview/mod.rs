@@ -7,6 +7,7 @@
 mod archive;
 mod audio;
 mod dir;
+pub(crate) mod encoding;
 pub(crate) mod document;
 pub mod heif;
 mod image;
@@ -23,10 +24,11 @@ mod video;
 
 pub use archive::load_archive_preview;
 pub use audio::extract_audio_thumbnail;
-pub use image::decode_svg;
-pub use thumbnail::raster_thumbnail;
+pub use image::{decode_svg, load_svg_tree};
+pub use thumbnail::{raster_limits, raster_thumbnail};
 pub use linux_thumb::freedesktop_thumbnail;
 pub use model3d::model_thumbnail;
+pub use markdown::web_link;
 pub use pdf::{preview_pdf_public, preview_pdf_with_pdftoppm};
 
 use std::path::PathBuf;
@@ -50,7 +52,49 @@ pub fn is_cloud_placeholder(path: &std::path::Path) -> bool {
     }
 }
 
-fn offline_preview() -> PreviewResult {
+/// External previewers can resolve sibling resources or contact a share.
+/// Restrict automatic helper input to local, available, non-private files.
+pub(crate) fn helper_input(path: &std::path::Path) -> bool {
+    if !path.is_absolute() { return false; }
+    #[cfg(windows)]
+    if !super::windows_places::local_drive(path) { return false; }
+    !is_cloud_placeholder(path) && !crate::vault::is_private_path(path)
+        && !crate::vault::live::is_private(path)
+}
+
+/// File-output previewers do not consume console output. Avoid collecting
+/// unbounded diagnostic streams while rendering malformed input.
+pub(crate) fn run_file_helper(cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    use std::process::Stdio;
+    let program = std::path::Path::new(cmd.get_program());
+    if !program.is_absolute() || is_cloud_placeholder(program) {
+        return Err(std::io::Error::other("Preview helper unavailable"));
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()
+}
+
+/// All raster helper outputs pass through the same limits as file previews.
+pub(crate) fn helper_image(path: &std::path::Path) -> ::image::ImageResult<::image::DynamicImage> {
+    if is_cloud_placeholder(path) || !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("Preview output unavailable").into());
+    }
+    thumbnail::decode_raster(::image::ImageReader::open(path)?.with_guessed_format()?, false)
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn preview_helper_skips_relative_missing_and_unc_inputs() {
+    assert!(!helper_input(std::path::Path::new("video.mp4")));
+    assert!(!helper_input(std::path::Path::new(r"\\example\sample\video.mp4")));
+    assert!(!helper_input(std::path::Path::new(r"\\?\UNC\example\sample\video.mp4")));
+    let temp = tempfile::tempdir().unwrap();
+    let local = temp.path().join("video.mp4");
+    assert!(!helper_input(&local));
+    std::fs::write(&local, b"stub").unwrap();
+    assert!(helper_input(&local));
+}
+
+pub(crate) fn offline_preview() -> PreviewResult {
     PreviewResult::Error(
         "Archivo disponible solo en la nube. Descárgalo para previsualizarlo.".into(),
     )

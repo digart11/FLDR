@@ -735,6 +735,14 @@ impl Paragraph {
             text.push_str(&inline_node.text);
 
             if let Some(image) = &inline_node.image {
+                if node_cx.style.preview_link_filter.is_some() {
+                    // The same renderer handles Markdown images and inline HTML.
+                    // Never construct an image loader just to show a preview.
+                    text.push_str(image.alt.as_deref().unwrap_or("[image]"));
+                    offset = text.len();
+                    ix += 1;
+                    continue;
+                }
                 if text.len() > 0 {
                     if let Ok(mut state) = inline_node.state.lock() {
                         state.set_text(text.clone().into());
@@ -802,20 +810,19 @@ impl Paragraph {
                     }
 
                     if let Some(mut link_mark) = style.link.clone() {
-                        highlight.color = Some(cx.theme().link);
-                        highlight.underline = Some(gpui::UnderlineStyle {
-                            thickness: gpui::px(1.),
-                            ..Default::default()
-                        });
-
-                        // convert link references, replace link
                         if let Some(identifier) = link_mark.identifier.as_ref() {
                             if let Some(mark) = node_cx.link_refs.get(identifier) {
                                 link_mark = mark.clone();
                             }
                         }
-
-                        links.push((inner_range.clone(), link_mark));
+                        if node_cx.style.preview_link_filter.is_none_or(|allow| allow(&link_mark.url)) {
+                            highlight.color = Some(cx.theme().link);
+                            highlight.underline = Some(gpui::UnderlineStyle {
+                                thickness: gpui::px(1.),
+                                ..Default::default()
+                            });
+                            links.push((inner_range.clone(), link_mark));
+                        }
                     }
 
                     node_highlights.push((inner_range, highlight));

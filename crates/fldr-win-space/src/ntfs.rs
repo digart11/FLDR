@@ -20,6 +20,8 @@ use windows_sys_copy::Win32::System::Ioctl::{
     FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
 };
 
+pub mod user;
+
 const BUFFER_SIZE: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -136,7 +138,7 @@ pub fn read_journal(
     if state.id != expected_journal_id {
         return Err(CheckpointError::JournalChanged);
     }
-    if start_usn < state.lowest_valid_usn || start_usn > state.next_usn {
+    if start_usn < state.lowest_valid_usn.max(state.first_usn) || start_usn > state.next_usn {
         return Err(CheckpointError::JournalTruncated);
     }
     let mut cursor = start_usn;

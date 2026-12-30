@@ -127,6 +127,16 @@ enum KeyRow {
     },
 }
 
+impl KeyRow {
+    fn goto_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Item { action: Action::Navigate { path, .. }, .. } => Some(path),
+            Self::Item { action: Action::Open(paths), .. } => paths.first().map(PathBuf::as_path),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PaletteColors {
     pub fg: Hsla,
@@ -465,12 +475,29 @@ impl App {
         }
         let key_rows = Rc::new(key_rows);
         let row_count = key_rows.len();
+        if kind == PaletteKind::Goto && std::mem::take(&mut self.goto_snapshot.restore_anchor) {
+            // Preserve the selected path, never a stale integer position after
+            // a newly committed name sorts above the current selection.
+            if let Some(path) = self.goto_snapshot.anchor.as_deref() {
+                if let Some(i) = key_rows.iter().position(|r| r.goto_path() == Some(path)) {
+                    let state = kind.state(self);
+                    if state.selected_idx != i {
+                        state.selected_idx = i;
+                        state.scroll_to_selected = true;
+                    }
+                }
+            }
+        }
         let selected_idx = kind
             .state(self)
             .selected_idx
             .min(row_count.saturating_sub(1));
         if row_count > 0 {
             kind.state(self).selected_idx = selected_idx;
+        }
+        if kind == PaletteKind::Goto && row_count > 0 {
+            self.goto_snapshot.anchor = key_rows.get(selected_idx).and_then(KeyRow::goto_path)
+                .map(std::path::Path::to_owned);
         }
         self.preview_selected_theme(kind, &key_rows, selected_idx);
         let zoom = f32::from(window.rem_size()) / crate::ui::BASE_PX;
@@ -655,7 +682,13 @@ impl App {
             .iter()
             .filter(|r| matches!(r, KeyRow::Item { .. }))
             .count();
-        let footer = palette_footer(&spec.footer, result_count, colors, window);
+        // Reuse the status slot rather than presenting a definitive count
+        // after a failed update, partial catalog read or missed notification.
+        let incomplete = kind == PaletteKind::Goto && cfg!(windows)
+            && !self.state.profiles.active().search_in_content
+            && (self.goto_service_failed.is_some()
+                || self.goto_service_cache.as_ref().is_some_and(|(_, _, complete)| !complete));
+        let footer = palette_footer(&spec.footer, result_count, incomplete, colors, window);
         let viewport = [
             f32::from(window.bounds().size.width),
             f32::from(window.bounds().size.height),
@@ -1221,6 +1254,28 @@ impl App {
         cx: &mut Context<Self>,
     ) -> bool {
         let row_count = props.rows.len();
+        let m = &props.ev.keystroke.modifiers;
+        if props.kind == PaletteKind::Goto && m.control && !m.shift && !m.alt {
+            match props.ev.keystroke.key.as_str() {
+                "space" | " " => { self.switch_goto_scope(); return true; }
+                "pagedown" => { self.change_goto_page(true); return true; }
+                "pageup" => { self.change_goto_page(false); return true; }
+                #[cfg(windows)]
+                "r" => {
+                    let row = self.state.overlay.goto_state.selected_idx;
+                    if let Some(path) = props.rows.get(row).and_then(KeyRow::goto_path) {
+                        if let Some(parent) = path.parent() {
+                            if self.open_reveal(parent.to_owned(), Some(path.to_owned()), cx) {
+                                self.process_actions([props.close_action.clone()]);
+                                self.flush_dirty_panes(cx);
+                            }
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if row_count == 0
             && matches!(
                 props.ev.keystroke.key.as_str(),
@@ -1440,13 +1495,8 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let has_query =
-            matches!(kind, PaletteKind::Goto) && !input.read(cx).value().trim().is_empty();
-        if has_query {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        } else {
-            self.process_actions(vec![close_action.clone()]);
-        }
+        let _ = (kind, input, window, cx);
+        self.process_actions([close_action.clone()]);
     }
 
     /// Tab on the selected row: fold/unfold a header, drill into an expandable
@@ -1516,6 +1566,7 @@ fn palette_footer_height(footer: &FooterSpec, window: &Window) -> f32 {
 fn palette_footer(
     footer: &FooterSpec,
     result_count: usize,
+    incomplete: bool,
     colors: PaletteColors,
     window: &Window,
 ) -> Option<AnyElement> {
@@ -1593,7 +1644,8 @@ fn palette_footer(
                 bar.child(
                     div()
                         .flex_shrink_0()
-                        .child(rust_i18n::t!("palette_results_count", count = result_count)),
+                        .child(if incomplete { rust_i18n::t!("info_stats_incomplete") }
+                            else { rust_i18n::t!("palette_results_count", count = result_count) }),
                 )
             },
         )

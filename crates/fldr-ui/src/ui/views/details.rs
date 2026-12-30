@@ -26,6 +26,9 @@ use gpui_component::scroll::{ScrollableElement, ScrollbarAxis, ScrollbarShow};
 use gpui_component::{v_flex, ActiveTheme, ElementExt};
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod size;
+pub(crate) use size::size_column;
+
 #[derive(Clone, Copy)]
 pub(crate) struct DetailsColors {
     pub fg: Hsla,
@@ -412,6 +415,19 @@ impl App {
                     continue;
                 };
 
+                if window.is_a11y_active() {
+                    if let Some(slot) = layout.columns.iter().find(|col| col.column == DetailsColumn::Size) {
+                        overlays.push(
+                            div().absolute().left(px(slot.x)).top(px(i as f32 * row_h))
+                                .w(px(slot.w)).h(px(row_h))
+                                .id(("size-cell", entry_idx))
+                                .role(gpui::Role::Cell)
+                                .aria_label(format!("{} · {}", entry.name, rust_i18n::t!("column_size")))
+                                .aria_description(size_description(&self.context_info.stats, entry))
+                                .into_any_element()
+                        );
+                    }
+                }
                 let rename_input = crate::ui::views::rename::active_input(self, pane_id, entry_idx);
                 let selected = ts.selection.selected.contains(&entry_idx);
                 let flashing = matches!(entry.kind(), FileKind::Dir)
@@ -453,7 +469,7 @@ impl App {
                             .left_0()
                             .w_full()
                             .h(px(row_h))
-                            .child(overlay),
+                            .child(overlay).into_any_element(),
                     );
                 }
             }
@@ -519,21 +535,8 @@ impl App {
                         .and_then(|ts| ts.entries.get(entry_idx))
                 })
                 .map(|entry| {
-                    use fldr_model::folder_stats::SizeCell;
-                    let mut name = entry.name.to_string();
-                    if entry.kind() == FileKind::Dir {
-                        let status = match self.context_info.stats.display_cell(&entry.path(), std::time::Instant::now()) {
-                            SizeCell::Cached(_) => Some("info_stats_cached"),
-                            SizeCell::Previous(_) => Some("info_stats_invalidated"),
-                            SizeCell::Failed => Some("info_stats_unavailable"),
-                            SizeCell::Cancelled => Some("info_stats_cancelled"),
-                            SizeCell::Partial(_) => Some("info_stats_incomplete"),
-                            _ => None,
-                        };
-                        if let Some(key) = status { name.push_str(&format!(" — {}", rust_i18n::t!(key))); }
-                    }
                     (
-                        name,
+                        tooltip_name(&self.context_info.stats, entry),
                         entry.path(),
                         matches!(entry.kind(), FileKind::Dir),
                         entry.size(),
@@ -677,9 +680,64 @@ pub fn entry_type_label(entry: &FileEntry) -> String {
     rust_i18n::t!(key).into_owned()
 }
 
-pub(crate) fn entry_display_size(entry: &FileEntry) -> String {
-    if entry.kind() == FileKind::Dir { return String::new(); }
-    entry.size().map(fldr_core::util::display::format_size).unwrap_or_default()
+pub(crate) fn tooltip_name(stats: &fldr_model::folder_stats::Cache, entry: &FileEntry) -> String {
+    let mut name = entry.name.to_string();
+    if entry.kind() == FileKind::Dir {
+        name.push('\n');
+        name.push_str(&size_description(stats, entry));
+    }
+    name
+}
+
+/// This text is constructed only for the hovered row or when AccessKit
+/// requests the visible rows. Keep row glyphs independent of these states.
+pub(crate) fn size_description(
+    stats: &fldr_model::folder_stats::Cache, entry: &FileEntry,
+) -> String {
+    use crate::ui::folder_stats_presentation::{bytes, text};
+    use fldr_model::folder_stats::{SizeCell, State};
+    if entry.kind() != FileKind::Dir {
+        return entry.size().map_or_else(
+            || rust_i18n::t!("info_stats_unavailable").into_owned(),
+            |n| rust_i18n::t!("hover_size", size = text(SizeCell::Exact(n))).into_owned(),
+        );
+    }
+    let path = entry.path();
+    let now = std::time::Instant::now();
+    let cell = stats.display_cell(&path, now);
+    let state = match cell {
+        SizeCell::Exact(_) => "info_stats_fresh",
+        SizeCell::Cached(_) => "info_stats_cached",
+        SizeCell::Previous(_) | SizeCell::Stale => "info_stats_invalidated",
+        SizeCell::Calculating => "info_stats_calculating",
+        SizeCell::Failed => "info_stats_unavailable",
+        SizeCell::Cancelled => "info_stats_cancelled",
+        SizeCell::Partial(_) => "info_stats_incomplete",
+        SizeCell::Unknown => "info_stats_unknown",
+    };
+    let mut lines = vec![rust_i18n::t!(state).into_owned()];
+    if bytes(cell).is_some() {
+        lines.push(rust_i18n::t!("hover_size", size = text(cell)).into_owned());
+    }
+    if let Some(snapshot) = stats.display_snapshot(&path) {
+        if matches!(cell, SizeCell::Previous(_)) {
+            if snapshot.state == State::Partial {
+                lines.push(rust_i18n::t!("info_stats_incomplete").into_owned());
+            }
+            if snapshot.catalog_pending || matches!(stats.cell(&path, now), SizeCell::Calculating) {
+                lines.push(rust_i18n::t!("info_stats_calculating").into_owned());
+            }
+        }
+        let r = &snapshot.report;
+        if r.skipped != 0 || r.errors != 0 {
+            lines.push(format!("{} ({})", rust_i18n::t!("info_stats_excluded"),
+                r.skipped.saturating_add(r.errors)));
+        }
+        if let Some(reason) = &r.first_error {
+            lines.push(reason.clone());
+        }
+    }
+    lines.join(" · ")
 }
 
 pub(crate) fn entry_display_date(entry: &FileEntry) -> String {
@@ -1233,8 +1291,14 @@ fn render_rename_row(
     };
     let meta_cells = layout.columns.iter().map(|col| {
         let text = match col.column {
-            DetailsColumn::Size => folder_cell.map(|cells| crate::ui::folder_stats_presentation::text(cells[0]))
-                .unwrap_or_else(|| crate::ui::views::details::entry_display_size(&entry).clone()),
+            DetailsColumn::Size => {
+                let bytes = match folder_cell {
+                    Some(cells) => crate::ui::folder_stats_presentation::bytes(cells[0]),
+                    None => entry.size(),
+                };
+                return size_column(bytes, font_size, colors.muted)
+                    .absolute().left(px(col.x)).top_0().w(px((col.w - cell_pad).max(0.0)));
+            }
             DetailsColumn::Folders => crate::ui::folder_stats_presentation::count(folder_cell.map_or(fldr_model::folder_stats::SizeCell::Unknown, |cells| cells[1])),
             DetailsColumn::Files => crate::ui::folder_stats_presentation::count(folder_cell.map_or(fldr_model::folder_stats::SizeCell::Unknown, |cells| cells[2])),
             DetailsColumn::Modified => crate::ui::views::details::entry_display_date(&entry).clone(),

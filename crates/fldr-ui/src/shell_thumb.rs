@@ -98,7 +98,7 @@ pub fn shell_icon_only(path: &Path, max_edge: u32) -> Option<(Vec<u8>, usize, us
 /// memory and CPU small when a directory has thousands of unique icons.
 pub fn shell_icon_tiers(path: &Path, compact: bool) -> Vec<(Vec<u8>, usize, usize)> {
     let Some((full, fw, fh)) = shell_icon_only(path, 256) else { return Vec::new() };
-    let Some(src) = image::RgbaImage::from_raw(fw as u32, fh as u32, full.clone()) else {
+    let Some(src) = image::RgbaImage::from_raw(fw as u32, fh as u32, full) else {
         return Vec::new();
     };
     let small = shell_icon_only(path, 32).unwrap_or_else(|| resize_tier(&src, 32));
@@ -109,7 +109,7 @@ pub fn shell_icon_tiers(path: &Path, compact: bool) -> Vec<(Vec<u8>, usize, usiz
         small,
         resize_tier(&src, 64),
         resize_tier(&src, 128),
-        (full, fw, fh),
+        (src.into_raw(), fw, fh),
     ]
 }
 

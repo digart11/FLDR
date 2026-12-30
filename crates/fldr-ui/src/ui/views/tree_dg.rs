@@ -197,7 +197,7 @@ struct TreeRowPrepaint {
     name_line: ShapedLine,
     #[cfg(windows)]
     overlay: Option<crate::ui::shell_overlays::Overlay>,
-    size_line: Option<ShapedLine>,
+    size_line: Option<(ShapedLine, std::sync::Arc<ShapedLine>, Hsla)>,
     date_line: Option<ShapedLine>,
     check_slot: Option<Slot>,
     selected_at: Option<std::time::Instant>,
@@ -495,6 +495,7 @@ impl Element for TreeDgElement {
                 .details_hover
                 .and_then(|(p, i)| (p == pane_id).then_some(i));
 
+            let mut units = super::details::size::Units::default();
             for i in start_idx..end_idx {
                 let (entry, depth, is_expanded, _) = &self.rows[i];
                 let is_dir = entry.kind() == FileKind::Dir;
@@ -572,15 +573,14 @@ impl Element for TreeDgElement {
                     window,
                 );
 
-                let size_line = layout.size_slot.map(|slot| {
-                    shape_text_truncated(
-                        &crate::ui::views::details::entry_display_size(&entry),
-                        &font,
-                        font_size,
-                        meta_color,
-                        slot.w,
-                        window,
-                    )
+                let size_line = layout.size_slot.and_then(|_| {
+                    let bytes = if is_dir {
+                        crate::ui::folder_stats_presentation::bytes(
+                            this.context_info.stats.display_cell(&entry.path(), std::time::Instant::now())
+                        )
+                    } else { entry.size() }?;
+                    let (line, unit) = units.shape(bytes, &font, font_size, window.text_system());
+                    Some((line, unit, meta_color))
                 });
 
                 let date_line = layout.date_slot.map(|slot| {
@@ -913,23 +913,10 @@ impl Element for TreeDgElement {
                     }
 
                     // 6. Aligned metadata: Size (Principle 4 & 7: Clipped and degraded)
-                    if let (Some(size_slot), Some(size_line)) = (row.layout.size_slot, &row.size_line) {
-                        let size_bounds = size_slot.to_bounds(origin);
-                        if size_bounds.size.width > px(0.0) {
-                            window.paint_layer(size_bounds, |window| {
-                                let text_w = line_width(size_line);
-                                let text_x = size_bounds.origin.x + size_bounds.size.width - px(text_w);
-                                let text_y = origin.y + px(text_origin_y(row_slot.y, zoom));
-                                let _ = size_line.paint(
-                                    point(text_x, text_y),
-                                    px(row_slot.h),
-                                    TextAlign::Left,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
+                    if let (Some(slot), Some((line, unit, color))) = (row.layout.size_slot, &row.size_line) {
+                        let mut area = slot.to_bounds(origin);
+                        area.origin.y = origin.y + px(text_origin_y(row_slot.y, zoom));
+                        super::details::size::paint(line, unit, area, *color, window, cx);
                     }
 
                     // 7. Aligned metadata: Date (Principle 4 & 7: Clipped and degraded)
@@ -1300,7 +1287,7 @@ impl App {
                 .and_then(|entry_idx| rows.get(entry_idx))
                 .map(|(entry, _, _, _)| {
                     (
-                        entry.name.to_string(),
+                        super::details::tooltip_name(&self.context_info.stats, entry),
                         entry.path(),
                         matches!(entry.kind(), FileKind::Dir),
                         entry.size(),

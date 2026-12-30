@@ -45,11 +45,22 @@ fn compress_sync(
     let mut dirs: Vec<PathBuf> = Vec::new(); // zip dir entries (keep empty dirs)
     for src in sources {
         let base = src.parent().unwrap_or(Path::new(""));
-        collect(src, base, &mut files, &mut dirs, &mut errors);
+        collect(src, base, &mut files, &mut dirs, &mut errors, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            let _ = tx.send(BgResult::OpComplete {
+                id: op_id,
+                result: Err(vec![OpError { path: src.clone(), kind: OpErrorKind::Cancelled }]),
+                affected_tabs,
+            });
+            return;
+        }
     }
     let total = files.len() as u64;
 
-    let out = match std::fs::File::create(dest_zip) {
+    // Publish only completed data. A concurrent creator must win and
+    // cancellation must never unlink an unrelated file by destination name.
+    let parent = dest_zip.parent().unwrap_or(Path::new("."));
+    let mut out = match tempfile::NamedTempFile::new_in(parent) {
         Ok(f) => f,
         Err(e) => {
             let _ = tx.send(BgResult::OpComplete {
@@ -63,14 +74,16 @@ fn compress_sync(
             return;
         }
     };
-    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(out));
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(&mut out));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .large_file(true);
 
     for dir in dirs {
         let name = zip_entry_name(&dir);
-        let _ = zip.add_directory(name, options);
+        if let Err(error) = zip.add_directory(name, options) {
+            errors.push(OpError { path: dir, kind: OpErrorKind::Msg(error.to_string()) });
+        }
     }
 
     let mut cancelled = false;
@@ -88,7 +101,7 @@ fn compress_sync(
             bytes_total: 0,
             current_file: abs.clone(),
         });
-        let mut reader = match std::fs::File::open(abs) {
+        let mut reader = match open_source(abs) {
             Ok(f) => f,
             Err(e) => {
                 errors.push(OpError {
@@ -106,6 +119,10 @@ fn compress_sync(
             continue;
         }
         loop {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -128,19 +145,21 @@ fn compress_sync(
         }
     }
 
-    if let Err(e) = zip.finish() {
+    if let Err(e) = zip.finish().and_then(|mut writer| Ok(writer.flush()?)) {
         errors.push(OpError {
             path: dest_zip.to_path_buf(),
             kind: OpErrorKind::Msg(e.to_string()),
         });
     }
-    if cancelled {
-        // A partial archive is misleading — remove it.
-        let _ = std::fs::remove_file(dest_zip);
-        errors.push(OpError {
-            path: PathBuf::new(),
-            kind: OpErrorKind::Cancelled,
-        });
+    if cancelled || cancel.load(Ordering::Relaxed) {
+        errors.push(OpError { path: PathBuf::new(), kind: OpErrorKind::Cancelled });
+    } else if errors.is_empty() {
+        if let Err(error) = out.persist_noclobber(dest_zip) {
+            errors.push(OpError {
+                path: dest_zip.to_path_buf(),
+                kind: super::transfer::io_error_kind(&error.error),
+            });
+        }
     }
     let result = if errors.is_empty() {
         Ok(())
@@ -154,6 +173,20 @@ fn compress_sync(
     });
 }
 
+fn open_source(path: &Path) -> std::io::Result<std::fs::File> {
+    super::transfer_safety::inspect(path)?;
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path)?;
+    super::transfer_safety::ordinary(&file.metadata()?)?;
+    Ok(file)
+}
+
 /// Recursively gather files (and empty dirs) under `src`, with entry names
 /// relative to `base`.
 fn collect(
@@ -162,9 +195,25 @@ fn collect(
     files: &mut Vec<(PathBuf, PathBuf)>,
     dirs: &mut Vec<PathBuf>,
     errors: &mut Vec<OpError>,
+    cancel: &AtomicBool,
 ) {
+    if cancel.load(Ordering::Relaxed) { return; }
     let rel = src.strip_prefix(base).unwrap_or(src).to_path_buf();
-    if src.is_dir() {
+    if rel.components().count() > super::archive::bomb_guard::BombGuard::default().max_depth as usize {
+        errors.push(OpError { path: src.to_path_buf(), kind: OpErrorKind::Msg("ZIP nesting limit exceeded".into()) });
+        return;
+    }
+    let metadata = match std::fs::symlink_metadata(src).and_then(|meta| {
+        super::transfer_safety::ordinary(&meta)?;
+        Ok(meta)
+    }) {
+        Ok(meta) => meta,
+        Err(e) => {
+            errors.push(OpError { path: src.to_path_buf(), kind: super::transfer::io_error_kind(&e) });
+            return;
+        }
+    };
+    if metadata.is_dir() {
         let rd = match std::fs::read_dir(src) {
             Ok(rd) => rd,
             Err(e) => {
@@ -176,9 +225,15 @@ fn collect(
             }
         };
         let mut any = false;
-        for entry in rd.flatten() {
+        for entry in rd {
+            if cancel.load(Ordering::Relaxed) { return; }
             any = true;
-            collect(&entry.path(), base, files, dirs, errors);
+            match entry {
+                Ok(entry) => collect(&entry.path(), base, files, dirs, errors, cancel),
+                Err(error) => errors.push(OpError {
+                    path: src.to_path_buf(), kind: super::transfer::io_error_kind(&error),
+                }),
+            }
         }
         if !any {
             dirs.push(rel);
@@ -196,6 +251,25 @@ fn zip_entry_name(rel: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compression_preserves_occupied_destination_and_limits_recursion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("source");
+        let dest = tmp.path().join("occupied.zip");
+        std::fs::write(&input, b"data").unwrap();
+        std::fs::write(&dest, b"keep").unwrap();
+        for cancelled in [false, true] {
+            let (tx, rx) = flume::unbounded();
+            compress_sync(std::slice::from_ref(&input), &dest, 1, &tx, &AtomicBool::new(cancelled), vec![]);
+            assert!(rx.drain().any(|m| matches!(m, BgResult::OpComplete { result: Err(_), .. })));
+            assert_eq!(std::fs::read(&dest).unwrap(), b"keep");
+        }
+        let deep = tmp.path().join("d/".repeat(49));
+        let mut errors = Vec::new();
+        collect(&deep, tmp.path(), &mut vec![], &mut vec![], &mut errors, &AtomicBool::new(false));
+        assert!(matches!(errors[0].kind, OpErrorKind::Msg(_)));
+    }
 
     #[tokio::test]
     async fn compresses_files_and_dirs() {

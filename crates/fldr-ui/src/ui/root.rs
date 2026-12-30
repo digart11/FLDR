@@ -22,7 +22,7 @@ use gpui::{
     div, px, Context, Entity, MouseButton, MouseDownEvent, NavigationDirection,
     Window,
 };
-use gpui_component::{h_flex, v_flex, ActiveTheme};
+use gpui_component::{h_flex, v_flex, ActiveTheme, WindowExt};
 use std::path::PathBuf;
 
 /// A small clickable glyph in the tab toolbar, bound to an `App` mutation.
@@ -330,7 +330,8 @@ impl Render for App {
         {
             let _perf = crate::perf::span("app.render.drain_bg_state");
             self.drain_bg_results_state_only();
-            self.tick_eco_mode(window);
+            // Settings/profile changes can arrive without an activation event.
+            self.sync_window_activity(window, cx);
             self.thumb_textures.release_retired(|frame| window.drop_unused_image_frame(frame));
         }
         // Phase C: reset per-frame item rects only when idle. During rubber-band drag
@@ -757,10 +758,16 @@ impl Render for App {
         // focused input) drive the keys instead.
         // Single source of truth (includes the right-click menu + rename overlay,
         // which were previously missing — that let arrow keys reach the pane).
-        let key_ctx = if self.modal_overlay_active() {
+        #[cfg(windows)]
+        let portable_ctx = self.portable_key_context();
+        #[cfg(not(windows))]
+        let portable_ctx: Option<&str> = None;
+        let device_dialog = portable_ctx.is_some()
+            && (window.has_active_dialog(cx) || window.has_active_sheet(cx));
+        let key_ctx = if self.modal_overlay_active() || device_dialog {
             "FLDRModal"
         } else {
-            "FLDR"
+            portable_ctx.unwrap_or("FLDR")
         };
 
         let view = cx.entity();
@@ -929,7 +936,10 @@ impl Render for App {
             // open/extend the focused pane's local fuzzy filter. Captured at the
             // window root because keyboard focus often rests on untracked handles
             // (Dock panels), so per-pane listeners never see these keys.
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                if device_dialog {
+                    return;
+                }
                 if this.permanent_delete.is_some() {
                     this.handle_permanent_delete_key(ev, window, cx);
                     return;

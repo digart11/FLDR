@@ -116,6 +116,11 @@ impl Object {
         self.id == other.id && self.parent == other.parent && self.persistent == other.persistent
     }
 
+    /// Only use within the live session which produced the verified ID set.
+    pub fn still_present(&self, ids: &HashSet<String>) -> bool {
+        ids.contains(&self.id)
+    }
+
     // Free space and directory timestamps can legitimately change after any write.
     fn unchanged(&self, other: &Self) -> bool {
         self.same_object(other)
@@ -185,7 +190,8 @@ pub type PreviewDir = tempfile::TempDir;
 pub enum Reply {
     Listing(Vec<Object>),
     Deleted {
-        rows: Vec<Object>,
+        remaining: HashSet<String>,
+        unverified: usize,
         deleted: usize,
         failed: Vec<(Object, String)>,
     },
@@ -366,6 +372,56 @@ pub fn devices() -> Result<Vec<Device>> {
     }
 }
 
+// Every snapshot is self-contained so a busy UI can drop one. Only a
+// bounded prefix is duplicated. The final listing always contains all rows.
+const MAX_PREVIEW_ROWS: usize = 512;
+struct ListingPreview {
+    last: Instant,
+    published: usize,
+    sample: usize,
+}
+impl ListingPreview {
+    fn new() -> Self {
+        Self { last: Instant::now(), published: 0, sample: 0 }
+    }
+    fn snapshot(&mut self, rows: &[Object], now: Instant) -> Option<Vec<Object>> {
+        let count = rows.len();
+        let elapsed = now.duration_since(self.last);
+        if count <= self.published
+            || (self.published == 0 && count < 16 && elapsed < Duration::from_millis(180))
+            || (self.published != 0 && elapsed < Duration::from_millis(300))
+        {
+            return None;
+        }
+        self.last = now;
+        self.published = count;
+        // Report a count even after reaching the display limit. Recopy only
+        // after significant growth, not every time the driver sends a batch.
+        let end = count.min(MAX_PREVIEW_ROWS);
+        if self.sample > 0 && end < (self.sample * 2).max(self.sample + 16)
+            && (end < MAX_PREVIEW_ROWS || self.sample == MAX_PREVIEW_ROWS)
+        {
+            return Some(Vec::new());
+        }
+        self.sample = end;
+        let mut snapshot = rows[..end].to_vec();
+        sort_listing(&mut snapshot);
+        Some(snapshot)
+    }
+}
+
+fn sort_listing(rows: &mut [Object]) {
+    rows.sort_by_cached_key(|o| (!o.folder, o.name.to_lowercase()));
+}
+
+/// Resolve only a unique folder on this connection. A duplicate or missing
+/// component must stop at its parent, never choose a sibling by position.
+pub fn unique_folder(rows: &[Object], name: &str) -> Option<Object> {
+    let mut matches = rows.iter().filter(|o| o.folder && o.name == name);
+    let first = matches.next()?;
+    matches.next().is_none().then(|| first.clone())
+}
+
 /// Keep a single COM apartment and open session for the lifetime of a browser.
 /// Transient object IDs are invalid after closing, including a USB reconnect.
 pub struct Session {
@@ -486,7 +542,72 @@ impl Session {
         Ok(())
     }
     fn list(&self, parent: &str, p: &mut Progress) -> Result<Vec<Object>> {
+        self.enumerate(parent, p, None)
+    }
+
+    /// Only the requested browser location can emit provisional rows.
+    /// Ancestor resolution and mutation verification use complete lists.
+    pub fn browse(
+        &self,
+        parent: Option<&Object>,
+        p: &mut Progress,
+        mut publish: impl FnMut(usize, Vec<Object>),
+    ) -> Result<Reply> {
+        let mut preview = ListingPreview::new();
+        let mut observe = |rows: &[Object]| {
+            if let Some(sample) = preview.snapshot(rows, Instant::now()) {
+                publish(rows.len(), sample);
+            }
+        };
+        self.read_listing(parent, p, Some(&mut observe))
+    }
+
+    fn read_listing(
+        &self,
+        parent: Option<&Object>,
+        p: &mut Progress,
+        observe: Option<&mut dyn FnMut(&[Object])>,
+    ) -> Result<Reply> {
+        p.check()?;
+        if let Some(o) = parent {
+            self.check(o)?;
+        }
+        let rows = self.enumerate(parent.map_or("DEVICE", |o| o.id.as_str()), p, observe)?;
+        ensure!(
+            parent.is_some() || !rows.is_empty(),
+            "No storage available. Unlock the phone and select File Transfer over USB."
+        );
+        Ok(Reply::Listing(rows))
+    }
+
+    fn enumerate(
+        &self,
+        parent: &str,
+        p: &mut Progress,
+        mut observe: Option<&mut dyn FnMut(&[Object])>,
+    ) -> Result<Vec<Object>> {
         let mut out = vec![];
+        self.ids(parent, p, |id| {
+                    if let Some(o) = self.object(id)? {
+                        ensure!(o.parent == parent, "Device folder changed. Refresh.");
+                        if parent != "DEVICE" || o.storage {
+                            out.push(o);
+                            if let Some(observe) = observe.as_mut() {
+                                observe(&out);
+                            }
+                        }
+                    }
+            Ok(())
+        })?;
+        sort_listing(&mut out);
+        p.check()?;
+        Ok(out)
+    }
+    // Verification needs only the identities in the confirmed parent. Do not
+    // block the delete result on a GetValues round trip for every photograph.
+    fn ids(&self, parent: &str, p: &mut Progress,
+        mut visit: impl FnMut(String) -> Result<()>,
+    ) -> Result<HashSet<String>> {
         let mut seen = HashSet::new();
         unsafe {
             p.check()?;
@@ -511,20 +632,15 @@ impl Session {
                     p.check()?;
                     p.add(0); // Long listings are progress, even without file bytes.
                     let id = id?;
-                    ensure!(seen.insert(id.clone()), "Device returned duplicate objects");
-                    if let Some(o) = self.object(id)? {
-                        ensure!(o.parent == parent, "Device folder changed. Refresh.");
-                        if parent != "DEVICE" || o.storage {
-                            out.push(o)
-                        }
-                    }
+                    ensure!(!id.is_empty() && seen.insert(id.clone()), "Device returned duplicate objects");
+                    visit(id)?;
                 }
             }
         }
         p.check()?;
-        out.sort_by_cached_key(|o| (!o.folder, o.name.to_lowercase()));
-        Ok(out)
+        Ok(seen)
     }
+
     fn vacant(&self, parent: &str, name: &str, p: &mut Progress) -> Result<()> {
         valid_name(name)?;
         let key = name.to_lowercase();
@@ -722,20 +838,15 @@ impl Session {
         request: Request,
         p: &mut Progress,
     ) -> Result<Reply> {
+        if matches!(request, Request::List) {
+            return self.read_listing(parent, p, None);
+        }
         p.check()?;
         if let Some(o) = parent {
             self.check(o)?;
             p.check()?;
         }
         let id = parent.map_or("DEVICE", |o| o.id.as_str());
-        if matches!(request, Request::List) {
-            let rows = self.list(id, p)?;
-            ensure!(
-                parent.is_some() || !rows.is_empty(),
-                "No storage available. Unlock the phone and select File Transfer over USB."
-            );
-            return Ok(Reply::Listing(rows));
-        }
         ensure!(parent.is_some(), "Open a storage location first");
         let check = |o: &Object| -> Result<()> {
             ensure!(
@@ -785,7 +896,7 @@ impl Session {
                     targets,
                     p,
                     |o| self.check(o),
-                    |o, p| self.list(&o.id, p),
+                    |o, p| self.ids(&o.id, p, |_| Ok(())),
                     |items, p| monitor.invoke(&self.content, items, p),
                 );
             }
@@ -809,13 +920,16 @@ impl Session {
             }
             Request::Preview(o) => {
                 check(&o)?;
-                ensure!(
-                    !o.folder && o.size.is_some_and(|n| n <= 128 * 1024 * 1024),
-                    "Quick View requires a file up to 128 MiB"
-                );
-                let dir = tempfile::tempdir()?;
-                self.download(&o, dir.path(), 0, p)?;
-                let path = dir.path().join(o.name);
+                let size = o.size.context("Device did not report this file's size. Refresh and try again.")?;
+                ensure!(!o.folder && (1..=QUICK_VIEW_LIMIT).contains(&size),
+                    "Quick View requires a non-empty file up to 128 MiB");
+                p.check()?;
+                let stream = self.stream(&o, &WPD_RESOURCE_DEFAULT)
+                    .context("Cannot open the device file. Check that the phone is unlocked.")?;
+                let (dir, path) = stage_preview(&stream, &o.name, size, p)?;
+                drop(stream);
+                self.check(&o)?;
+                p.check()?;
                 return Ok(Reply::Preview(dir, path));
             }
             Request::Thumbnail(o) | Request::GridThumbnail(o, _) => {
@@ -868,7 +982,7 @@ fn delete_batch(
     targets: Vec<Object>,
     p: &mut Progress,
     mut check: impl FnMut(&Object) -> Result<()>,
-    mut list: impl FnMut(&Object, &mut Progress) -> Result<Vec<Object>>,
+    mut list: impl FnMut(&Object, &mut Progress) -> Result<HashSet<String>>,
     mut submit: impl FnMut(&[&Object], &Progress) -> Result<Vec<Option<String>>>,
 ) -> Result<Reply> {
     p.check()?;
@@ -896,6 +1010,7 @@ fn delete_batch(
         );
     }
     let mut errors = vec![None; targets.len()];
+    let mut uncertain = vec![false; targets.len()];
     for (batch, group) in targets.chunks(DELETE_BATCH_SIZE).enumerate() {
         let start = batch * DELETE_BATCH_SIZE;
         p.check()?;
@@ -941,15 +1056,16 @@ fn delete_batch(
                 // A transport failure can follow a partial mutation. Never
                 // replay any ID, or send further groups on an uncertain result.
                 for index in indices {
-                    errors[index] = Some(format!("{e:#}"));
+                    uncertain[index] = true;
+                    errors[index] = Some(format!("Unverified: {e:#}"));
                 }
                 errors[start + group.len()..].fill(Some("Not attempted after device error".into()));
                 break;
             }
         }
     }
-    // One verified listing doubles as the new pane snapshot. A successful
-    // HRESULT alone does not establish that the item has disappeared.
+    // Never retry on a transport error. An empty or truncated response after
+    // disconnect must not certify success against a different folder.
     if let Some(monitor) = &p.delete {
         if monitor.submitted() {
             monitor.phase.store(3, Ordering::Release);
@@ -957,23 +1073,52 @@ fn delete_batch(
     }
     p.check()?;
     check(parent)?;
-    let rows = list(parent, p).context("Could not verify deletion")?;
+    let remaining = list(parent, p).context("Could not verify deletion")?;
     p.check()?;
-    let present: HashSet<_> = rows.iter().map(|o| o.id.as_str()).collect();
+    check(parent)?;
+    p.check()?;
     let count = targets.len();
     let mut failed = Vec::new();
-    for (o, error) in targets.into_iter().zip(errors) {
+    let mut unverified = 0;
+    for ((o, error), unknown) in targets.into_iter().zip(errors).zip(uncertain) {
         if let Some(reason) = error {
+            unverified += usize::from(unknown);
             failed.push((o, reason));
-        } else if present.contains(o.id.as_str()) {
+        } else if o.still_present(&remaining) {
+            unverified += 1;
             failed.push((o, "Device did not confirm deletion".into()));
         }
     }
     Ok(Reply::Deleted {
-        rows,
+        remaining,
         deleted: count - failed.len(),
         failed,
+        unverified,
     })
+}
+
+/// Reattach selected rows and scroll anchors within the same live session.
+/// Both listings have unique IDs (checked by Session::list). A reused ID,
+/// changed snapshot or same-name replacement must never inherit selection.
+pub fn refreshed_indices(
+    previous: &[(usize, Object)],
+    current: &[Object],
+) -> HashMap<usize, usize> {
+    let wanted: HashMap<_, _> = previous
+        .iter()
+        .map(|(i, o)| (o.id.as_str(), (*i, o)))
+        .collect();
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    current
+        .iter()
+        .enumerate()
+        .filter_map(|(index, object)| {
+            let &(old, snapshot) = wanted.get(object.id.as_str())?;
+            object.unchanged(snapshot).then_some((old, index))
+        })
+        .collect()
 }
 
 /// Only reselect exact failed snapshots, never a replacement at a reused ID.
@@ -996,6 +1141,7 @@ pub fn failed_delete_indices(rows: &[Object], failed: &[(Object, String)]) -> Ve
 #[derive(Default)]
 pub struct DeleteMonitor {
     phase: AtomicU8,
+    attempted: std::sync::atomic::AtomicUsize,
     active: Mutex<Option<AgileReference<IPortableDeviceContent>>>,
 }
 impl DeleteMonitor {
@@ -1003,9 +1149,12 @@ impl DeleteMonitor {
         match self.phase.load(Ordering::Acquire) {
             1 => "deleting selected items",
             2 => "checking the device response",
-            3 => "refreshing the folder after deletion",
+            3 => "verifying the selected IDs",
             _ => "checking the selection before deletion",
         }
+    }
+    pub fn attempted(&self) -> usize {
+        self.attempted.load(Ordering::Acquire)
     }
     pub fn submitted(&self) -> bool {
         self.phase.load(Ordering::Acquire) != 0
@@ -1054,6 +1203,7 @@ impl DeleteMonitor {
         }
         // Publish potential submission before the final cancellation check
         // so racing timeouts cannot falsely promise no deletion.
+        self.attempted.fetch_add(items.len(), Ordering::Release);
         self.phase.store(1, Ordering::Release);
         let operation = progress.check().map(|()| {
             // The generated Delete wrapper turns S_FALSE into Ok. Keep the
@@ -1213,6 +1363,35 @@ fn receive(
     }
     Ok(())
 }
+/// Device labels are display data. Only a short type suffix can enter
+/// the private temporary directory used by the local Quick View codecs.
+pub const QUICK_VIEW_LIMIT: u64 = 128 * 1024 * 1024;
+
+fn preview_filename(name: &str) -> String {
+    let suffix = name.rsplit_once('.').map(|(_, ext)| ext)
+        .filter(|ext| !ext.is_empty() && ext.len() <= 32 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("bin");
+    format!("preview.{suffix}")
+}
+
+fn stage_preview(
+    stream: &IStream, name: &str, size: u64, p: &mut Progress,
+) -> Result<(PreviewDir, PathBuf)> {
+    ensure!((1..=QUICK_VIEW_LIMIT).contains(&size), "Quick View requires a non-empty file up to 128 MiB");
+    p.check()?;
+    let dir = tempfile::Builder::new().prefix("FLDR-QuickView-").tempdir()?;
+    let path = dir.path().join(preview_filename(name));
+    let mut file = File::create_new(&path).context("Cannot create the Quick View temporary file")?;
+    receive(stream, size, p, true, |chunk| {
+        file.write_all(chunk)?;
+        Ok(())
+    }).context("Cannot read the entire device file")?;
+    file.flush()?;
+    drop(file);
+    p.check()?;
+    Ok((dir, path))
+}
+
 fn valid_name(name: &str) -> Result<()> {
     let stem = name
         .split('.')
@@ -1255,6 +1434,59 @@ mod tests {
             capacity,
             free,
         }
+    }
+
+    #[test]
+    fn portable_reconnect_requires_an_unambiguous_live_folder() {
+        let mut file = storage("Pictures", None, None);
+        file.folder = false;
+        let mut rows = vec![file];
+        assert!(unique_folder(&rows, "Pictures").is_none());
+        rows.push(storage("Pictures", None, None));
+        assert!(unique_folder(&rows, "Pictures").unwrap().same_object(&rows[1]));
+        assert!(unique_folder(&rows, "Gone").is_none());
+        let mut duplicate = rows[1].clone();
+        duplicate.id = "other".into();
+        rows.push(duplicate);
+        assert!(unique_folder(&rows, "Pictures").is_none());
+    }
+
+    #[test]
+    fn portable_progressive_rows_are_sorted_bounded_and_throttled() {
+        let rows: Vec<_> = (0..2048).rev().map(|i| {
+            let mut row = storage(&format!("DCIM {i:04}"), None, None);
+            row.folder = i % 5 == 0;
+            row
+        }).collect();
+        let mut previews = ListingPreview::new();
+        let start = previews.last;
+        assert!(previews.snapshot(&rows[..15], start).is_none());
+        let first = previews.snapshot(&rows[..16], start).unwrap();
+        let mut expected = rows[..16].to_vec();
+        sort_listing(&mut expected);
+        assert!(first == expected);
+        assert!(previews.snapshot(&rows[..200], start + Duration::from_millis(250)).is_none());
+        let large = previews.snapshot(&rows[..1000], start + Duration::from_secs(1)).unwrap();
+        assert_eq!(large.len(), MAX_PREVIEW_ROWS);
+        assert!(previews.snapshot(&rows, start + Duration::from_secs(2)).unwrap().is_empty());
+        assert!(previews.snapshot(&rows, start + Duration::from_secs(3)).is_none());
+        let mut slow = ListingPreview::new();
+        assert_eq!(slow.snapshot(&rows[..1], slow.last + Duration::from_secs(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn portable_refresh_restores_only_unchanged_session_objects() {
+        let before: Vec<_> = ["one", "two", "three", "four", "five", "gone"]
+            .into_iter().map(|id| storage(id, Some(100), Some(40))).collect();
+        let mut after: Vec<_> = before[..5].iter().rev().cloned().collect();
+        after[0].parent = "other".into();
+        after[1].persistent = Some("replacement".into());
+        after[2].name = "renamed".into();
+        after[3].free = Some(5);
+        after[4].id = "same-name-different-id".into();
+        let tracked: Vec<_> = before.into_iter().enumerate().collect();
+        assert_eq!(refreshed_indices(&tracked, &after), HashMap::from([(1, 3)]));
+        assert!(refreshed_indices(&tracked[2..], &after).is_empty());
     }
 
     #[test]
@@ -1374,6 +1606,7 @@ mod tests {
         let mut replacement = files[1].clone();
         replacement.persistent = Some("replacement".into());
         let mut listings = 0;
+        let rows = vec![sibling.clone(), files[3].clone(), replacement.clone(), files[2].clone()];
         let reply = delete_batch(
             &parent,
             files[..4].to_vec(),
@@ -1385,12 +1618,7 @@ mod tests {
             |o, _| {
                 assert!(o == &parent);
                 listings += 1;
-                Ok(vec![
-                    sibling.clone(),
-                    files[3].clone(),
-                    replacement.clone(),
-                    files[2].clone(),
-                ])
+                Ok(rows.iter().map(|o| o.id.clone()).collect())
             },
             |items, _| {
                 assert!(items == [&files[0], &files[2], &files[3]]);
@@ -1400,7 +1628,7 @@ mod tests {
         )
         .unwrap();
         let Reply::Deleted {
-            rows,
+            remaining, unverified,
             deleted,
             failed,
         } = reply
@@ -1408,7 +1636,8 @@ mod tests {
             panic!()
         };
         assert_eq!((listings, deleted, failed.len()), (1, 1, 3));
-        assert!(rows[0] == sibling && rows[2] == replacement);
+        assert!(rows.iter().all(|o| o.still_present(&remaining)));
+        assert_eq!(unverified, 1);
         assert!(failed[0].0 == files[1] && failed[0].1 == "Changed");
         assert!(failed[1].0 == files[2] && failed[1].1 == "Denied");
         assert!(failed[2].0 == files[3] && failed[2].1.contains("did not confirm"));
@@ -1442,10 +1671,10 @@ mod tests {
             |_| Ok(()),
             |o, _| {
                 if o == &folder {
-                    Ok(files.clone())
+                    Ok(files.iter().map(|o| o.id.clone()).collect())
                 } else {
                     assert!(o == &parent);
-                    Ok(vec![folder.clone()])
+                    Ok(HashSet::from([folder.id.clone()]))
                 }
             },
             |_, _| panic!("nonempty folder submitted"),
@@ -1453,21 +1682,21 @@ mod tests {
         .unwrap();
         let Reply::Deleted {
             deleted,
-            rows,
-            failed,
+            remaining, failed, ..
         } = blocked
         else {
             panic!()
         };
         assert_eq!(deleted, 0);
-        assert_eq!(failed_delete_indices(&rows, &failed), [0]);
+        assert!(folder.still_present(&remaining));
+        assert_eq!(failed_delete_indices(std::slice::from_ref(&folder), &failed), [0]);
         assert!(failed[0].1.contains("empty folders"));
         let reply = delete_batch(
             &parent,
             vec![folder.clone()],
             &mut p,
             |_| Ok(()),
-            |_, _| Ok(vec![]),
+            |_, _| Ok(HashSet::new()),
             |items, _| {
                 assert!(items == [&folder]);
                 Ok(vec![None])
@@ -1475,7 +1704,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            matches!(reply, Reply::Deleted { deleted: 1, failed, rows } if failed.is_empty() && rows.is_empty())
+            matches!(reply, Reply::Deleted { deleted: 1, failed, remaining, unverified: 0 } if failed.is_empty() && remaining.is_empty())
         );
     }
 
@@ -1491,9 +1720,9 @@ mod tests {
                 |_| Ok(()),
                 |_, _| {
                     Ok(if uncertain {
-                        files[DELETE_BATCH_SIZE..].to_vec()
+                        files[DELETE_BATCH_SIZE..].iter().map(|o| o.id.clone()).collect()
                     } else {
-                        vec![]
+                        HashSet::new()
                     })
                 },
                 |items, _| {
@@ -1507,7 +1736,7 @@ mod tests {
             )
             .unwrap();
             let Reply::Deleted {
-                deleted, failed, ..
+                deleted, failed, unverified, ..
             } = reply
             else {
                 panic!()
@@ -1521,11 +1750,31 @@ mod tests {
             assert_eq!(deleted + failed.len(), files.len());
             if uncertain {
                 assert_eq!(deleted, DELETE_BATCH_SIZE);
+                assert_eq!(unverified, DELETE_BATCH_SIZE);
                 assert!(failed.last().unwrap().1.contains("Not attempted"));
             } else {
                 assert_eq!(deleted, files.len());
             }
         }
+    }
+
+    #[test]
+    fn portable_delete_disconnect_after_ack_is_not_a_verified_empty_parent() {
+        let (parent, files, mut p) = deletion_fixture(4);
+        let calls = std::cell::Cell::new(0);
+        let mut submissions = 0;
+        let result = delete_batch(&parent, files, &mut p, |o| {
+            if o == &parent {
+                calls.set(calls.get()+1);
+                ensure!(calls.get() < 3, "Disconnected");
+            }
+            Ok(())
+        }, |_, _| Ok(HashSet::new()), |items, _| {
+            submissions += 1;
+            Ok(vec![None; items.len()])
+        });
+        assert!(result.is_err());
+        assert_eq!(submissions, 1);
     }
 
     #[test]
@@ -1637,6 +1886,35 @@ mod tests {
     #[test]
     fn real_wpd_manager_enumerates_without_writes() {
         println!("portable devices reported: {}", devices().unwrap().len());
+    }
+    #[test]
+    fn portable_quick_view_stages_one_bounded_file_and_cleans_up() {
+        use windows::Win32::System::Com::{StructuredStorage::CreateStreamOnHGlobal, STREAM_SEEK_SET};
+        assert_eq!(preview_filename(r"..\Photos\CON.heic"), "preview.heic");
+        assert_eq!(preview_filename("clip.jpg:stream"), "preview.bin");
+        assert_eq!(preview_filename(".."), "preview.bin");
+        let _com = Apartment::enter().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut progress = Progress::new(stop.clone(), |_, _| {});
+        let bytes = b"test payload";
+        let stream = unsafe {
+            let stream = CreateStreamOnHGlobal(Default::default(), true).unwrap();
+            stream.Write(bytes.as_ptr().cast(), bytes.len() as u32, None).ok().unwrap();
+            stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
+            stream
+        };
+        for n in [0, QUICK_VIEW_LIMIT + 1] {
+            assert!(stage_preview(&stream, "test.png", n, &mut progress).is_err());
+        }
+        let (dir, path) = stage_preview(&stream, "写真:12.PNG", bytes.len() as u64, &mut progress).unwrap();
+        assert_eq!(path, dir.path().join("preview.PNG"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        drop(dir);
+        assert!(!path.exists());
+        assert!(stage_preview(&stream, "x.jpg", 1, &mut progress).is_err());
+        stop.store(true, Ordering::Release);
+        assert!(stage_preview(&stream, "x.jpg", 1, &mut progress).is_err());
     }
     #[test]
     fn stream_roundtrip_cancellation_and_short_read() {

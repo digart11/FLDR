@@ -278,7 +278,8 @@ impl Element for DetailsBodyElement {
                 tab.map_or(0, |ts| {
                     row_content_epoch(ts, app.type_filters.get(&pane_id))
                 }),
-                cx.reduce_motion()
+                app.take_watcher_snap(pane_id)
+                    || cx.reduce_motion()
                     || tab
                         .is_some_and(|ts| ts.search.is_filtering() || !ts.filter.trim().is_empty())
                     || app.rubber.is_some()
@@ -407,10 +408,9 @@ impl Element for DetailsBodyElement {
                 dimmed: bool,
                 shape_key: u64,
                 shortcut_target: Option<String>,
-                size_override: Option<String>,
-                folders_text: String,
-                files_text: String,
-                size_cached: bool,
+                size_bytes: Option<u64>,
+                folders: fldr_model::folder_stats::SizeCell,
+                files: fldr_model::folder_stats::SizeCell,
                 icon_tex: Option<std::sync::Arc<gpui::RenderImage>>,
                 fallback_icon_path: Option<&'static str>,
             }
@@ -465,20 +465,33 @@ impl Element for DetailsBodyElement {
                     #[cfg(windows)]
                     super::details::type_version().hash(&mut hash);
                     shape_key.hash(&mut hash); shortcut_target.hash(&mut hash); app.state.settings.show_known_file_extensions.hash(&mut hash); shape_key = hash.finish();
-                    let mut folders_text = "\u{2014}".to_string();
-                    let mut files_text = "\u{2014}".to_string();
-                    let mut size_cached = false;
-                    let size_override = if entry.kind() == FileKind::Dir {
-                        let cell = app.context_info.stats.display_cell(&entry.path(), Instant::now());
-                        size_cached = crate::ui::folder_stats_presentation::subdued(cell);
-                        let folders = app.context_info.stats.display_metric(&entry.path(), fldr_model::folder_stats::Metric::Folders, Instant::now());
-                        let files = app.context_info.stats.display_metric(&entry.path(), fldr_model::folder_stats::Metric::Files, Instant::now());
-                        folders_text = crate::ui::folder_stats_presentation::count(folders);
-                        files_text = crate::ui::folder_stats_presentation::count(files);
+                    use fldr_model::folder_stats::{Metric, SizeCell};
+                    let (size_bytes, folders, files) = if entry.kind() == FileKind::Dir {
+                        let path = entry.path();
+                        let now = Instant::now();
+                        let stats = &app.context_info.stats;
+                        let bytes = crate::ui::folder_stats_presentation::bytes(stats.display_cell(&path, now));
+                        let count = |column, metric| {
+                            if layout.columns.iter().any(|col| col.column == column) {
+                                stats.display_metric(&path, metric, now)
+                            } else {
+                                SizeCell::Unknown
+                            }
+                        };
+                        let folders = count(DetailsColumn::Folders, Metric::Folders);
+                        let files = count(DetailsColumn::Files, Metric::Files);
+                        // Freshness is metadata for the tooltip and accessibility
+                        // tree. The glyph cache follows the displayed values only.
                         let mut hash = std::collections::hash_map::DefaultHasher::new();
-                        shape_key.hash(&mut hash); cell.hash(&mut hash); folders.hash(&mut hash); files.hash(&mut hash); shape_key = hash.finish();
-                        Some(crate::ui::folder_stats_presentation::text(cell))
-                    } else { None };
+                        shape_key.hash(&mut hash);
+                        bytes.hash(&mut hash);
+                        folders.hash(&mut hash);
+                        files.hash(&mut hash);
+                        shape_key = hash.finish();
+                        (bytes, folders, files)
+                    } else {
+                        (entry.size(), SizeCell::Unknown, SizeCell::Unknown)
+                    };
 
                     let icon_t0 = Instant::now();
                     let icon_tex = app
@@ -507,10 +520,9 @@ impl Element for DetailsBodyElement {
                         dimmed,
                         shape_key,
                         shortcut_target,
-                        size_override,
-                        folders_text,
-                        files_text,
-                        size_cached,
+                        size_bytes,
+                        folders,
+                        files,
                         icon_tex,
                         fallback_icon_path,
                     });
@@ -525,6 +537,7 @@ impl Element for DetailsBodyElement {
             let ring = rings.entry(pane_id).or_default();
             ring.ensure_capacity((visible_rows + 8).max(16));
 
+            let mut units = super::details::size::Units::default();
             let ring_sync_t0 = Instant::now();
             for b in &builds {
                 let shape_key = b.shape_key;
@@ -563,16 +576,23 @@ impl Element for DetailsBodyElement {
                         let mut meta_cols = Vec::with_capacity(5);
                         for column in DetailsColumn::DEFAULT_ORDER {
                             let text: SharedString = match column {
-                                DetailsColumn::Size => b.size_override.clone().unwrap_or_else(|| crate::ui::views::details::entry_display_size(&entry).clone()).into(),
-                                DetailsColumn::Folders => b.folders_text.clone().into(),
-                                DetailsColumn::Files => b.files_text.clone().into(),
+                                DetailsColumn::Size => {
+                                    if let Some(bytes) = b.size_bytes {
+                                        let (line, unit) = units.shape(bytes, &font, font_size, ts);
+                                        meta_cols.push(DetailsRingMeta { column, line, unit: Some(unit) });
+                                        text_shape_meta_calls += 1;
+                                    }
+                                    continue;
+                                }
+                                DetailsColumn::Folders => crate::ui::folder_stats_presentation::count(b.folders).into(),
+                                DetailsColumn::Files => crate::ui::folder_stats_presentation::count(b.files).into(),
                                 DetailsColumn::Modified => crate::ui::views::details::entry_display_date(&entry).clone().into(),
                                 DetailsColumn::Type => crate::ui::views::details::display_type(&entry).into(),
                             };
                             let run = TextRun {
                                 len: text.len(),
                                 font: font.clone(),
-                                color: if matches!(column, DetailsColumn::Size | DetailsColumn::Folders | DetailsColumn::Files) && b.size_cached { colors.muted.opacity(0.75) } else { colors.muted },
+                                color: colors.muted,
                                 background_color: None,
                                 underline: None,
                                 strikethrough: None,
@@ -582,6 +602,7 @@ impl Element for DetailsBodyElement {
                             meta_cols.push(DetailsRingMeta {
                                 column,
                                 line: ts.shape_line(text, font_size, &[run], None),
+                                unit: None,
                             });
                             text_shape_time += shape_t0.elapsed();
                             text_shape_meta_calls += 1;
@@ -1080,6 +1101,15 @@ impl Element for DetailsBodyElement {
                                                 window.paint_quad(gpui::fill(cell, accent.opacity(0.08)));
                                             }
                                         }
+                                    }
+                                    if let Some(unit) = &meta.unit {
+                                        super::details::size::paint(
+                                            &meta.line, unit,
+                                            Bounds { origin: point(col_x, text_y), size: size(px(available_width), px(row_h)) },
+                                            base_meta_color, window, cx,
+                                        );
+                                        painted_meta_cells += 1;
+                                        continue;
                                     }
                                     if meta.line.width() > px(available_width) {
                                         truncated_meta += 1;

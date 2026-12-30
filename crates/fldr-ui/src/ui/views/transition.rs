@@ -255,9 +255,15 @@ impl Element for FileViewport {
                 ..Default::default()
             }),
             |window| {
-                window.with_element_opacity(Some(sample.opacity), |window| {
-                    self.child.paint(window, cx)
-                });
+                // Content masks also govern hitboxes. Apply the same boundary to
+                // cached scene primitives replayed without rebuilding their masks.
+                if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                    window.with_paint_clip(bounds, |window| {
+                        window.with_element_opacity(Some(sample.opacity), |window| {
+                            self.child.paint(window, cx)
+                        });
+                    });
+                }
             },
         );
         if sample.active {

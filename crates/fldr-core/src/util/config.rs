@@ -77,26 +77,135 @@ fn save_custom_theme_in(directory: &std::path::Path, file_name: &str, theme: &im
     Ok(())
 }
 
-/// Read a JSON blob, falling back to `Default` if it's missing or unparseable.
+// A failed read must never be mistaken for a new installation. A stale
+// window can keep its defaults even if another window later reads successfully,
+// so a failed load protects only that file for the remainder of this process.
+static READ_ONLY: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+fn protect(path: &std::path::Path, reason: &dyn std::fmt::Display) {
+    tracing::warn!("Auto-save disabled for {} until restart: {reason}", path.display());
+    READ_ONLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_owned());
+}
+
+fn protected(path: &std::path::Path) -> bool {
+    READ_ONLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(path)
+}
+
+/// The startup warning concerns only this profile's primary configuration.
+pub fn config_autosave_paused() -> bool {
+    let directory = config_dir();
+    READ_ONLY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter().any(|path| path.parent() == Some(directory.as_path())
+            && path.extension().is_some_and(|ext| ext == "json"))
+}
+
 fn read_or_default<T: DeserializeOwned + Default>(file: &str) -> T {
     read_opt(file).unwrap_or_default()
 }
 
-/// Read an optional JSON blob — `None` if the file is missing or unparseable.
 fn read_opt<T: DeserializeOwned>(file: &str) -> Option<T> {
-    let path = config_dir().join(file);
-    let bytes = std::fs::read(&path).ok()?;
-    match serde_json::from_slice(&bytes) {
-        Ok(value) => Some(value),
-        Err(e) => {
-            tracing::warn!("failed to parse {}: {e}", path.display());
-            None
+    read_checked(&config_dir().join(file), |bytes| serde_json::from_slice(bytes))
+}
+
+fn read_checked<T>(path: &std::path::Path, parse: impl FnOnce(&[u8]) -> serde_json::Result<T>) -> Option<T> {
+    match std::fs::read(path) {
+        Ok(bytes) => match parse(&bytes) {
+            Ok(value) => Some(value),
+            Err(error) => { protect(path, &error); None }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => { protect(path, &e); None }
+    }
+}
+
+// Keep the previous validated settings document only. Do not duplicate
+// session paths, private profile records or cloud connection information.
+#[derive(Default)]
+struct SettingsFile {
+    // Exact bytes from the successful load or most recent commit. Reject a
+    // competing process's edit instead of replacing it with a stale snapshot.
+    expected: Option<Vec<u8>>,
+    damaged: bool,
+}
+
+static SETTINGS_FILES: LazyLock<Mutex<HashMap<PathBuf, SettingsFile>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn read_settings_at(path: &std::path::Path) -> Settings {
+    let mut files = SETTINGS_FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = SettingsFile::default();
+    let mut loaded = None;
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            loaded = serde_json::from_slice::<Settings>(&bytes).ok();
+            state.damaged = loaded.is_none();
+            state.expected = Some(bytes);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => protect(path, &e),
+    }
+    if loaded.is_none() {
+        loaded = read_checked(&path.with_extension("json.bak"), |b| serde_json::from_slice(b));
+        if loaded.is_some() {
+            tracing::warn!("Recovered preferences from the last valid settings backup");
+        } else if state.damaged || protected(&path.with_extension("json.bak")) {
+            protect(path, &"no valid copy of settings");
         }
     }
+    if let Some(previous) = files.get(path) {
+        if previous.expected != state.expected {
+            protect(path, &"preferences changed outside this window");
+        }
+    }
+    files.insert(path.to_owned(), state);
+    loaded.unwrap_or_default()
+}
+
+fn save_settings_at(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
+    let mut files = SETTINGS_FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if protected(path) { return Ok(()); }
+    let bytes = serde_json::to_vec_pretty(settings)?;
+    #[cfg(windows)]
+    let _guard = fldr_win_space::persistence::ConfigWriteGuard::acquire()?;
+    let current = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let state = files.entry(path.to_owned()).or_default();
+    if current != state.expected {
+        protect(path, &"preferences changed since the last load");
+        return Ok(());
+    }
+    let backup = path.with_extension("json.bak");
+    if state.damaged {
+        // Recover only if the original can be kept for manual inspection.
+        let invalid = path.with_extension("json.invalid");
+        let original = current.as_deref().expect("damaged file was read");
+        if invalid.try_exists()? {
+            if std::fs::read(&invalid)? != original {
+                protect(path, &"a different damaged document is already preserved");
+                return Ok(());
+            }
+        } else {
+            write_atomic_locked(&invalid, original)?;
+        }
+    } else if let Some(old) = current.as_deref() {
+        if old == bytes && backup.try_exists()? { return Ok(()); }
+        write_atomic_locked(&backup, old)?;
+    } else if !backup.try_exists()? {
+        write_atomic_locked(&backup, &bytes)?;
+    }
+    write_atomic_locked(path, &bytes)?;
+    state.expected = Some(bytes);
+    state.damaged = false;
+    Ok(())
 }
 
 fn write_json<T: Serialize>(file: &str, value: &T) {
     let dir = config_dir();
+    if protected(&dir.join(file)) { return; }
     match serde_json::to_vec_pretty(value) {
         Ok(json) => {
             if let Err(e) = write_atomic(&dir.join(file), &json) {
@@ -112,6 +221,10 @@ fn write_json<T: Serialize>(file: &str, value: &T) {
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     let _guard = fldr_win_space::persistence::ConfigWriteGuard::acquire()?;
+    write_atomic_locked(path, bytes)
+}
+
+fn write_atomic_locked(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("missing config directory"))?;
@@ -150,7 +263,7 @@ pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
 }
 
 pub fn load_settings() -> Settings {
-    let mut settings: Settings = read_or_default("settings.json");
+    let mut settings = read_settings_at(&config_dir().join("settings.json"));
     if !settings.toolbar_new_actions_initialized {
         let mut at = settings.toolbar_order.iter().position(|id| id == "size")
             .unwrap_or(settings.toolbar_order.len());
@@ -180,7 +293,11 @@ pub fn settings_write_ticket() -> u64 {
 
 /// A delayed geometry snapshot must never overwrite a newer settings save.
 pub fn save_settings_if_current(settings: &Settings, ticket: u64) {
-    with_current_settings_ticket(ticket, || write_json("settings.json", settings));
+    with_current_settings_ticket(ticket, || {
+        if let Err(e) = save_settings_at(&config_dir().join("settings.json"), settings) {
+            tracing::warn!("failed to save settings: {e}");
+        }
+    });
 }
 
 fn with_current_settings_ticket(ticket: u64, write: impl FnOnce()) {
@@ -256,20 +373,12 @@ pub fn load_profiles() -> ProfileManager {
     }
 
     let path = config_dir().join("profiles.json");
-    let stored = std::fs::read(&path).ok().and_then(|bytes| {
-        match serde_json::from_slice::<ProfileManager>(&bytes) {
-            Ok(profiles) => {
-                // Serde supplies missing ids. Check the stored fields so that
-                // generated ids are saved before vaults can reference them.
-                let generated_ids = serde_json::from_slice::<StoredProfileIds>(&bytes)
-                    .is_ok_and(|stored| stored.profiles.iter().any(|profile| profile.id.is_none()));
-                Some((profiles, generated_ids))
-            }
-            Err(error) => {
-                tracing::warn!("failed to parse {}: {error}", path.display());
-                None
-            }
-        }
+    let stored = read_checked(&path, |bytes| {
+        let profiles = serde_json::from_slice::<ProfileManager>(bytes)?;
+        // Serde supplies missing ids. Persist generated ids before vaults use them.
+        let generated_ids = serde_json::from_slice::<StoredProfileIds>(bytes)
+            .is_ok_and(|stored| stored.profiles.iter().any(|profile| profile.id.is_none()));
+        Ok((profiles, generated_ids))
     });
     let (mut profiles, mut migrated) = stored.unwrap_or_else(|| (ProfileManager::default(), true));
     migrated |= profiles.ensure_cloud_section();
@@ -416,6 +525,67 @@ pub fn save_cloud_remotes(remotes: &[crate::cloud::CloudRemote]) {
 #[cfg(test)]
 mod tests {
     use super::write_atomic;
+
+    #[test]
+    fn missing_settings_save_and_malformed_main_recovers_without_losing_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let mut settings = super::read_settings_at(&path);
+        assert!(!super::protected(&path));
+        settings.show_hidden = true;
+        super::save_settings_at(&path, &settings).unwrap();
+        settings.show_hidden = false;
+        super::save_settings_at(&path, &settings).unwrap();
+        super::SETTINGS_FILES.lock().unwrap().remove(&path);
+        std::fs::write(&path, "{damaged").unwrap();
+        let recovered = super::read_settings_at(&path);
+        assert!(recovered.show_hidden);
+        super::save_settings_at(&path, &recovered).unwrap();
+        assert!(super::read_settings_at(&path).show_hidden);
+        assert_eq!(std::fs::read(path.with_extension("json.invalid")).unwrap(), b"{damaged");
+    }
+
+    #[test]
+    fn damaged_config_and_competing_saves_do_not_reset_preferences() {
+        let temp = tempfile::tempdir().unwrap();
+        let broken = temp.path().join("damaged.json");
+        std::fs::write(&broken, "{").unwrap();
+        let defaults = super::read_settings_at(&broken);
+        assert!(super::protected(&broken));
+        super::save_settings_at(&broken, &defaults).unwrap();
+        assert_eq!(std::fs::read(&broken).unwrap(), b"{");
+        let profile = temp.path().join("profiles.json");
+        std::fs::write(&profile, "not-json").unwrap();
+        assert!(super::read_checked(&profile, |b| serde_json::from_slice::<super::ProfileManager>(b)).is_none());
+        assert!(super::protected(&profile));
+        let path = temp.path().join("settings.json");
+        let mut settings = super::read_settings_at(&path);
+        super::save_settings_at(&path, &settings).unwrap();
+        settings.show_hidden = !settings.show_hidden;
+        let other = serde_json::to_vec(&settings).unwrap();
+        std::fs::write(&path, &other).unwrap();
+        super::save_settings_at(&path, &defaults).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), other);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_blocks_even_delayed_geometry_save_after_unlock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let mut settings = super::Settings::default();
+        settings.show_hidden = !settings.show_hidden;
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let guard = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let stale = super::read_settings_at(&path);
+        assert!(super::protected(&path));
+        drop(guard);
+        assert_eq!(super::read_settings_at(&path).show_hidden, settings.show_hidden);
+        super::save_settings_at(&path, &stale).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
 
     #[test]
     fn delayed_settings_snapshot_cannot_overwrite_a_newer_save() {

@@ -52,7 +52,87 @@ pub(crate) enum RingAction {
     },
 }
 
+/// The watcher sees a staging file, writes, an atomic rename, and sometimes
+/// a further metadata notification per image. Coalesce only presentation of
+/// those names. Never save row indices, scroll offsets or stale metadata for
+/// replay. Reconcile the current destination once, including on cancellation.
+#[derive(Default)]
+struct Publication {
+    targets: std::collections::HashMap<PathBuf, std::collections::HashSet<std::ffi::OsString>>,
+    extension: &'static str,
+}
+
+impl Publication {
+    fn start(sources: &[PathBuf], destination: Option<&std::path::Path>, extension: &'static str) -> Self {
+        let mut batch = Self { extension, ..Default::default() };
+        // A single encoder can emit many writes to its staging file.
+        for path in sources {
+            if let (Some(parent), Some(stem)) = (destination.or_else(|| path.parent()), path.file_stem()) {
+                batch.targets.entry(parent.to_owned()).or_default().insert(stem.to_owned());
+            }
+        }
+        batch
+    }
+
+    fn holds(&self, path: &std::path::Path) -> bool {
+        let Some(stems) = path.parent().and_then(|dir| self.targets.get(dir)) else { return false };
+        if staging_name(path) { return true; }
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(std::ffi::OsStr::new(self.extension))) {
+            return false;
+        }
+        let Some(stem) = path.file_stem() else { return false };
+        if stems.contains(stem) { return true; }
+        // The no-clobber publisher may choose "name (1).jpg".
+        stem.to_str().and_then(|s| s.strip_suffix(')')).and_then(|s| s.rsplit_once(" ("))
+            .is_some_and(|(base, n)| stems.contains(std::ffi::OsStr::new(base))
+                && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    }
+}
+
+fn staging_name(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with(".fldr-convert-"))
+}
+
+impl Session {
+    pub(crate) fn publishing_to(&self, dir: &std::path::Path) -> bool {
+        self.publication.targets.contains_key(dir)
+    }
+
+    pub(crate) fn hold_output(&self, change: &fldr_model::app_state::FsChange) -> bool {
+        use fldr_model::app_state::FsChange::*;
+        match change {
+            Upsert(entry) => self.publication.holds(&entry.path()),
+            Remove(path) => staging_name(path) && self.publication.holds(path),
+            // Real user renames must still remap selection immediately.
+            Rename { from, .. } => staging_name(from) && self.publication.holds(from),
+        }
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    #[test]
+    fn batch_only_defers_conversion_names_in_actual_output_folders() {
+        let paths = [PathBuf::from("a/first.png"), PathBuf::from("b/second.png")];
+        let same = Publication::start(&paths, None, "jpg");
+        let holds = |name: &str| same.holds(std::path::Path::new(name));
+        assert!(holds("a/first.jpg") && holds("b/second (12).JPG") && holds("b/.fldr-convert-X.tmp"));
+        assert!(!holds("a/second.jpg") && !holds("a/first.png") && !holds("b/random.tmp"));
+        assert!(!holds("c/.fldr-convert-X.tmp") && !holds("b/second (text).jpg"));
+        let separate = Publication::start(&paths, Some(std::path::Path::new("out")), "jpg");
+        assert!(separate.holds(std::path::Path::new("out/second.jpg")));
+        assert!(!separate.holds(std::path::Path::new("b/second.jpg")));
+        let single = Publication::start(&paths[..1], None, "jpg");
+        assert!(single.holds(std::path::Path::new("a/.fldr-convert-X.tmp")));
+        assert!(single.holds(std::path::Path::new("a/first (1).jpg")));
+        assert!(!single.holds(std::path::Path::new("a/unrelated.jpg")));
+        assert!(!single.holds(std::path::Path::new("b/.fldr-convert-X.tmp")));
+    }
+}
+
 pub(crate) struct Session {
+    publication: Publication,
     sources: Vec<PathBuf>,
     tools: Tools,
     catalog: Vec<convert::ConversionOption>,
@@ -209,6 +289,7 @@ impl App {
         };
         let mode = if ring.open_actions { Mode::Actions } else { Mode::Convert };
         self.converter = Some(Session {
+            publication: Publication::default(),
             sources,
             tools: Tools::default(),
             catalog: Vec::new(),
@@ -323,7 +404,8 @@ impl App {
         });
     }
 
-    pub(crate) fn drain_converter(&mut self) {
+    pub(crate) fn drain_converter(&mut self) -> std::collections::HashSet<PathBuf> {
+        let mut destinations = std::collections::HashSet::new();
         let mut reload = false;
         let mut toast = None;
         let mut finished_ok = false;
@@ -420,6 +502,7 @@ impl App {
                         }
                     }
                     Event::Finished(report) => {
+                        destinations.extend(std::mem::take(&mut session.publication).targets.into_keys());
                         let outputs = report.outputs();
                         let errors = report.errors();
                         let cancelled = report.cancelled();
@@ -478,6 +561,7 @@ impl App {
         if reload {
             self.reload_ext_registry();
         }
+        destinations
     }
 
     fn install_conversion_engine(&mut self, tool: Tool) {
@@ -684,6 +768,7 @@ impl App {
         };
         session.minimized = true;
 
+        session.publication = Publication::start(&sources, settings.output_dir.as_deref(), extension);
         let count = sources.len();
         let msg = if count == 1 {
             let name = sources[0]

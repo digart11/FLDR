@@ -50,6 +50,64 @@ fn inactive_outline_color(active: Hsla) -> Hsla {
     active.opacity(0.25)
 }
 
+fn contrast_ink(color: Hsla) -> Hsla {
+    // Dark glass themes already have a light stroke. Reverse the pair when
+    // a light theme supplies a dark foreground.
+    let tone = if color.lightness >= 0.5 { gpui::black() } else { gpui::white() };
+    tone.opacity(color.alpha * 0.6)
+}
+
+// Follow the outward normal so the second line stays beside the steep
+// shoulders too. Inactive contours can run in either direction after clipping.
+fn parallel_point(
+    before: super::tab_shape::Point,
+    p: super::tab_shape::Point,
+    after: super::tab_shape::Point,
+    distance: f32,
+) -> super::tab_shape::Point {
+    let (dx, dy) = (after.0 - before.0, after.1 - before.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 0.0001 {
+        return (p.0, p.1 - distance);
+    }
+    let shift = distance.copysign(dx) / length;
+    (p.0 + dy * shift, p.1 - dx * shift)
+}
+
+fn paint_tab_edges(
+    window: &mut Window,
+    contours: impl Iterator<Item = impl Iterator<Item = super::tab_shape::Point>>,
+    color: Hsla,
+) {
+    let width = tab_outline_width(window);
+    let hairline = 1.0 / window.scale_factor();
+    let distance = (width + hairline) * 0.5;
+    let mut edge = gpui::PathBuilder::stroke(px(width));
+    let mut contrast = gpui::PathBuilder::stroke(px(hairline));
+    let at = |(x, y)| gpui::point(px(x), px(y));
+    for path in contours {
+        let mut points = path.peekable();
+        let mut previous = None;
+        while let Some(p) = points.next() {
+            let q = parallel_point(previous.unwrap_or(p), p, points.peek().copied().unwrap_or(p), distance);
+            if previous.is_none() {
+                edge.move_to(at(p));
+                contrast.move_to(at(q));
+            } else {
+                edge.line_to(at(p));
+                contrast.line_to(at(q));
+            }
+            previous = Some(p);
+        }
+    }
+    if let Ok(path) = contrast.build() {
+        window.paint_path(path, contrast_ink(color));
+    }
+    if let Ok(path) = edge.build() {
+        window.paint_path(path, color);
+    }
+}
+
 pub(crate) fn paint_inactive_tab_outlines<'a>(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -58,39 +116,24 @@ pub(crate) fn paint_inactive_tab_outlines<'a>(
 ) {
     let mut paths = paths.peekable();
     if paths.peek().is_none() { return; }
-    let mut edge = gpui::PathBuilder::stroke(px(tab_outline_width(window)));
-    let at = |&(x, y): &super::tab_shape::Point| bounds.origin + gpui::point(px(x), px(y));
-    for path in paths {
-        let mut points = path.iter();
-        if let Some(p) = points.next() { edge.move_to(at(p)); }
-        for p in points { edge.line_to(at(p)); }
-    }
-    if let Ok(path) = edge.build() {
-        window.paint_path(path, inactive_outline_color(active_color));
-    }
+    let (left, top) = (f32::from(bounds.left()), f32::from(bounds.top()));
+    let contours = paths.map(|path| path.iter().map(move |&(x, y)| (x + left, y + top)));
+    paint_tab_edges(window, contours, inactive_outline_color(active_color));
 }
 
 /// The strip and the reserved caption area meet at a physical pixel boundary.
-/// Use the same open stroke and pixel alignment on both sides of that boundary.
+/// Use the same open strokes and pixel alignment on both sides of that boundary.
 pub(crate) fn paint_tab_outline(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     active: Option<&[super::tab_shape::Point]>,
     color: Hsla,
 ) {
-    let width = tab_outline_width(window);
     let points = super::tab_shape::outline(
         bounds.left().into(), bounds.top().into(), bounds.right().into(),
-        bounds.bottom().into(), active, width * 0.5,
+        bounds.bottom().into(), active, tab_outline_width(window) * 0.5,
     );
-    let mut edge = gpui::PathBuilder::stroke(px(width));
-    edge.move_to(gpui::point(px(points[0].0), px(points[0].1)));
-    for &(x, y) in &points[1..] {
-        edge.line_to(gpui::point(px(x), px(y)));
-    }
-    if let Ok(path) = edge.build() {
-        window.paint_path(path, color);
-    }
+    paint_tab_edges(window, std::iter::once(points.into_iter()), color);
 }
 
 pub(crate) fn controls_top(row_height: Pixels, workspace_inset: Pixels, zoom: f32) -> Pixels {
@@ -379,6 +422,39 @@ mod tests {
             expected.alpha *= 0.25;
             assert_eq!(inactive_outline_color(active), expected);
             assert_eq!(active.alpha, 0.29);
+        }
+    }
+
+    #[test]
+    fn tab_outline_contrast_tracks_crest_shoulders_and_separator() {
+        use crate::ui::tab_shape::{outline, polygon, RADIUS, WIDTH};
+        for zoom in [0.75, 1., 1.25, 1.5, 2.] {
+            let shape = polygon(8. * zoom, 4. * zoom, WIDTH * zoom, 36. * zoom, RADIUS * zoom);
+            let edge = outline(0., 0., 600. * zoom, 40. * zoom, Some(&shape), 0.75 * zoom);
+            for scale in [1., 1.25, 1.5, 2.] {
+                let distance = (1.5 * zoom + 1. / scale) * 0.5;
+                for (i, &p) in edge.iter().enumerate() {
+                    let a = edge[i.saturating_sub(1)];
+                    let b = edge.get(i + 1).copied().unwrap_or(p);
+                    let q = parallel_point(a, p, b, distance);
+                    let dx = q.0 - p.0;
+                    let dy = q.1 - p.1;
+                    assert!((dx.hypot(dy) - distance).abs() < 0.0001);
+                    assert!(dy <= 0.);
+                    if i == 0 || i + 1 == edge.len() {
+                        assert_eq!(q, (p.0, p.1 - distance));
+                    } else {
+                        assert_eq!(q, parallel_point(b, p, a, distance));
+                    }
+                }
+            }
+        }
+        for fg in [gpui::white(), gpui::black()] {
+            let light = tab_outline_color(fg);
+            let second = contrast_ink(light);
+            assert!((second.lightness - light.lightness).abs() > 0.9);
+            assert!(second.alpha > 0.1 && second.alpha < 0.2);
+            assert_eq!(contrast_ink(inactive_outline_color(light)).alpha, second.alpha * 0.25);
         }
     }
 

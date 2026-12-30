@@ -128,7 +128,7 @@ fn read_small(path: &Path) -> Option<Vec<u8>> {
     (data.len() <= 64 * 1024).then_some(data)
 }
 
-fn local_drive(path: &Path) -> bool {
+pub(super) fn local_drive(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     if !path.is_absolute() {
         return false;

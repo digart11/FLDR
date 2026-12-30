@@ -74,7 +74,13 @@ fn load_mesh(path: &Path, ext: &str) -> Result<Mesh, String> {
     if size > MAX_MODEL_BYTES {
         return Err("Model is too large to preview".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| {
+        file.take(MAX_MODEL_BYTES + 1).read_to_end(&mut bytes)
+    }).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_MODEL_BYTES {
+        return Err("Model is too large to preview".into());
+    }
     let mesh = match ext {
         "glb" => parse_glb(&bytes)?,
         "gltf" => {
@@ -130,19 +136,19 @@ fn parse_gltf(
     {
         return Err("Draco-compressed glTF is not supported".into());
     }
-    let buffers: Vec<Vec<u8>> = json["buffers"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .map(|buffer| match buffer["uri"].as_str() {
-                    None => glb_bin.map(<[u8]>::to_vec).unwrap_or_default(),
-                    Some(uri) => load_uri(uri, dir).unwrap_or_default(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut buffers = Vec::new();
+    let mut remaining = MAX_MODEL_BYTES;
+    for buffer in json["buffers"].as_array().into_iter().flatten() {
+        if buffers.len() >= 4096 { return Err("Too many model buffers".into()); }
+        let data = match buffer["uri"].as_str() {
+            None => glb_bin.filter(|b| b.len() as u64 <= remaining).map(<[u8]>::to_vec),
+            Some(uri) => load_uri(uri, dir, remaining),
+        }.ok_or("Missing, unsafe or oversized model buffer")?;
+        remaining = remaining.checked_sub(data.len() as u64).ok_or("Oversized model buffers")?;
+        buffers.push(data);
+    }
     let mut mesh = Mesh::default();
-    let add_mesh = |index: usize, matrix: &[f32; 16], mesh: &mut Mesh| {
+    let add_mesh = |index: usize, matrix: &[f32; 16], mesh: &mut Mesh| -> Result<(), String> {
         for primitive in json["meshes"][index]["primitives"]
             .as_array()
             .into_iter()
@@ -160,6 +166,12 @@ fn parse_gltf(
                 None => Some((0..points.len() as u32).collect()),
             };
             let Some(indices) = indices else { continue };
+            let triangles = if mode == 4 { indices.len() / 3 } else { indices.len().saturating_sub(2) };
+            if mesh.positions.len() + points.len() > 2_000_000
+                || mesh.triangles.len() + triangles > 4_000_000
+                || indices.iter().any(|&i| i as usize >= points.len()) {
+                return Err("Invalid or oversized model geometry".into());
+            }
             let base = mesh.positions.len() as u32;
             mesh.positions
                 .extend(points.iter().map(|p| transform(matrix, *p)));
@@ -181,19 +193,25 @@ fn parse_gltf(
                 _ => {}
             }
         }
+        Ok(())
     };
-    let roots: Vec<usize> = json["scenes"][json["scene"].as_u64().unwrap_or(0) as usize]["nodes"]
+    let root_nodes = &json["scenes"][json["scene"].as_u64().unwrap_or(0) as usize]["nodes"];
+    if root_nodes.as_array().is_some_and(|nodes| nodes.len() > 10_000) {
+        return Err("Too many model nodes".into());
+    }
+    let roots: Vec<usize> = root_nodes
         .as_array()
         .map(|nodes| nodes.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect())
         .unwrap_or_default();
     if roots.is_empty() {
         let count = json["meshes"].as_array().map_or(0, Vec::len);
         for index in 0..count {
-            add_mesh(index, &IDENTITY, &mut mesh);
+            add_mesh(index, &IDENTITY, &mut mesh)?;
         }
     } else {
         let mut stack: Vec<(usize, [f32; 16], u32)> =
             roots.into_iter().map(|n| (n, IDENTITY, 0)).collect();
+        let mut node_count = stack.len();
         while let Some((node_index, parent, depth)) = stack.pop() {
             let node = &json["nodes"][node_index];
             if depth > 64 || node.is_null() {
@@ -201,10 +219,12 @@ fn parse_gltf(
             }
             let world = multiply(&parent, &node_matrix(node));
             if let Some(index) = node["mesh"].as_u64() {
-                add_mesh(index as usize, &world, &mut mesh);
+                add_mesh(index as usize, &world, &mut mesh)?;
             }
             for child in node["children"].as_array().into_iter().flatten() {
                 if let Some(child) = child.as_u64() {
+                    node_count += 1;
+                    if node_count > 10_000 { return Err("Too many model nodes".into()); }
                     stack.push((child as usize, world, depth + 1));
                 }
             }
@@ -213,15 +233,49 @@ fn parse_gltf(
     Ok(mesh)
 }
 
-fn load_uri(uri: &str, dir: Option<&Path>) -> Option<Vec<u8>> {
+fn load_uri(uri: &str, dir: Option<&Path>, budget: u64) -> Option<Vec<u8>> {
     if let Some(rest) = uri.strip_prefix("data:") {
         let (_, data) = rest.split_once(";base64,")?;
+        if data.len() as u64 > budget.div_ceil(3) * 4 { return None; }
         return decode_base64(data);
     }
-    if uri.contains("..") || uri.contains(':') {
+    let relative = Path::new(uri);
+    if uri.contains([':', '\\']) || relative.components().any(|c| {
+        !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)
+    }) {
         return None;
     }
-    std::fs::read(dir?.join(uri)).ok()
+    let root = dir?.canonicalize().ok()?;
+    let mut target = root.clone();
+    for part in relative.components() {
+        target.push(part);
+        let meta = target.symlink_metadata().ok()?;
+        if meta.is_symlink() { return None; }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if fldr_win_space::directory::skip_statistics_entry(meta.file_attributes()) { return None; }
+        }
+    }
+    let path = target.canonicalize().ok()?;
+    if !path.starts_with(root) || crate::vault::is_private_path(&path) { return None; }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > budget { return None; }
+    let mut bytes = Vec::new();
+    file.take(budget + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= budget).then_some(bytes)
+}
+
+#[test]
+fn model_buffers_stay_within_their_directory_and_byte_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("geometry.bin"), b"mesh").unwrap();
+    let load = |uri, limit| load_uri(uri, Some(dir.path()), limit);
+    assert_eq!(load("geometry.bin", 4).unwrap(), b"mesh");
+    assert!(load("geometry.bin", 3).is_none());
+    assert!(load("../geometry.bin", 4).is_none());
+    assert!(load("https://example.org/geometry.bin", 4).is_none());
 }
 
 fn accessor_view<'a>(
@@ -232,8 +286,8 @@ fn accessor_view<'a>(
     let acc = &json["accessors"][accessor];
     let view = &json["bufferViews"][acc["bufferView"].as_u64()? as usize];
     let buffer = buffers.get(view["buffer"].as_u64()? as usize)?;
-    let start = view["byteOffset"].as_u64().unwrap_or(0) as usize
-        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let start = (view["byteOffset"].as_u64().unwrap_or(0) as usize)
+        .checked_add(acc["byteOffset"].as_u64().unwrap_or(0) as usize)?;
     let stride = view["byteStride"].as_u64().unwrap_or(0) as usize;
     let count = acc["count"].as_u64()? as usize;
     let component = acc["componentType"].as_u64()?;
@@ -246,6 +300,7 @@ fn read_vec3(json: &serde_json::Value, buffers: &[Vec<u8>], accessor: usize) -> 
         return None;
     }
     let stride = if stride == 0 { 12 } else { stride };
+    if count > 2_000_000 || stride < 12 || count.saturating_sub(1).checked_mul(stride)? > data.len() { return None; }
     (0..count)
         .map(|i| {
             let at = i * stride;
@@ -264,6 +319,7 @@ fn read_indices(json: &serde_json::Value, buffers: &[Vec<u8>], accessor: usize) 
         _ => return None,
     };
     let stride = if stride == 0 { width } else { stride };
+    if count > 12_000_000 || stride < width || count.saturating_sub(1).checked_mul(stride)? > data.len() { return None; }
     (0..count)
         .map(|i| {
             let at = i * stride;
@@ -488,12 +544,17 @@ impl FbxReader<'_> {
             .get(at + 13..at + 13 + compressed)
             .ok_or("Truncated FBX array")?;
         let width = if matches!(kind, b'd' | b'l') { 8 } else { 4 };
+        let expected = len.checked_mul(width).ok_or("Invalid FBX array length")?;
+        if expected > 32 * 1024 * 1024 || encoding > 1 || (encoding == 0 && expected != raw.len()) {
+            return Err("Invalid or oversized FBX array".into());
+        }
         let data = if encoding == 1 {
-            let mut out = Vec::with_capacity(len * width);
+            let mut out = Vec::with_capacity(expected);
             flate2::read::ZlibDecoder::new(raw)
-                .take((len * width) as u64)
+                .take(expected as u64 + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| e.to_string())?;
+            if out.len() != expected { return Err("Invalid FBX array size".into()); }
             out
         } else {
             raw.to_vec()

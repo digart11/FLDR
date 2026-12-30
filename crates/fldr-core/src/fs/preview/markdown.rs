@@ -4,6 +4,21 @@ use fldr_model::preview_cache::{MarkdownBlock, MdSpan, PreviewResult};
 
 use super::text::highlight_code;
 
+/// Only explicit user clicks on ordinary web links may leave a preview.
+/// Validate the original spelling too, since URL parsers may repair input
+/// which a platform launcher would interpret differently.
+pub fn web_link(raw: &str) -> bool {
+    if raw.contains('\\') || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some((scheme, rest)) = raw.split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty() && !host.contains('@') && url::Url::parse(raw).is_ok_and(|u| u.has_host())
+}
+
 pub(super) fn is_markdown_ext(ext: &str) -> bool {
     matches!(ext, "md" | "markdown" | "mdown" | "mkd")
 }
@@ -48,8 +63,8 @@ pub(super) async fn preview_markdown(path: &Path) -> PreviewResult {
     if bytes.len() > super::MAX_TEXT_BYTES {
         return PreviewResult::Binary { size: meta.len() };
     }
-    match String::from_utf8(bytes) {
-        Ok(source) => {
+    match super::encoding::decode_text(&bytes, false) {
+        Some((source, _)) => {
             let base_uri = path.parent().map_or_else(
                 || "file://".to_string(),
                 |parent| format!("file://{}/", parent.display()),
@@ -61,7 +76,7 @@ pub(super) async fn preview_markdown(path: &Path) -> PreviewResult {
                 base_uri,
             }
         }
-        Err(_) => PreviewResult::Binary { size: meta.len() },
+        None => PreviewResult::Binary { size: meta.len() },
     }
 }
 
@@ -224,6 +239,17 @@ pub(crate) fn parse_markdown(source: &str) -> Vec<MarkdownBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_links_require_an_explicit_web_origin() {
+        assert!(web_link("https://example.org/docs?q=a%20b"));
+        assert!(web_link("HTTP://localhost:8080/"));
+        for blocked in ["", "file:///sample", "data:text/plain,x", "custom:open",
+            "https:///path", "https://", "https://a@b/", "https://a\\b", "http://a\n",
+            "https://a b/", "/docs", "//example.org"] {
+            assert!(!web_link(blocked), "{blocked:?}");
+        }
+    }
 
     #[tokio::test]
     async fn test_preview_markdown_regular_file() {

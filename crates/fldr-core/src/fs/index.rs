@@ -125,6 +125,8 @@ fn index_tree(
         if depth >= max_depth || seen.len() >= limit {
             continue;
         }
+        #[cfg(windows)]
+        if crate::search::native::covers(&directory) { continue; }
         if super::scan_policy::is_scan_excluded(&directory) || super::preview::is_cloud_placeholder(&directory) { continue; }
         let Ok(children) = std::fs::read_dir(&directory) else {
             continue;
@@ -160,7 +162,11 @@ fn index_files(
         .max_depth(max_depth)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| !super::scan_policy::is_scan_excluded(e.path()) && !super::preview::is_cloud_placeholder(e.path()) && (e.depth() == 0 || !is_hidden(e.path())))
+        .filter_entry(|e| {
+            #[cfg(windows)]
+            if e.file_type().is_dir() && crate::search::native::covers(e.path()) { return false; }
+            !super::scan_policy::is_scan_excluded(e.path()) && !super::preview::is_cloud_placeholder(e.path()) && (e.depth() == 0 || !is_hidden(e.path()))
+        })
         .flatten()
     {
         if entry.depth() == 0 || entry.file_type().is_dir() {
@@ -204,7 +210,7 @@ fn inject_known_folder(
         return;
     }
     // Match against the home-relative path when possible: the constant
-    // "C:\Users\name\" prefix only adds spurious match material. Home itself
+    // "C:\Users\example\" prefix only adds spurious match material. Home itself
     // would strip to "", so it keeps its absolute form.
     let rel = path.strip_prefix(home).unwrap_or(&path);
     let display = if rel.as_os_str().is_empty() {

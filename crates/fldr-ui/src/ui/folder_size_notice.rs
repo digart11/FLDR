@@ -13,11 +13,16 @@ impl App {
         let mut surface = colors.surface;
         surface.alpha = if glass { 0.90 } else { 1.0 };
         let running = !job.report.done;
-        let text = rust_i18n::t!(job.message_key(),
+        let mut text = rust_i18n::t!(job.message_key(),
             size = fldr_core::util::display::format_size(job.report.bytes), files = job.report.files,
             errors = job.report.errors, skipped = job.report.skipped).into_owned();
         let scope = job.paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
         let tooltip = format!("{text}\n{scope}{}", job.report.first_error.as_ref().map_or(String::new(), |error| format!("\n{error}")));
+        if job.message_key() == "size_unavailable" {
+            if let Some(reason) = &job.report.first_error {
+                text.push_str(&format!(" — {reason}"));
+            }
+        }
         let close = cx.entity();
         let generation = job.generation;
         let bottom = if self.state.tab_states.get(&pane).is_some_and(|tab| tab.search.active) { 88. } else { 48. };

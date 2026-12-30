@@ -204,17 +204,16 @@ fn handle(
             if crate::vault::live::is_private(&new) { return Ok(()); }
             let old_key = path_key(&old);
             let new_key = path_key(&new);
-            // The path itself (a tagged file, or the moved directory if it was tagged).
+            // One statement moves both the exact path and literal descendants.
+            // A duplicate (path, tag_id) represents the same association. Merge
+            // it instead of leaving the original row attached to a reused name.
             conn.execute(
-                "UPDATE OR IGNORE file_tags SET path = ?2 WHERE path = ?1",
-                params![old_key, new_key],
-            )?;
-            // Tagged descendants when a directory subtree is moved.
-            conn.execute(
-                "UPDATE OR IGNORE file_tags
+                "UPDATE OR REPLACE file_tags
                  SET path = ?2 || substr(path, length(?1) + 1)
-                 WHERE path LIKE ?1 || '/%'",
-                params![old_key, new_key],
+                 WHERE path = ?1
+                    OR (substr(path, 1, length(?1)) = ?1
+                        AND substr(path, length(?1) + 1, 1) IN ('/', ?3))",
+                params![old_key, new_key, std::path::MAIN_SEPARATOR_STR],
             )?;
         }
         TagDbCmd::ForgetSubtree(path) => {
@@ -317,6 +316,29 @@ fn path_key(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_merges_existing_tags_and_moves_only_literal_descendants() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let (tx, _) = flume::unbounded();
+        conn.execute("INSERT INTO tags VALUES (1,'a',1,2,3,NULL),(2,'b',1,2,3,NULL)", []).unwrap();
+        let old = PathBuf::from("folder_%Ω");
+        let new = PathBuf::from("new");
+        let old_child = old.join("子.txt");
+        let child = new.join("子.txt");
+        let adjacent = PathBuf::from("folder_%Ω2").join("子.txt");
+        let wildcard = PathBuf::from("folderXYΩ").join("子.txt");
+        for path in [&old, &new, &old_child, &child, &adjacent, &wildcard] {
+            conn.execute("INSERT INTO file_tags VALUES (?1,1)", [path_key(path)]).unwrap();
+        }
+        conn.execute("INSERT INTO file_tags VALUES (?1,2)", [path_key(&old_child)]).unwrap();
+        handle(&conn, TagDbCmd::RenamePath { old: old.clone(), new: new.clone() }, &tx).unwrap();
+        for (path, expected) in [(&old, 0), (&old_child, 0), (&new, 1), (&child, 2), (&adjacent, 1), (&wildcard, 1)] {
+            let count: i64 = conn.query_row("SELECT count(*) FROM file_tags WHERE path = ?1",
+                [path_key(path)], |row| row.get(0)).unwrap();
+            assert_eq!(count, expected, "{path:?}");
+        }
+    }
 
     #[test]
     fn create_from_picker_assigns_the_captured_targets_and_reuses_global_definitions() {

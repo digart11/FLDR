@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.6.0]
+
+### Quick Search and indexing
+
+- Search file and folder names or paths in **Go To** with Ctrl+K. Switch between nearby and broader results with Ctrl+Space. Press Ctrl+R to show a match in its folder.
+- Save an optional search index for selected folders or entire drives. FLDR reuses the index after a restart and updates affected locations when files change.
+- Keep valid matches available after an interrupted update. FLDR reports incomplete coverage and retries affected locations. Each indexed root supports up to 500,000 directories, including the root.
+
+### Folder sizes and performance
+
+- Show available totals together for visible folders in Details. Reuse earlier calculations and update affected branches after copies, moves and deletions.
+- Choose automatic calculations by storage type or calculate a folder on demand. Both options work independently of persistent indexing.
+- Align values in the Size column and explain partial or older totals in tooltips. Skip recursive links and avoid downloading online-only files to calculate sizes.
+- Pause automatic folder calculations when minimized. Eco Mode limits background work and releases inactive image and listing caches. FLDR skips unnecessary writes to unchanged index records.
+
+### Android and Quick View
+
+- Navigate Android folders in Details and Grid with the keyboard. Keep the selection through refreshes and scroll the focused item into view.
+- Press Space to preview a supported photo and use the arrow keys to browse nearby images. Quick View takes priority over queued thumbnails.
+- Fixed a crash when closing or replacing a preview. Improved reconnect handling and verification after device deletion. Device deletion remains permanent.
+
+### Navigation and reliability
+
+- Open **This PC** with the new-tab button or Ctrl+T. Restored sessions and explicitly requested paths keep their destinations. The tab strip shows the number of open tabs.
+- Keep the listing steady when opening large folders and converting images. Preserve the selection and scroll position as files arrive.
+- Improved settings recovery, Flat View sorting, text encoding detection and handling of online-only files. Added safeguards for previews, archives and external helpers.
+- Updated the bundled SQLite database engine to 3.54.1.
+
 ## [1.5.0]
 
 ### Tabs and navigation

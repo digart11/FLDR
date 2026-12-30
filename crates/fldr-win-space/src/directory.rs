@@ -41,6 +41,26 @@ pub fn is_cloud_placeholder(path: &Path) -> bool {
     ok == 0 || is_cloud_reparse_tag(info.ReparseTag)
 }
 
+// Directory enumeration can retain the previous EOF under a second hard link.
+// Open only for attributes, never follow a reparse point or recall an offline file.
+pub fn link_metadata(path: &Path) -> Option<(u64, u32, u64)> {
+    let path = wide(path);
+    let attributes = unsafe { GetFileAttributesW(path.as_ptr()) };
+    if attributes == INVALID_FILE_ATTRIBUTES || attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+        || skip_statistics_entry(attributes) { return None; }
+    let handle = unsafe { CreateFileW(path.as_ptr(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, 0) };
+    if handle == INVALID_HANDLE_VALUE { return None; }
+    let handle = OwnedHandle(handle);
+    let mut meta: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle.0, &mut meta) } == 0
+        || skip_statistics_entry(meta.dwFileAttributes)
+        || meta.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { return None; }
+    Some(((u64::from(meta.nFileIndexHigh)<<32) | u64::from(meta.nFileIndexLow),
+          meta.nNumberOfLinks, (u64::from(meta.nFileSizeHigh)<<32) | u64::from(meta.nFileSizeLow)))
+}
+
 #[derive(Debug)]
 pub struct DirectoryEntry {
     pub name: std::ffi::OsString,
@@ -99,6 +119,26 @@ pub fn skip_statistics_entry(attributes: u32) -> bool {
     attributes & 0x400 != 0 || attributes_require_hydration(attributes)
 }
 
+/// Only the modern Cloud Files tag family describes non-redirecting
+/// placeholders whose local directory records we can use for size metadata.
+/// A pinned item may still require recall. Never infer locality from PINNED.
+pub fn local_cloud_record(attributes: u32, tag: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && tag & !0x0000_f000 == 0x9000_001a
+        && !attributes_require_hydration(attributes)
+}
+
+/// Check the listing, not just the handle. RECALL_ON_OPEN is returned only
+/// by directory enumeration and can disappear from handle attributes.
+pub fn local_cloud_directory(path: &Path) -> bool {
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    let found = unsafe { FindFirstFileW(wide(path).as_ptr(), &mut data) };
+    if found == INVALID_HANDLE_VALUE { return false; }
+    unsafe { FindClose(found); }
+    data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
+        && local_cloud_record(data.dwFileAttributes, data.dwReserved0)
+}
+
 pub enum StatisticsItem {
     Entry(DirectoryEntry),
     Files { files: u64, bytes: u64 },
@@ -123,10 +163,21 @@ impl StatisticsCursor {
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_checked(path, false)
+    }
+
+    /// Only folder totals may use locally enumerable cloud directories.
+    /// Catalog, search, previews and cleanup keep their stricter policies.
+    pub fn open_for_sizes(path: &Path) -> io::Result<Self> {
+        Self::open_checked(path, true)
+    }
+
+    fn open_checked(path: &Path, sizes: bool) -> io::Result<Self> {
+        let no_recall = if sizes { FILE_FLAG_OPEN_NO_RECALL } else { 0 };
         let handle = unsafe { CreateFileW(wide(path).as_ptr(),
             FILE_LIST_DIRECTORY | 0x0010_0000,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null(), OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0) };
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | no_recall, 0) };
         if handle == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
         let handle = OwnedHandle(handle);
         // A junction opened with OPEN_REPARSE_POINT can enumerate as empty,
@@ -138,7 +189,10 @@ impl StatisticsCursor {
             (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), std::mem::size_of_val(&tag) as u32) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if skip_statistics_entry(tag.FileAttributes) {
+        if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+            || (skip_statistics_entry(tag.FileAttributes)
+                && !(sizes && local_cloud_record(tag.FileAttributes, tag.ReparseTag)))
+        {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Directory became a reparse/offline entry"));
         }
         Ok(Self { handle, first: true, done: false, entries: std::collections::VecDeque::new() })
@@ -903,6 +957,23 @@ mod tests {
             assert!(parse_notifications(&notification(3, path), root, &mut None).is_err(), "{path}");
         }
     }
+    #[test]
+    fn folder_size_cloud_metadata_never_admits_links_or_recall() {
+        for slot in 0..16 {
+            let tag = 0x9000_001a | slot << 12;
+            assert!(local_cloud_record(0x80431, tag));
+            assert!(local_cloud_record(0x420, tag));
+            for flag in [0x1000, 0x40000, 0x400000] {
+                assert!(!local_cloud_record(0x80431 | flag, tag));
+            }
+        }
+        for tag in [0, 0xa000_0003, 0xa000_000c, 0x8000_0021, 0x9000_001b] {
+            assert!(!local_cloud_record(0x80431, tag));
+        }
+        assert!(!local_cloud_record(0x10, 0x9000_f01a));
+        assert!(skip_statistics_entry(0x80431));
+    }
+
     #[test]
     fn guard_checks_offline_and_recall_flags_only() {
         for flag in [0x1000, 0x40000, 0x400000] {

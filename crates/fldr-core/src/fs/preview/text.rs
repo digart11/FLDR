@@ -42,11 +42,11 @@ pub(super) async fn preview_text(path: &Path, ext: &str) -> PreviewResult {
     if bytes.len() > super::MAX_TEXT_BYTES {
         return PreviewResult::Binary { size: meta.len() };
     }
-    if let Ok(text) = String::from_utf8(bytes) {
+    if let Some((text, encoding)) = super::encoding::decode_text(&bytes, false) {
         let ext = ext.to_owned();
         tokio::task::spawn_blocking(move || {
             let lines = highlight_text(&text, &ext);
-            PreviewResult::Text { lines, text }
+            PreviewResult::Text { lines, text, encoding }
         })
         .await
         .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
@@ -107,6 +107,18 @@ mod tests {
             PreviewResult::Text { text, .. } => assert_eq!(text, "hello world"),
             other => panic!("Expected text preview, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn utf16_preview_identifies_transcoding_without_rewriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("example.txt");
+        let bytes: Vec<_> = "\u{feff}Café / 東京".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        let PreviewResult::Text { text, encoding, .. } = preview_text(&path, "txt").await else { panic!() };
+        assert_eq!(text, "Café / 東京");
+        assert_eq!(encoding, "UTF-16 BE");
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[cfg(unix)]

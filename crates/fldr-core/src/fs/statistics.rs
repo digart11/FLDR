@@ -43,6 +43,13 @@ pub(super) struct Index {
     recent: VecDeque<PathBuf>,
 }
 
+#[cfg(all(windows, test))]
+pub(super) fn test_index(roots: &[PathBuf]) -> Reuse {
+    let mut index = Index::new(BUDGET);
+    index.scopes = roots.iter().map(|p| key(p)).collect();
+    Reuse { index: Arc::new(Mutex::new(index)), eco_background: false }
+}
+
 impl Index {
     fn new(limit: usize) -> Self {
         Self {
@@ -158,7 +165,7 @@ impl Index {
         }
         let entry = self.entries.get_mut(&key(path))?;
         if entry.automatic != automatic
-            || StatisticsCursor::open(path).ok()?.identity()? != entry.identity
+            || StatisticsCursor::open_for_sizes(path).ok()?.identity()? != entry.identity
         {
             return None;
         }
@@ -215,7 +222,7 @@ pub fn accessible(path: &Path) -> bool {
         return false;
     }
     #[cfg(windows)]
-    if StatisticsCursor::open(path).is_err() {
+    if StatisticsCursor::open_for_sizes(path).is_err() {
         return false;
     }
     #[cfg(not(windows))]
@@ -241,7 +248,7 @@ struct Listener {
     visible: Mutex<HashSet<PathBuf>>,
 }
 enum Command {
-    Run(Request),
+    Run(Request, bool),
     Changed,
     Invalidate(Option<PathBuf>),
     Paths(Vec<(PathBuf, bool)>),
@@ -336,10 +343,16 @@ impl Coordinator {
         Self { owner, listener }
     }
     pub fn submit(&self, request: Request) {
+        self.submit_with_activity(request, false);
+    }
+
+    /// Capture this window's scheduling policy for the batch. A background
+    /// window must never change another window's worker budget.
+    pub fn submit_with_activity(&self, request: Request, eco_background: bool) {
         if !request.automatic {
             self.owner.0.cancel_auto();
         }
-        if let Err(flume::SendError(Command::Run(r))) = self.owner.0.tx.send(Command::Run(request))
+        if let Err(flume::SendError(Command::Run(r, _))) = self.owner.0.tx.send(Command::Run(request, eco_background))
         {
             (r.progress)(SizeReport {
                 done: true,
@@ -444,8 +457,8 @@ impl Worker {
             };
             for msg in command.into_iter().chain(rx.try_iter()).take(1024) {
                 match msg {
-                    Command::Run(job) if job.automatic => jobs.push_back(job),
-                    Command::Run(job) => jobs.push_front(job),
+                    Command::Run(job, eco) if job.automatic => jobs.push_back((job, eco)),
+                    Command::Run(job, _) => jobs.push_front((job, false)),
                     Command::Lookup(paths, reply) => {
                         self.drain();
                         let mut hits = Vec::new();
@@ -485,8 +498,8 @@ impl Worker {
                 return;
             }
             self.drain();
-            if let Some(job) = jobs.pop_front() {
-                self.execute(job);
+            if let Some((job, eco_background)) = jobs.pop_front() {
+                self.execute(job, eco_background);
             }
             let visible: HashSet<_> = self
                 .shared
@@ -647,7 +660,7 @@ impl Worker {
         }
     }
 
-    fn execute(&mut self, job: Request) {
+    fn execute(&mut self, job: Request, eco_background: bool) {
         *self.shared.running.lock().unwrap() = Some((job.automatic, job.cancel.clone()));
         if self.shared.stop.load(Ordering::Acquire) {
             job.cancel.store(true, Ordering::Relaxed);
@@ -718,13 +731,23 @@ impl Worker {
         self.index.lock().unwrap().reserve_metadata();
         let reuse = Reuse {
             index: self.index.clone(),
+            eco_background,
         };
         let progress = |r: SizeReport| {
             if !r.done {
                 (job.progress)(r)
             }
         };
-        let result = |s: DirectoryStats| (job.result)(s);
+        // The coordinator retains reusable descendants. Avoid copying every
+        // deep directory into the UI mailbox on a drive-root calculation.
+        let viewport_depth = job.automatic.then(|| {
+            job.directories.iter().map(|p| p.components().count()).max().unwrap_or(0) + 1
+        });
+        let result = |s: DirectoryStats| {
+            if viewport_depth.is_none_or(|max| s.path.components().count() <= max) {
+                (job.result)(s)
+            }
+        };
         let report = if job.automatic {
             calculate_automatic(
                 job.paths,

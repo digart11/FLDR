@@ -339,9 +339,9 @@ impl App {
                                         settings.detail_separator_strength.clamp(0., 1.);
                                     let rule = || div().h_full().w(px(1.)).bg(separator);
                                     d.when(settings.detail_column_separators, |d| d.child(rule()))
-                                        .child(div().text_size(a.file_text(false)).truncate().w(px(74.)).child(
-                                            e.bytes.map(format_size).unwrap_or_else(|| "—".into()),
-                                        ))
+                                        .child(crate::ui::views::details::size_column(
+                                            e.bytes, a.file_text(false), if selected { ink } else { muted },
+                                        ).w(px(80. * settings.global_zoom)))
                                         .when(width > 420., |d| {
                                             d.child(
                                                 div()

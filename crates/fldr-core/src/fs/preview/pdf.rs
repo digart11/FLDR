@@ -18,8 +18,10 @@ pub fn preview_pdf_public(path: &Path) -> PreviewResult {
         }
         let edge = MAX_PDF_PREVIEW_EDGE.parse().unwrap_or(1024);
         if let Ok(png) = fldr_win_space::pdf::render_first_page_png(path, edge) {
-            if let Ok(img) = image::load_from_memory(&png) {
-                let rgba = img.to_rgba8();
+            let mut reader = image::ImageReader::new(std::io::Cursor::new(png));
+            reader.set_format(image::ImageFormat::Png);
+            if let Ok(img) = super::thumbnail::decode_raster(reader, false) {
+                let rgba = img.into_rgba8();
                 let (width, height) = rgba.dimensions();
                 return PreviewResult::Pdf {
                     rgba: rgba.into_raw(),
@@ -29,7 +31,10 @@ pub fn preview_pdf_public(path: &Path) -> PreviewResult {
             }
         }
     }
-    preview_pdf(path, Path::new("pdftoppm"))
+    match crate::ext::registry::binary_path("pdftoppm") {
+        Some(tool) => preview_pdf(path, &tool),
+        None => PreviewResult::Error("PDF preview unavailable: pdftoppm not found".into()),
+    }
 }
 
 pub fn preview_pdf_with_pdftoppm(path: &Path, pdftoppm: &Path) -> PreviewResult {
@@ -37,8 +42,8 @@ pub fn preview_pdf_with_pdftoppm(path: &Path, pdftoppm: &Path) -> PreviewResult 
 }
 
 fn preview_pdf(path: &Path, pdftoppm: &Path) -> PreviewResult {
-    if super::is_cloud_placeholder(path) {
-        return super::offline_preview();
+    if !pdftoppm.is_absolute() || !super::helper_input(path) {
+        return PreviewResult::Error("PDF helper unavailable for this location".into());
     }
     let output_prefix =
         std::env::temp_dir().join(format!("fldr-pdf-preview-{}", uuid::Uuid::new_v4()));
@@ -61,19 +66,18 @@ fn preview_pdf(path: &Path, pdftoppm: &Path) -> PreviewResult {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let output = match cmd.output() {
+    let output = match super::run_file_helper(&mut cmd) {
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return PreviewResult::Error("PDF preview unavailable: pdftoppm not found".to_string());
         }
         Err(e) => return PreviewResult::Error(format!("Could not start pdftoppm: {e}")),
     };
-    if !output.status.success() {
+    if !output.success() {
         let _ = std::fs::remove_file(&png_path);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return PreviewResult::Error(format!("Could not render PDF: {}", stderr.trim()));
+        return PreviewResult::Error(format!("Could not render PDF ({output})"));
     }
-    let img = match image::open(&png_path) {
+    let img = match super::helper_image(&png_path) {
         Ok(img) => img,
         Err(e) => {
             let _ = std::fs::remove_file(&png_path);
@@ -81,7 +85,7 @@ fn preview_pdf(path: &Path, pdftoppm: &Path) -> PreviewResult {
         }
     };
     let _ = std::fs::remove_file(&png_path);
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (width, height) = rgba.dimensions();
     PreviewResult::Pdf {
         rgba: rgba.into_raw(),

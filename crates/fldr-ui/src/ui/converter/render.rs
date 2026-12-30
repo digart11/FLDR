@@ -1544,7 +1544,7 @@ impl App {
                             move |app| {
                                 let url = url.clone();
                                 app.rt.spawn_blocking(move || {
-                                    let _ = open::that(url);
+                                    if fldr_core::fs::preview::web_link(&url) { let _ = open::that(url); }
                                 });
                             },
                         ));
@@ -1558,7 +1558,7 @@ impl App {
                     cx,
                     move |app| {
                         app.rt.spawn_blocking(move || {
-                            let _ = open::that(url);
+                            if fldr_core::fs::preview::web_link(&url) { let _ = open::that(url); }
                         });
                     },
                 ));

@@ -641,7 +641,16 @@ pub fn sort_entries_with_sizes(
             SortColumn::Extension => a.extension().cmp(&b.extension()),
         }
         .then_with(|| natural_cmp(&a.name, &b.name))
-        .then_with(|| a.name.cmp(&b.name));
+        .then_with(|| a.name.cmp(&b.name))
+        // Flat View can receive the same basename from several directories in
+        // arbitrary worker order. Avoid rebuilding ordinary paths in the sort.
+        .then_with(|| match (a.ordinary_child(), b.ordinary_child()) {
+            (Some((left, _)), Some((right, _))) => left.cmp(right),
+            _ => {
+                let (left, right) = (a.path(), b.path());
+                left.parent().cmp(&right.parent()).then_with(|| left.cmp(&right))
+            }
+        });
 
         if *dir == SortDir::Desc {
             ord.reverse()
@@ -770,6 +779,28 @@ mod tests {
         );
         assert_eq!(natural_cmp("Straße2", "STRASSE2"), Equal);
         assert_eq!(natural_cmp("Σ1", "ς1"), Equal);
+    }
+
+    #[test]
+    fn flat_view_equal_names_sort_by_parent_independent_of_arrival_order() {
+        let row = |parent: &str| FileEntry::from_directory_child(
+            std::ffi::OsStr::new("same.ext"),
+            fldr_model::file_entry::EntryDirectory::new(parent.into()),
+            FileKind::File, Some(7), None, false,
+        );
+        for col in [SortColumn::Name, SortColumn::Extension, SortColumn::Size,
+                    SortColumn::Modified, SortColumn::Kind, SortColumn::Files, SortColumn::Folders] {
+            let mut rows = vec![row("z"), row("a"), row("b")];
+            let order = |rows: &[FileEntry]| rows.iter().map(|e| e.path().parent().unwrap().to_owned()).collect::<Vec<_>>();
+            let expected = ["a", "b", "z"].map(PathBuf::from);
+            sort_entries(&mut rows, &col, &SortDir::Asc, true);
+            assert_eq!(order(&rows), expected);
+            rows.rotate_left(1);
+            sort_entries(&mut rows, &col, &SortDir::Asc, true);
+            assert_eq!(order(&rows), expected);
+            sort_entries(&mut rows, &col, &SortDir::Desc, true);
+            assert_eq!(order(&rows), ["z", "b", "a"].map(PathBuf::from));
+        }
     }
 
     #[test]

@@ -7,6 +7,27 @@ use fldr_model::file_entry::FileEntry;
 
 use super::make_entry;
 
+/// Keep one portable spelling throughout listing, preview and extraction.
+/// Do not silently collapse traversal, device names or alternate streams.
+pub(super) fn member_path(name: &str, directory: bool) -> Option<PathBuf> {
+    let name = name.replace('\\', "/");
+    let name = if directory { name.strip_suffix('/').unwrap_or(&name) } else { &name };
+    if name.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return None;
+    }
+    let path = Path::new(name);
+    if path.components().count() > super::bomb_guard::BombGuard::default().max_depth as usize
+        || super::sanitize::sanitize_inner_path(path)?.as_path() != path
+    {
+        return None;
+    }
+    Some(path.to_path_buf())
+}
+
+// Only APIs that return an in-memory buffer need this ceiling. ZIP extraction
+// streams separately under the planner's larger on-disk budget.
+pub(super) const MAX_BUFFERED_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Convert a path to an index key: empty string for root, `"dir/"` otherwise.
 pub(super) fn path_to_dir_key(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
@@ -57,6 +78,19 @@ pub(super) fn ensure_parent_dir(dest: &Path) -> anyhow::Result<()> {
         // reason: trait is sync; runs under spawn_blocking
         std::fs::create_dir_all(parent)?;
     }
+    Ok(())
+}
+
+/// A failed decode leaves no visible destination and a raced-in file wins.
+pub(super) fn write_new_member(
+    dest: &Path, reader: &mut dyn std::io::Read, expected_size: Option<u64>,
+) -> anyhow::Result<()> {
+    ensure_parent_dir(dest)?;
+    let parent = dest.parent().unwrap_or(Path::new("."));
+    let mut out = tempfile::NamedTempFile::new_in(parent)?;
+    let written = std::io::copy(reader, &mut out)?;
+    anyhow::ensure!(expected_size.is_none_or(|size| size == written), "Member size mismatch");
+    out.persist_noclobber(dest)?;
     Ok(())
 }
 

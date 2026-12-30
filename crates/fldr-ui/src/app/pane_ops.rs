@@ -2,12 +2,50 @@ use crate::app::{App, DockSplitAnimation, PaneAnimation, PaneAnimationKind};
 use fldr_model::layout_tree::{Container, LinearDir, Tile, TileId};
 use fldr_model::location::Location;
 use fldr_model::pane::TabData;
-use fldr_model::settings::ViewMode;
+use fldr_model::settings::{Settings, ViewMode};
 use fldr_model::tab::{LoadState, TabState};
 use fldr_model::tag_cache::TagId;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
+
+/// Seed the real destination before navigation so Back has no synthetic Home entry.
+fn new_tab_data(settings: &Settings, path: Option<PathBuf>) -> TabData {
+    let mut tab = TabData::with_view(
+        PathBuf::new(),
+        settings.view_mode.clone(),
+        settings.thumbnail_size,
+        settings.show_inspector,
+    );
+    tab.location = path.map_or(Location::ThisPc, Location::Directory);
+    tab
+}
+
+#[test]
+fn new_tab_starts_at_this_pc_independently_of_startup_preferences() {
+    let mut settings = Settings::default();
+    settings.start_this_pc = false;
+    settings.view_mode = ViewMode::Grid;
+    let tab = new_tab_data(&settings, None);
+    assert_eq!(tab.location, Location::ThisPc);
+    assert_eq!(tab.view_mode, ViewMode::Grid);
+    assert!(tab.history.is_empty() && tab.history_forward.is_empty());
+    assert!(tab.volume_path().is_none());
+}
+
+#[test]
+fn new_tab_preserves_explicit_folder_and_saved_history() {
+    let mut settings = Settings::default();
+    settings.start_this_pc = true;
+    let path = PathBuf::from(r"D:\example");
+    let mut tab = new_tab_data(&settings, Some(path.clone()));
+    assert_eq!(tab.location, Location::Directory(path));
+    tab.history.push(Location::ThisPc);
+    let saved = serde_json::to_value(&tab).unwrap();
+    let restored: TabData = serde_json::from_value(saved).unwrap();
+    assert_eq!(restored.location, tab.location);
+    assert_eq!(restored.history, tab.history);
+}
 
 /// A split may default to Home for a virtual or remote source. Never associate
 /// that fallback directory with the previous provider's entries or selection.
@@ -656,12 +694,11 @@ impl App {
     }
 
     pub(crate) fn new_tab(&mut self, pane_id: TileId) {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        self.open_new_tab(pane_id, home);
+        self.open_new_tab(pane_id, None);
     }
 
     pub(crate) fn new_tab_with_path(&mut self, pane_id: TileId, path: PathBuf) {
-        self.open_new_tab(pane_id, path);
+        self.open_new_tab(pane_id, Some(path));
     }
 
     /// Resolve `pane_id` (a Pane leaf or a Tabs container) to the Tabs container that
@@ -702,17 +739,12 @@ impl App {
         Some(new_tile_id)
     }
 
-    /// Insert a new pane into the Tabs container that owns `pane_id`, navigate it to
-    /// `path`, and focus it. `pane_id` may be a Pane leaf or a Tabs container.
-    fn open_new_tab(&mut self, pane_id: TileId, path: PathBuf) {
-        let tab_data = TabData::with_view(
-            path.clone(),
-            self.state.settings.view_mode.clone(),
-            self.state.settings.thumbnail_size,
-            self.state.settings.show_inspector,
-        );
+    /// Add and focus a tab in the target pane or its containing tab group.
+    fn open_new_tab(&mut self, pane_id: TileId, path: Option<PathBuf>) {
+        let tab_data = new_tab_data(&self.state.settings, path);
+        let location = tab_data.location.clone();
         if let Some(new_tile_id) = self.insert_tab(pane_id, tab_data) {
-            self.navigate(new_tile_id, path);
+            self.navigate_to(new_tile_id, location, crate::app::nav::NavKind::Push);
         }
     }
 
@@ -1071,6 +1103,7 @@ impl App {
         self.details_row_rings.remove(&pane_id);
         self.details_hit.remove(&pane_id);
         self.grid_hit.remove(&pane_id);
+        self.watcher_layouts.remove(&pane_id);
         self.list_hit.remove(&pane_id);
         self.view_selection_pending.remove(&pane_id);
         self.view_scroll_pending.remove(&pane_id);

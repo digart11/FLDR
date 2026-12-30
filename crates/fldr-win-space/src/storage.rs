@@ -110,6 +110,15 @@ pub fn incurs_seek_penalty(path: &Path) -> Option<bool> {
 
 /// Worker-only classification, including mapped network drives and mount points.
 pub fn statistics_storage(path: &Path) -> fldr_model::automatic_stats::StorageKind {
+    classify(path, false)
+}
+
+/// Only the explicit user-selected index may include a volume root.
+pub fn catalog_storage(path: &Path) -> fldr_model::automatic_stats::StorageKind {
+    classify(path, true)
+}
+
+fn classify(path: &Path, include_root: bool) -> fldr_model::automatic_stats::StorageKind {
     use fldr_model::automatic_stats::StorageKind;
     // Recognize shares and mapped drives before asking Windows to resolve a
     // volume path. Reading a retained share snapshot must not trigger a server
@@ -133,7 +142,7 @@ pub fn statistics_storage(path: &Path) -> fldr_model::automatic_stats::StorageKi
     let len = root.iter().position(|unit| *unit == 0).unwrap_or(0);
     use std::os::windows::ffi::OsStringExt;
     let volume_root = PathBuf::from(std::ffi::OsString::from_wide(&root[..len]));
-    if fldr_model::folder_stats::key(path) == fldr_model::folder_stats::key(&volume_root) {
+    if !include_root && fldr_model::folder_stats::key(path) == fldr_model::folder_stats::key(&volume_root) {
         return StorageKind::Unknown; // Never scan a whole mounted volume automatically.
     }
     match unsafe { GetDriveTypeW(root.as_ptr()) } {

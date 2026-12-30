@@ -112,40 +112,6 @@ pub(crate) struct BgDrainInfo {
 }
 
 impl App {
-    pub(crate) fn tick_eco_mode(&mut self, window: &mut gpui::Window) {
-        if !self.state.settings.eco_mode {
-            return;
-        }
-
-        let is_active = window.is_window_active();
-
-        if !is_active && !self.was_inactive {
-            self.was_inactive = true;
-            self.inactive_since = Some(std::time::Instant::now());
-        } else if is_active {
-            self.was_inactive = false;
-            self.inactive_since = None;
-            self.eco_cleared = false;
-        }
-
-        if let Some(since) = self.inactive_since {
-            if since.elapsed() > std::time::Duration::from_secs(5) && !self.eco_cleared {
-                self.eco_cleared = true;
-
-                // Evict large GPU caches
-                self.preview_textures.clear();
-                self.multi_textures.clear();
-                self.thumb_textures.clear();
-
-                // Shrink FS allocations
-                for tab in self.state.tab_states.values_mut() {
-                    tab.entries = tab.entries.clone().into();
-                }
-
-                tracing::info!("eco_mode: Inactive for 5s. Evicted buffers & ran shrink_to_fit.");
-            }
-        }
-    }
     /// Tear down a dismissed palette once its exit animation has elapsed. Returns
     /// `true` when it finalized (so the caller repaints to drop the now-hidden view).
     pub(crate) fn tick_palette_close(&mut self) -> bool {
@@ -252,11 +218,11 @@ impl App {
         }
         if self.palette_closing.is_some() || !self.pane_closing.is_empty()
             || !self.tab_closing.is_empty()
-            || (self.state.overlay.show_goto_bar
+            || (!self.stats_minimized && self.state.overlay.show_goto_bar
                 && !self.state.profiles.active().search_in_content
                 && !self.state.overlay.goto_state.query.trim().is_empty()
                 && self.goto_snapshot.is_pending())
-            || !self.pending_column_reflow.is_empty()
+            || (!self.stats_minimized && !self.pending_column_reflow.is_empty())
         {
             return Some(Duration::from_millis(16));
         }
@@ -270,11 +236,11 @@ impl App {
             let timeout = Duration::from_secs(5).saturating_sub(menu.shell_started.map_or(Duration::ZERO, |t| t.elapsed()));
             deadline = Some(deadline.map_or(timeout, |d| d.min(timeout)));
         }
-        if self.state.batch_rename.is_some() {
+        if !self.stats_minimized && self.state.batch_rename.is_some() {
             let until_blink = Duration::from_millis(530 - (self.batch_blink_origin.elapsed().as_millis() % 530) as u64);
             deadline = Some(deadline.map_or(until_blink, |d| d.min(until_blink)));
         }
-        deadline
+        deadline.into_iter().chain(self.eco_delay()).min()
     }
 
     /// Mirror carets of a batch rename blink like the real input's: one edge per
@@ -737,6 +703,8 @@ impl App {
             // cache. Rendering the whole window for every slot wakes the GPU.
             changed: results.iter().any(|result| !matches!(result,
                 BgResult::ShellOverlayDispatch | BgResult::ShellOverlayReady { .. }
+                    | BgResult::FolderStatsChanged(_) | BgResult::FolderStatsAccess { .. }
+                    | BgResult::FolderStatsIndexed { .. }
             )),
             notify_all: false,
             notify_panes: Vec::new(),
@@ -840,6 +808,7 @@ impl App {
                     let Some(desired) = self.tab_data_for(tab).map(|data|
                         (data.sort_col.clone(), data.sort_dir.clone(), data.folder_order)) else { continue; };
                     if current == (nav, version) && desired == order && self.is_flat_sort(tab, &order.0) {
+                        self.mark_watcher_sort(tab, version, &order);
                         self.mutate_tab(tab, |state| state.set_entries(entries.into()));
                         self.file_filter_projections.remove(&tab);
                         info.notify_panes.push(tab);
@@ -847,7 +816,18 @@ impl App {
                         self.resort_entries_in_place(tab, &desired.0, &desired.1, desired.2);
                     }
                 }
-                BgResult::ConversionWake => self.drain_converter(),
+                BgResult::ConversionWake => {
+                    let destinations = self.drain_converter();
+                    if !destinations.is_empty() {
+                        // Resolve tabs now, not when Convert was clicked. The user
+                        // may have navigated, changed sort order or moved focus.
+                        refresh_after_drain.extend(self.state.pane_tree.tiles.iter().filter_map(|(id, tile)| {
+                            let Tile::Pane(pane) = tile else { return None };
+                            let dir = pane.location.fs_dir()?;
+                            destinations.contains(dir).then_some(*id)
+                        }));
+                    }
+                }
                 BgResult::VaultWake => { info.changed = true; }
                 BgResult::DirListPreview {
                     tab,
@@ -881,8 +861,9 @@ impl App {
                             if let Some((files, _)) = &mut ts.branch_progress {
                                 *files = (*files).max(entries.len());
                             }
-                            ts.set_entries(entries.into());
-                            super::fs_sync::nav_trace("preview_applied", op_id, ts.entries.len(), handled_at.elapsed().as_millis());
+                            let count = entries.len();
+                            self.mutate_tab(tab, |ts| ts.set_entries(entries.into()));
+                            super::fs_sync::nav_trace("preview_applied", op_id, count, handled_at.elapsed().as_millis());
                             info.notify_panes.push(tab);
                         }
                     }
@@ -1000,22 +981,20 @@ impl App {
                     let is_miller = self.tab_data_for(tab).is_some_and(|pane| {
                         pane.view_mode == fldr_model::settings::ViewMode::Miller
                     });
-                    let flat_parent = self.ordinary_flat_parent(tab).map(Path::to_path_buf);
-                    // Tree selection indexes visible tree rows, not `entries`.
-                    let is_tree = self.tab_data_for(tab).is_some_and(|pane| {
-                        pane.view_mode == fldr_model::settings::ViewMode::Tree
-                    });
+                    let is_tree = self.selection_is_tree(tab);
+                    // A user may have interacted with an early preview. Refresh
+                    // both selection and viewport using the same identities as
+                    // watcher changes. Superseded operations were filtered above.
+                    self.file_filter_projections.remove(&tab);
+                    if !branch && self.state.tab_states.get(&tab)
+                        .is_some_and(|ts| !ts.pending_appear && !ts.entries.is_empty()) {
+                        // A passive re-list (including completion or overflow) is
+                        // subject to the same viewport rules as a precise delta.
+                        self.mark_watcher_update(tab);
+                    }
+                    self.mutate_tab(tab, |ts| ts.set_directory_entries(entries));
                     if let Some(ts) = self.state.tab_states.get_mut(&tab) {
-                        // Ignore stale results from a superseded navigation
                         if op_id == ts.last_nav_op_id {
-                            self.file_filter_projections.remove(&tab);
-                            // Selection continuity is the model invariant (tree rows or
-                            // flat listing); a real navigation cleared it beforehand.
-                            if let Some(parent) = flat_parent {
-                                ts.mutate_flat_with(&parent, |path| path, |ts| ts.set_directory_entries(entries));
-                            } else {
-                                ts.mutate_preserving_selection(is_tree, |ts| ts.set_directory_entries(entries));
-                            }
                             ts.network_listing_pending = false;
                             ts.branch_progress = None;
                             ts.load_state = LoadState::Loaded;
@@ -1277,6 +1256,13 @@ impl App {
                         if let Some(tab) = checked_reveal { self.resolve_reveal(tab, false); }
                         continue;
                     }
+                    // Index, statistics, thumbnails and Space Lens observed the
+                    // complete stream above. Only postpone structural publication
+                    // in ordinary file panes. Unrelated edits and navigation stay live.
+                    let live = self.converter.as_ref().filter(|session|
+                        checked_reveal.is_none() && session.publishing_to(&directory)
+                    ).map(|session| changes.iter().filter(|change| !session.hold_output(change))
+                        .cloned().collect::<Vec<_>>());
                     let renames = directory_renames(&changes);
                     let show_hidden = self.state.settings.show_hidden;
                     let ids: Vec<_> = self.state.tab_states.keys().copied().collect();
@@ -1301,6 +1287,12 @@ impl App {
                         if !affected {
                             continue;
                         }
+                        let changes = if listing && matches!(tab.view_mode,
+                            fldr_model::settings::ViewMode::Grid | fldr_model::settings::ViewMode::Details
+                            | fldr_model::settings::ViewMode::List) {
+                            live.as_ref().unwrap_or(&changes)
+                        } else { &changes };
+                        if changes.is_empty() { continue; }
                         let background = listing && self.can_sort_flat_in_background(id, &sort_col);
                         let apply = |entries: &mut Vec<fldr_model::file_entry::FileEntry>| {
                             apply_directory_delta(entries, &changes);
@@ -1309,6 +1301,7 @@ impl App {
                         };
                         // One structural mutation: selection follows identity (renames
                         // included) and the first visible row stays put.
+                        if listing { self.mark_watcher_update(id); }
                         self.mutate_tab_with(id, |path| renamed_path(path, &renames), |ts| {
                             if listing {
                                 let mut entries = ts.entries.to_vec();
@@ -1365,6 +1358,9 @@ impl App {
                         if let Some(Tile::Pane(p)) = self.state.pane_tree.tiles.get(tile_id) {
                             if p.is_branch_view { continue; }
                             if let Some(path) = p.location.fs_dir().map(|p| p.to_path_buf()) {
+                                if self.converter.as_ref().is_some_and(|s| s.publishing_to(&path)) {
+                                    continue; // One reconciliation when the worker finishes.
+                                }
                                 let col = p.sort_col.clone();
                                 let dir = p.sort_dir.clone();
                                 self.dispatch_list(tile_id, Location::Directory(path), col, dir);
@@ -1408,28 +1404,33 @@ impl App {
                     info.notify_all = true;
                 }
                 BgResult::FolderStatsPersist => {
-                    if self.context_info.persist_stats_needs_retry() {
+                    if self.stats_minimized {
+                        self.context_info.stats_persist_armed = false;
+                    } else if self.context_info.persist_stats_needs_retry() {
                         self.arm_stats_persistence();
                     }
                 }
                 BgResult::FolderStatsChanged(changes) => {
-                    let external = changes.iter().any(|e| !fldr_core::fs::stats_cache::writer_event(&e.path));
-                    for event in changes { self.context_info.stats.mutation(&event); }
-                    if external {
-                        self.arm_stats_persistence();
-                        self.coalesce_statistics();
+                    let changed = self.watched_statistics(changes);
+                    info.changed |= changed;
+                    info.notify_all |= changed;
+                }
+                #[cfg(windows)]
+                BgResult::FolderViewport { tab, id, ticket, kind, revision, previous, hits } => {
+                    info.notify_all |= self.apply_visible_sizes(tab, id, ticket, kind, revision, previous, hits);
+                }
+                BgResult::FolderStatsIndexed { generation, hits } => {
+                    if !self.stats_minimized && generation == self.context_info.current_access_generation() {
+                        for hit in hits { self.context_info.stats.install_visible(hit, Instant::now()); }
+                        self.resort_folder_statistics();
+                        info.changed = true;
+                        info.notify_all = true;
                     }
-                    self.resort_folder_statistics();
-                    info.notify_all = true;
                 }
-                BgResult::FolderStatsIndexed(hits) => {
-                    for hit in hits { self.context_info.stats.install_visible(hit, Instant::now()); }
-                    self.resort_folder_statistics();
-                    info.notify_all = true;
-                }
-                BgResult::FolderStatsAccess(checks) => {
-                    self.statistics_access(checks);
-                    info.notify_all = true;
+                BgResult::FolderStatsAccess { generation, checks } => {
+                    let changed = self.statistics_access(generation, checks);
+                    info.changed |= changed;
+                    info.notify_all |= changed;
                 }
                 BgResult::AutomaticFolderStats => {
                     self.automatic_statistics_tick();
@@ -2132,26 +2133,30 @@ impl App {
     }
 }
 
-type DirectoryRenames = std::collections::HashMap<PathBuf, Vec<(usize, PathBuf)>>;
+type DirectoryRenames = std::collections::HashMap<PathBuf, PathBuf>;
 
 fn directory_renames(changes: &[fldr_model::app_state::FsChange]) -> DirectoryRenames {
+    use fldr_model::app_state::FsChange;
+    // Follow each identity backwards exactly once. An intervening removal
+    // breaks the chain, and a replaced destination must not inherit the
+    // later moves of the new occupant. Batch swaps keep both identities.
     let mut renames = DirectoryRenames::new();
-    for (index, change) in changes.iter().enumerate() {
-        if let fldr_model::app_state::FsChange::Rename { from, entry } = change {
-            renames.entry(from.clone()).or_default().push((index, entry.path()));
+    for change in changes.iter().rev() {
+        match change {
+            FsChange::Rename { from, entry } => {
+                let to = entry.path();
+                let end = renames.remove(&to).unwrap_or(to);
+                renames.insert(from.clone(), end);
+            }
+            FsChange::Remove(path) => { renames.remove(path); }
+            FsChange::Upsert(_) => {}
         }
     }
     renames
 }
 
-fn renamed_path(mut path: PathBuf, renames: &DirectoryRenames) -> PathBuf {
-    let mut next_index = 0;
-    while let Some(steps) = renames.get(&path) {
-        let Some((index, target)) = steps.get(steps.partition_point(|(index, _)| *index < next_index)) else { break; };
-        next_index = index + 1;
-        path = target.clone();
-    }
-    path
+fn renamed_path(path: PathBuf, renames: &DirectoryRenames) -> PathBuf {
+    renames.get(&path).cloned().unwrap_or(path)
 }
 
 fn direct_change(directory: &Path, change: fldr_model::app_state::FsChange) -> Option<fldr_model::app_state::FsChange> {
@@ -2247,6 +2252,26 @@ mod tests {
         assert!(matches!(super::direct_change(root, Rename {
             from: "other/out".into(), entry: entry("root/local", 1)
         }), Some(Upsert(_))));
+    }
+
+    #[test]
+    fn watcher_selection_follows_swaps_but_does_not_follow_reused_temporary_names() {
+        use fldr_model::app_state::FsChange::{Rename, Remove, Upsert};
+        use std::path::Path;
+        let moves = super::directory_renames(&[
+            Rename { from: "a".into(), entry: entry("park", 1) },
+            Rename { from: "b".into(), entry: entry("a", 2) },
+            Rename { from: "park".into(), entry: entry("b", 1) },
+        ]);
+        assert_eq!(super::renamed_path("a".into(), &moves), Path::new("b"));
+        assert_eq!(super::renamed_path("b".into(), &moves), Path::new("a"));
+        let moves = super::directory_renames(&[
+            Remove("a".into()), Upsert(entry("a", 9)),
+            Rename { from: "a".into(), entry: entry("other", 9) },
+            Rename { from: "scratch".into(), entry: entry("a", 3) },
+        ]);
+        assert_eq!(super::renamed_path("a".into(), &moves), Path::new("a"));
+        assert_eq!(super::renamed_path("scratch".into(), &moves), Path::new("a"));
     }
 
     #[test]

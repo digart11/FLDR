@@ -57,6 +57,32 @@ pub(crate) fn dispatch<P: Copy>(scan: &mut Option<SizeJob<P>>, next: &mut u64,
         stats_ticket: None, stats_inbox: None });
     Some(Work { tab, generation: *next, paths, cancel })
 }
+// A blocked provider or dropped worker must not leave the active ticket
+// calculating indefinitely. Every real progress report renews the deadline.
+pub(super) async fn interrupted(
+    mut heartbeat: tokio::sync::watch::Receiver<bool>,
+    stop: Arc<AtomicBool>,
+) -> Option<SizeReport> {
+    loop {
+        let failure = match tokio::time::timeout(
+            std::time::Duration::from_secs(90), heartbeat.changed(),
+        ).await {
+            Ok(Ok(())) if *heartbeat.borrow_and_update() => return None,
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => "The folder-size worker stopped before reporting a result.",
+            Err(_) => "The filesystem did not respond for 90 seconds.",
+        };
+        let cancelled = stop.swap(true, Ordering::AcqRel);
+        return Some(SizeReport {
+            done: true,
+            cancelled,
+            errors: u64::from(!cancelled),
+            first_error: (!cancelled).then(|| failure.to_owned()),
+            ..Default::default()
+        });
+    }
+}
+
 impl<P> SizeJob<P> {
     pub fn request_cancel(&mut self) -> bool {
         if self.report.done { return false; }
@@ -76,7 +102,7 @@ impl<P: PartialEq> SizeJob<P> {
     pub fn apply(&mut self, tab: P, generation: u64, report: SizeReport) -> bool {
         if self.tab != tab || self.generation != generation { return false; }
         // A late progress message must not turn a completed job back into a running job.
-        if self.report.done && !report.done { return false; }
+        if self.report.done { return false; }
         if report.done { self.completed = Some(Instant::now()); }
         self.report = report;
         self.ui_revision += 1;
@@ -86,6 +112,10 @@ impl<P: PartialEq> SizeJob<P> {
         if !self.report.done {
             if self.cancel.load(Ordering::Relaxed) { "size_cancelling" } else { "size_running" }
         } else if self.report.cancelled { "size_cancelled" }
+        else if self.report.files == 0 && self.report.folders == 0 && self.report.bytes == 0
+            && (self.report.errors > 0 || self.report.skipped > 0) {
+            if self.report.errors == 0 { "size_excluded" } else { "size_unavailable" }
+        }
         else if self.report.errors > 0 || self.report.skipped > 0 { "size_partial" }
         else { "size_completed" }
     }
@@ -94,6 +124,35 @@ impl<P: PartialEq> SizeJob<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn folder_size_stall_retires_ticket_after_last_heartbeat() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let stop = Arc::new(AtomicBool::new(false));
+        let watch = tokio::spawn(interrupted(rx, stop.clone()));
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        tx.send(false).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        assert!(!stop.load(Ordering::Acquire));
+        let report = watch.await.unwrap().unwrap();
+        assert!(report.done && !report.cancelled && report.errors == 1);
+        assert!(stop.load(Ordering::Acquire));
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tx.send(true).unwrap();
+        drop(tx);
+        assert!(interrupted(rx, Arc::default()).await.is_none());
+    }
+
+    #[test]
+    fn folder_size_unavailable_is_terminal_and_distinct_from_empty() {
+        let (mut jobs, mut next) = (None, 0);
+        let w = dispatch(&mut jobs, &mut next, Some((1, vec!["blocked".into()], 1))).unwrap();
+        let job = jobs.as_mut().unwrap();
+        assert!(job.apply(1, w.generation, SizeReport { errors: 1, done: true, ..Default::default() }));
+        assert_eq!(job.message_key(), "size_unavailable");
+        assert!(!job.apply(1, w.generation, SizeReport { done: true, ..Default::default() }));
+        assert_eq!(job.message_key(), "size_unavailable");
+    }
+
     #[test]
     fn manual_preempts_automatic_without_starting_a_second_worker() {
         let (mut jobs, mut next, mut pending) = (None, 0, None);

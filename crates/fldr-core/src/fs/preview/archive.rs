@@ -32,7 +32,7 @@ pub async fn load_archive_preview(
                 Some(p) => p,
                 None => return PreviewResult::Error("Formato de archivo no soportado".into()),
             };
-            let mut reader = match provider.read_bytes(&inner2) {
+            let reader = match provider.read_bytes(&inner2) {
                 Ok(r) => r,
                 Err(e) => return PreviewResult::Error(e.to_string()),
             };
@@ -45,22 +45,17 @@ pub async fn load_archive_preview(
             } else {
                 MAX_TEXT_BYTES
             };
+            use std::io::Read as _;
             let mut buf = Vec::with_capacity(cap.min(1024 * 1024));
-            let mut tmp = [0u8; 65536];
-            loop {
-                use std::io::Read as _;
-                match reader.read(&mut tmp) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        buf.extend_from_slice(&tmp[..n]);
-                        if buf.len() >= cap {
-                            break;
-                        }
-                    }
-                    Err(e) => return PreviewResult::Error(e.to_string()),
-                }
+            if let Err(e) = reader.take(cap as u64 + 1).read_to_end(&mut buf) {
+                return PreviewResult::Error(e.to_string());
             }
-            bytes_to_preview(buf, &ext)
+            let clipped = buf.len() > cap;
+            if clipped && !matches!(ext.as_str(), "csv" | "tsv") {
+                return PreviewResult::Error("Archive member exceeds preview limit".into());
+            }
+            buf.truncate(cap);
+            bytes_to_preview(buf, &ext, clipped)
         })
         .await
         .unwrap_or_else(|e| PreviewResult::Error(e.to_string()))
@@ -73,19 +68,21 @@ pub async fn load_archive_preview(
     });
 }
 
-fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
+fn bytes_to_preview(bytes: Vec<u8>, ext: &str, clipped: bool) -> PreviewResult {
     if ext == "docx" {
         super::document::preview_docx_reader(std::io::Cursor::new(bytes), "")
     } else if matches!(ext, "csv" | "tsv") {
-        crate::ext::runner::delimited_bytes(&bytes, if ext == "tsv" { b'\t' } else { b',' }, bytes.len() >= 2 * 1024 * 1024)
+        crate::ext::runner::delimited_bytes(&bytes, if ext == "tsv" { b'\t' } else { b',' }, clipped)
     } else if is_image_ext(ext) {
-        match image::load_from_memory(&bytes) {
+        let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+        match reader.with_guessed_format().map_err(image::ImageError::from)
+            .and_then(|reader| super::thumbnail::decode_raster(reader, true)) {
             Ok(img) => {
                 let original_width = img.width() as usize;
                 let original_height = img.height() as usize;
                 let img =
                     img.thumbnail(super::MAX_IMAGE_PREVIEW_EDGE, super::MAX_IMAGE_PREVIEW_EDGE);
-                let rgba = img.to_rgba8();
+                let rgba = img.into_rgba8();
                 let (width, height) = rgba.dimensions();
                 PreviewResult::Image {
                     rgba: rgba.into_raw(),
@@ -104,8 +101,8 @@ fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
                 size: bytes.len() as u64,
             };
         }
-        match String::from_utf8(bytes) {
-            Ok(source) => {
+        match super::encoding::decode_text(&bytes, false) {
+            Some((source, _)) => {
                 let blocks = parse_markdown(&source);
                 PreviewResult::Markdown {
                     blocks,
@@ -113,8 +110,8 @@ fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
                     base_uri: String::new(),
                 }
             }
-            Err(e) => PreviewResult::Binary {
-                size: e.into_bytes().len() as u64,
+            None => PreviewResult::Binary {
+                size: bytes.len() as u64,
             },
         }
     } else if ext == "pdf" || is_audio_ext(ext) {
@@ -127,13 +124,13 @@ fn bytes_to_preview(bytes: Vec<u8>, ext: &str) -> PreviewResult {
                 size: bytes.len() as u64,
             };
         }
-        match String::from_utf8(bytes) {
-            Ok(text) => {
+        match super::encoding::decode_text(&bytes, false) {
+            Some((text, encoding)) => {
                 let lines = highlight_text(&text, ext);
-                PreviewResult::Text { lines, text }
+                PreviewResult::Text { lines, text, encoding }
             }
-            Err(e) => PreviewResult::Binary {
-                size: e.into_bytes().len() as u64,
+            None => PreviewResult::Binary {
+                size: bytes.len() as u64,
             },
         }
     }
@@ -190,5 +187,22 @@ pub(crate) fn preview_archive_listing(archive: &std::path::Path) -> PreviewResul
         entries,
         total_count,
         total_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_preview_uses_bounded_text_adapters() {
+        let bytes: Vec<_> = "\u{feff}# Café".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(matches!(bytes_to_preview(bytes.clone(), "md", false),
+            PreviewResult::Markdown { source, .. } if source == "# Café"));
+        assert!(matches!(bytes_to_preview(bytes, "txt", false),
+            PreviewResult::Text { text, encoding, .. } if text == "# Café" && encoding == "UTF-16 LE"));
+        assert!(matches!(bytes_to_preview(b"abc\0".to_vec(), "txt", false), PreviewResult::Binary { .. }));
+        assert!(matches!(bytes_to_preview(b"a,b\nx,caf\xc3".to_vec(), "csv", true),
+            PreviewResult::Table { truncated: true, rows, .. } if rows[0][1] == "caf"));
     }
 }

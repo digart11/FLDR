@@ -38,6 +38,15 @@ pub async fn search_names_recursive(
     let needle2 = needle.clone();
     let root_for_walk = root.clone();
     let paths = tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        if let Some(hits)=super::native::search(Some(&root_for_walk),&needle2,show_hidden,SEARCH_LIMIT,true,||false) {
+            let mut ranked:Vec<_>=hits.into_iter().map(|(p,_)|{
+                let score=p.file_name().and_then(|n|fuzzy_score(&needle2,&n.to_string_lossy().to_lowercase())).unwrap_or_default();
+                (std::cmp::Reverse(score),p)
+            }).collect();
+            ranked.sort();
+            return ranked.into_iter().take(SEARCH_LIMIT).map(|(_,p)|p).collect();
+        }
         collect_matching_paths(&root_for_walk, &needle2, show_hidden)
     })
     .await?;
@@ -114,12 +123,13 @@ fn collect_matching_paths(root: &Path, needle: &str, show_hidden: bool) -> Vec<P
     scored.into_iter().map(|(path, _)| path).collect()
 }
 
-fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
+pub(super) fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
     if query.is_empty() {
         return Some(0);
     }
 
-    let mut score = 0_i64;
+    if query==candidate { return Some(100_000); }
+    let mut score = if candidate.rsplit_once('.').is_some_and(|(stem,_)|stem==query) { 1_000_i64 } else { 0 };
     let mut last_match: Option<usize> = None;
     let mut search_from = 0;
 

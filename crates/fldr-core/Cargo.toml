@@ -39,7 +39,7 @@ semver = "1"
 toml = "0.8"
 dirs.workspace = true
 notify = "6"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "=0.41.0", features = ["bundled", "fallible_uint"] }
 image = { version = "0.25", default-features = false, features = [
     "jpeg", "png", "gif", "webp", "tiff", "bmp", "ico",
 ] }

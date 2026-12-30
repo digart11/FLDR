@@ -67,7 +67,12 @@ class Group2Wiring(unittest.TestCase):
         text = src(UI + "ui/window_geometry.rs")
         for marker in ["display.uuid()", "cx.primary_display()", "display.visible_bounds()", "fit_to_monitor", "is_window_minimized"]:
             self.assertIn(marker, text)
-        self.assertIn('write_json("settings.json", settings)', src("crates/fldr-core/src/util/config.rs"))
+        config = src("crates/fldr-core/src/util/config.rs")
+        self.assertIn('save_settings_at(&config_dir().join("settings.json"), settings)', config)
+        save = config.split('fn save_settings_at(', 1)[1].split('fn write_json', 1)[0]
+        self.assertLess(save.index('current != state.expected'), save.index('write_atomic_locked(&backup, old)?'))
+        self.assertLess(save.index('write_atomic_locked(&backup, old)?'), save.index('write_atomic_locked(path, &bytes)?'))
+        self.assertIn('temporary.persist(path)', config)
     def test_native_drag_uses_shell_bitmap_and_preserves_ole_payload_guard(self):
         image = src(UI + "dnd/windows/drag_image.rs")
         for marker in ["InitializeFromBitmap", "SIID_FOLDER", "SIID_DOCNOASSOC", "if count > 1", "count.to_string()", "GetDpiForWindow", "DeleteObject"]:

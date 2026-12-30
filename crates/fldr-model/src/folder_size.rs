@@ -1,5 +1,5 @@
 //! Read-only recursive-size feedback, independent of UI and traversal.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SizeReport {
     pub bytes: u64,
     pub files: u64,

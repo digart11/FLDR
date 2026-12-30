@@ -124,11 +124,16 @@ fn actual_windows_storage_query_and_unsupported_path() {
         "Windows temporary fixture storage: {kind:?}; seek penalty query: {:?}",
         fldr_win_space::storage::incurs_seek_penalty(fixture.path())
     );
-    // Automatic scanning ships disabled. Exercise the opt-in on real media,
-    // including virtual disks where the seek penalty may be unknown.
+    // Fresh local defaults and saved opt-outs are independent of indexing.
     let mut settings = Settings::default();
+    assert!(settings.automatic_folder_statistics);
+    assert!(settings.folder_statistics_ssd && settings.folder_statistics_hdd);
+    assert!(!settings.folder_statistics_network);
+    assert_eq!(enabled(&settings, kind),
+        matches!(kind, StorageKind::Ssd | StorageKind::Hdd | StorageKind::FixedUnknown));
+    settings.automatic_folder_statistics = false;
     assert!(!enabled(&settings, kind));
-    settings.folder_statistics_ssd = true;
+    settings.folder_statistics_hdd = false;
     assert!(!enabled(&settings, kind));
     settings.automatic_folder_statistics = true;
     assert_eq!(enabled(&settings, kind), kind == StorageKind::Ssd);
@@ -154,14 +159,14 @@ fn existing_size_cell_formats_complete_progress_partial_and_unavailable() {
     assert!(presentation::subdued(SizeCell::Cached(0)));
     assert!(!presentation::subdued(SizeCell::Exact(0)));
     assert!(!presentation::subdued(SizeCell::Stale));
-    assert_eq!(presentation::text(SizeCell::Calculating), "…");
-    assert_eq!(presentation::text(SizeCell::Partial(5120)), "5 KB");
-    assert_eq!(presentation::text(SizeCell::Failed), "!");
-    assert_eq!(presentation::text(SizeCell::Cancelled), "×");
-    assert_eq!(presentation::text(SizeCell::Previous(5120)), "5 KB");
+    assert_eq!(presentation::text(SizeCell::Calculating), "");
+    assert_eq!(presentation::text(SizeCell::Partial(5120)), "5.0 KB");
+    assert_eq!(presentation::text(SizeCell::Failed), "");
+    assert_eq!(presentation::text(SizeCell::Cancelled), "");
+    assert_eq!(presentation::text(SizeCell::Previous(5120)), "5.0 KB");
     assert!(presentation::subdued(SizeCell::Previous(5120)));
     for cell in [SizeCell::Unknown, SizeCell::Stale] {
-        assert_eq!(presentation::text(cell), "—");
+        assert_eq!(presentation::text(cell), "");
     }
 }
 
@@ -237,7 +242,7 @@ fn real_worker_cache_cell_sort_and_invalidation_keep_file_metadata_and_selection
     cache.finish_missing(ticket, false, Instant::now());
     assert_eq!(
         presentation::text(cache.cell(&paths[0], Instant::now())),
-        "5 KB"
+        "5.0 KB"
     );
     assert_eq!(
         presentation::text(cache.cell(&paths[1], Instant::now())),
@@ -287,7 +292,7 @@ fn real_worker_cache_cell_sort_and_invalidation_keep_file_metadata_and_selection
     cache.invalidate(Some(&root.join("large/data")));
     assert_eq!(
         presentation::text(cache.cell(&paths[0], Instant::now())),
-        "—"
+        ""
     );
     assert_eq!(cache.cell(&paths[1], Instant::now()), SizeCell::Exact(7));
     cache.expire(Instant::now() + MAX_AGE);
@@ -339,7 +344,7 @@ fn denied_policy_and_missing_root_never_produce_exact_zero() {
     assert_eq!(cache.cell(&missing, Instant::now()), SizeCell::Failed);
     assert_eq!(
         presentation::text(cache.cell(&missing, Instant::now())),
-        "!"
+        ""
     );
 }
 
@@ -702,6 +707,13 @@ fn automatic_root_policy_excludes_system_names_and_reparse_viewport_entries() {
             visible_folders(root, &entries, &(0..entries.len()).collect::<Vec<_>>()),
             [entries[0].path(), entries[1].path()]
         );
+        let rows = fldr_model::automatic_stats::visible_size_rows(root, &entries, &(0..entries.len()).collect::<Vec<_>>());
+        let disk = !root.starts_with(r"\\server\share\");
+        assert_eq!(rows.len(), if disk { 6 } else { 2 });
+        assert_eq!(rows.contains(&root.join("Recovery")), disk);
+        assert_eq!(rows.contains(&root.join("Windows")), disk);
+        assert_eq!(rows.contains(&root.join("Program Files")), disk);
+        assert!(!rows.contains(&root.join("ProgramData")));
         assert!(!protected_path(&root.join("Windows-old")));
         assert!(!protected_path(&root.join("Projects/Windows")));
         let link: FileEntry = FileEntryData {
@@ -718,6 +730,24 @@ fn automatic_root_policy_excludes_system_names_and_reparse_viewport_entries() {
         .into();
         assert!(visible_folders(root, &[link], &[0]).is_empty());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn size_requests_keep_cloud_content_guard_and_skip_recall_directories() {
+    use fldr_model::automatic_stats::visible_size_rows;
+    let root = std::path::Path::new(r"D:\");
+    let make = |flags, tag| entry(root.join("Sync"), true, 0)
+        .with_native_reparse_metadata(flags, 0, tag);
+    let local = make(0x80431, 0x9000_f01a);
+    assert!(local.is_cloud_placeholder());
+    assert_eq!(visible_size_rows(root, &[local.clone()], &[0]), [root.join("Sync")]);
+    for risk in [0x1000, 0x40000, 0x400000] {
+        let recalled = local.clone().with_native_reparse_metadata(0x80431 | risk, 0, 0x9000_f01a);
+        assert!(recalled.is_cloud_placeholder());
+        assert!(!recalled.can_request_folder_size());
+    }
+    assert!(!make(0x410, 0x8000_0021).can_request_folder_size());
 }
 
 #[test]

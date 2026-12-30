@@ -122,10 +122,15 @@ fn checkpoint(cx: &mut GpuiApp) {
 pub(crate) fn install(cx: &mut GpuiApp) {
     cx.set_global(Windows::default());
     cx.on_window_closed(|cx, id| {
-        if let Some(view) = cx.global::<Windows>().live.iter()
-            .find(|window| window.handle.window_id() == id)
-            .and_then(|window| window.view.upgrade())
-        {
+        // GPUI runs this synchronously for *all* windows. Closing Quick
+        // View from a pane can leave its App leased until this returns.
+        // Only a registered file window changes the restorable session.
+        let live = &mut cx.global_mut::<Windows>().live;
+        let Some(index) = live.iter().position(|window| window.handle.window_id() == id) else {
+            return;
+        };
+        let closed = live.remove(index);
+        if let Some(view) = closed.view.upgrade() {
             view.update(cx, |app, _| {
                 app.restored_tabs = Default::default();
                 app.watchers.clear();
@@ -135,9 +140,6 @@ pub(crate) fn install(cx: &mut GpuiApp) {
                 }
             });
         }
-        cx.global_mut::<Windows>()
-            .live
-            .retain(|window| window.handle.window_id() != id);
         checkpoint(cx);
     })
     .detach();

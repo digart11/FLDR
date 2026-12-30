@@ -237,7 +237,7 @@ impl FileEntry {
     /// or reads. Full 128-bit IDs live in one contiguous directory-owned table;
     /// the row retains only its index, keeping its own size below 64 bytes.
     pub fn with_native_metadata(mut self, attributes: u32, file_id: u128) -> Self {
-        self.flags &= !((1 << 3) | (1 << 4) | (1 << 6));
+        self.flags &= !((1 << 3) | (1 << 4) | (1 << 6) | (1 << 7));
         self.flags |= u16::from(attributes & 4 != 0) << 6;
         self.flags |= u16::from(attributes & 1 != 0) << 3;
         self.flags |= u16::from(attributes & (0x0040_0000 | 0x0004_0000 | 0x0000_1000) != 0) << 4;
@@ -259,10 +259,21 @@ impl FileEntry {
     /// entry. The enumerator already obtained the tag without reading streams.
     pub fn with_native_reparse_metadata(self, attributes: u32, file_id: u128, tag: u32) -> Self {
         let mut entry = self.with_native_metadata(attributes, file_id);
-        if tag & !0x0000_f000 == 0x9000_001a || tag == 0x8000_0021 {
+        let modern_cloud = tag & !0x0000_f000 == 0x9000_001a;
+        if modern_cloud && attributes & 0x410 == 0x410 && !entry.is_cloud_placeholder() {
+            // This permits a metadata-only directory size request. Content
+            // consumers still see a placeholder, including on pinned folders.
+            entry.flags |= 1 << 7;
+        }
+        if modern_cloud || tag == 0x8000_0021 {
             entry.flags |= 1 << 4;
         }
         entry
+    }
+
+    pub fn can_request_folder_size(&self) -> bool {
+        self.kind() == FileKind::Dir && !self.is_symlink()
+            && (!self.is_cloud_placeholder() || self.flags & (1 << 7) != 0)
     }
 
     pub fn file_id(&self) -> Option<u128> {

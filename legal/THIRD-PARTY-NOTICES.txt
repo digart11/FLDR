@@ -61,12 +61,6 @@ Source: https://github.com/RustCrypto/AEADs
 Notice: LICENSE-APACHE — e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4
 Notice: LICENSE-MIT — 1038b7737a0a04bd9268bbb8d17ee4e13c9bb3cf36f39da46c3a1818c798aa20
 
-ahash 0.8.12 [cargo; windows-release]
-Declared license: MIT OR Apache-2.0
-Source: https://github.com/tkaitchuck/ahash
-Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
-Notice: LICENSE-MIT — d03325792f3dbc2674fb489cc812dc0e792f4c627a660275ebabe1d9a229de62
-
 aho-corasick 1.1.4 [cargo; windows-release]
 Declared license: Unlicense OR MIT
 Source: https://github.com/BurntSushi/aho-corasick
@@ -812,18 +806,6 @@ Source: https://github.com/RustCrypto/formats/tree/master/const-oid
 Notice: LICENSE-APACHE — e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4
 Notice: LICENSE-MIT — 045a1c4f9aa0a307b3a4a153e9646adc7ceb5c6c5c27c272b4486b92f96438a8
 
-const-random 0.1.18 [cargo; windows-release]
-Declared license: MIT OR Apache-2.0
-Source: https://github.com/tkaitchuck/constrandom
-Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
-Notice: LICENSE-MIT — ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a
-
-const-random-macro 0.1.16 [cargo; windows-release]
-Declared license: MIT OR Apache-2.0
-Source: https://github.com/tkaitchuck/constrandom
-Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
-Notice: LICENSE-MIT — ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a
-
 constant_time_eq 0.6.2 [cargo; windows-release]
 Declared license: CC0-1.0 OR MIT-0 OR Apache-2.0
 Source: https://codeberg.org/cesarb/constant_time_eq
@@ -912,11 +894,6 @@ Declared license: MIT OR Apache-2.0
 Source: https://github.com/crossbeam-rs/crossbeam
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 Notice: LICENSE-MIT — 5a7d13c6710cdec29e74eb3172b80712049c34099ab7259661ada051fc90777b
-
-crunchy 0.2.4 [cargo; windows-release]
-Declared license: MIT
-Source: https://github.com/eira-fransham/crunchy
-Notice: LICENSE — e35e8f8a37b546c01c7eb82d11d7554bb6292a29fc6147c21765d1e9c40b2bae
 
 crypto-bigint 0.5.5 [cargo; development-or-optional]
 Declared license: Apache-2.0 OR MIT
@@ -1333,7 +1310,7 @@ Source: https://github.com/rust-lang/flate2-rs
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 Notice: LICENSE-MIT — 1b7402ea003f3186c7365a26343794193828b67f2650bdbb75d5a4f588e56c7d
 
-fldr 1.5.0 [cargo; windows-release]
+fldr 1.6.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1347,7 +1324,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2
 
-fldr-core 1.5.0 [cargo; windows-release]
+fldr-core 1.6.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1361,7 +1338,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2
 
-fldr-model 1.5.0 [cargo; windows-release]
+fldr-model 1.6.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1382,7 +1359,7 @@ Copyleft: notices alone do not satisfy corresponding-source obligations. See leg
 Notice: LICENSE — 0f1981d1a64e5d43a85ae08eedc779170dfbc38c5d65d95811f347bd7c65b370
 Notice: NOTICE — fa4ca06f1cb8b9d915a9c6bca4fb5f2c6b5e69ddb095c79f1b88e60079a825e2
 
-fldr-ui 1.5.0 [cargo; windows-release]
+fldr-ui 1.6.0 [cargo; windows-release]
 Declared license: AGPL-3.0-or-later
 Source: https://github.com/digart11/FLDR
 Copyleft: notices alone do not satisfy corresponding-source obligations. See legal/RELEASE-CHECKLIST.md.
@@ -1746,9 +1723,9 @@ Source: https://github.com/rust-lang/hashbrown
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 Notice: LICENSE-MIT — ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a
 
-hashlink 0.9.1 [cargo; windows-release]
+hashlink 0.12.3 [cargo; windows-release]
 Declared license: MIT OR Apache-2.0
-Source: https://github.com/kyren/hashlink
+Source: https://github.com/djc/hashlink
 Notice: LICENSE-APACHE — 7e1b38c60796dd9949d6f26bd124e353a4a709b70e90810e2608f30195454da0
 Notice: LICENSE-MIT — e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c
 
@@ -2135,10 +2112,10 @@ Declared license: MIT
 Source: https://github.com/rust-lang/compiler-builtins
 Notice: LICENSE.txt — 5f5535fee8ec2ca694194338af28838569d643911d535632f8fcdfa748851a0c
 
-libsqlite3-sys 0.30.1 [cargo; windows-release]
+libsqlite3-sys 0.39.1 [cargo; windows-release]
 Declared license: MIT
 Source: https://github.com/rusqlite/rusqlite
-Notice: LICENSE — 1b22c746764567f538d003a5ed8abf27e3957939727be7e896f928a37724c40f
+Notice: LICENSE — 6061b8ea5b16d94a796c9837aadc73a8e72a11b3045c98d3a0712d2a0fef84ac
 
 link-section 0.18.1 [cargo; windows-release]
 Declared license: Apache-2.0 OR MIT
@@ -3179,10 +3156,10 @@ Source: https://github.com/RustCrypto/RSA
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 Notice: LICENSE-MIT — 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
 
-rusqlite 0.32.1 [cargo; windows-release]
+rusqlite 0.41.0 [cargo; windows-release]
 Declared license: MIT
 Source: https://github.com/rusqlite/rusqlite
-Notice: LICENSE — 1b22c746764567f538d003a5ed8abf27e3957939727be7e896f928a37724c40f
+Notice: LICENSE — 6061b8ea5b16d94a796c9837aadc73a8e72a11b3045c98d3a0712d2a0fef84ac
 
 russh 0.66.2 [cargo; windows-release]
 Declared license: Apache-2.0
@@ -3649,7 +3626,7 @@ Source: https://github.com/shepmaster/snafu
 Notice: LICENSE-APACHE — e97b30029c15946eb8068ec054c270621034c9a8b63c0031c545b045f6af1867
 Notice: LICENSE-MIT — 8064997d0ed36532de166d86a7406dbcaa5efaaf5f0903de184a5a37fbe9299f
 
-socket2 0.5.10 [cargo; windows-release]
+socket2 0.5.10 [cargo; development-or-optional]
 Declared license: MIT OR Apache-2.0
 Source: https://github.com/rust-lang/socket2
 Notice: LICENSE-APACHE — 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
@@ -3975,11 +3952,6 @@ Declared license: MIT OR Apache-2.0
 Source: https://github.com/time-rs/time
 Notice: LICENSE-Apache — 4bf96504d6e83ce5c6fc7167f1795d9ceaa68e70ab86bc5d08ab93184262bbbe
 Notice: LICENSE-MIT — 7fdbca77dec6709aaa7ce778f43f3e8c5c860302c029f989dddc141bb036c87a
-
-tiny-keccak 2.0.2 [cargo; windows-release]
-Declared license: CC0-1.0
-Source: registry+https://github.com/rust-lang/crates.io-index
-Notice: LICENSE — 6d489af6292662d9e36d34ce49423784984a5f6e41d7b58f49b01264df59fa03
 
 tiny-skia 0.11.4 [cargo; windows-release]
 Declared license: BSD-3-Clause
@@ -7297,29 +7269,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-TEXT 1b22c746764567f538d003a5ed8abf27e3957939727be7e896f928a37724c40f
-==============================================================================
-Copyright (c) 2014-2021 The rusqlite developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
 
 ==============================================================================
 TEXT 1b66e3be6894b377a3b48201fbe33aab04c6a214f09309100a532b70ed497687
@@ -14807,6 +14756,29 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+==============================================================================
+TEXT 6061b8ea5b16d94a796c9837aadc73a8e72a11b3045c98d3a0712d2a0fef84ac
+==============================================================================
+Copyright (c) 2014 The rusqlite developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ==============================================================================
 TEXT 615e13b59408589f9c761ddf67ade4008906d91d4b0b5f86e0ee63defa57ed9c
@@ -26900,35 +26872,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-TEXT d03325792f3dbc2674fb489cc812dc0e792f4c627a660275ebabe1d9a229de62
-==============================================================================
-Copyright (c) 2018 Tom Kaitchuck
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
 TEXT d10fa7c720bcb4daad01d60873373dc82a099cb71dde5d143e8d7f6b99325e2e
 ==============================================================================
 ===============================================================================
@@ -28769,31 +28712,6 @@ Copyright (c) .NET Foundation and Contributors
 Copyright (c) anatawa12 2023
 
 All rights reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-==============================================================================
-TEXT e35e8f8a37b546c01c7eb82d11d7554bb6292a29fc6147c21765d1e9c40b2bae
-==============================================================================
-The MIT License (MIT)
-
-Copyright 2017-2023 Eira Fransham.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

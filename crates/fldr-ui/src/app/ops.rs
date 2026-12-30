@@ -77,6 +77,21 @@ pub(crate) fn rename_target_error(from: &std::path::Path, to: &std::path::Path) 
     None
 }
 
+/// Only confirmed filesystem steps may move associations. A batch may use
+/// its temporary name for landing only when it owns that exact path.
+fn reconcile_rename(
+    tags: &flume::Sender<fldr_core::fs::tag_db::TagDbCmd>,
+    old: PathBuf,
+    planned: &std::path::Path,
+    actual: Option<PathBuf>,
+    parking: bool,
+) -> bool {
+    let Some(new) = actual else { return false };
+    let proceed = !parking || new == planned;
+    let _ = tags.send(fldr_core::fs::tag_db::TagDbCmd::RenamePath { old, new });
+    proceed
+}
+
 /// Ordered rename steps. First move blocked sources aside, then perform direct
 /// renames and finally move each parked source into its destination.
 struct BatchRenamePlan {
@@ -173,6 +188,19 @@ async fn run_batch_steps<Job, Step: std::future::Future<Output = bool>>(
 #[cfg(test)]
 mod batch_plan_tests {
     use super::plan_batch_renames;
+
+    #[test]
+    fn failed_rename_keeps_tags_and_alternate_parking_blocks_landing() {
+        use fldr_core::fs::tag_db::TagDbCmd;
+        let (tx, rx) = flume::unbounded();
+        assert!(!super::reconcile_rename(&tx, p("a"), &p("b"), None, false));
+        assert!(rx.is_empty());
+        for parking in [false, true] {
+            assert_eq!(super::reconcile_rename(&tx, p("a"), &p("b"), Some(p("b2")), parking), !parking);
+            assert!(matches!(rx.try_recv().unwrap(), TagDbCmd::RenamePath { old, new }
+                if old == p("a") && new == p("b2")));
+        }
+    }
     use std::path::PathBuf;
 
     fn p(name: &str) -> PathBuf {
@@ -291,19 +319,14 @@ impl App {
                 let tx = tx.clone();
                 async move {
                     #[cfg(windows)]
-                    let renamed = crate::shell_file_operation::rename_file(
+                    let actual = crate::shell_file_operation::rename_file(
                         from.clone(), to.clone(), op_id, tx, affected, owner, _parking,
                     ).await;
                     #[cfg(not(windows))]
-                    let renamed = fldr_core::fs::ops::rename_file(
+                    let actual = fldr_core::fs::ops::rename_file(
                         from.clone(), to.clone(), op_id, tx, affected,
-                    ).await;
-                    // Follow successful filesystem steps, including the temporary
-                    // names in a swap. A failed step must leave its tags alone.
-                    if renamed {
-                        let _ = tags.send(fldr_core::fs::tag_db::TagDbCmd::RenamePath { old: from, new: to });
-                    }
-                    renamed
+                    ).await.then(|| to.clone());
+                    reconcile_rename(tags, from, &to, actual, _parking)
                 }
             }).await;
         });
@@ -1204,13 +1227,7 @@ impl App {
             self.toast_error(error);
             return;
         }
-        // Keep any tags attached to the renamed path (and its subtree).
-        let _ = self
-            .tag_db_tx
-            .send(fldr_core::fs::tag_db::TagDbCmd::RenamePath {
-                old: from.clone(),
-                new: to.clone(),
-            });
+        let tags = self.tag_db_tx.clone();
         let op_id = self.state.next_op_id();
         let affected = self.affected_tabs_for_path(&from);
         let tx = self.tx.clone();
@@ -1218,9 +1235,14 @@ impl App {
         let owner = self.hwnd;
         self.rt.spawn(async move {
             #[cfg(windows)]
-            crate::shell_file_operation::rename_file(from, to, op_id, tx, affected, owner, false).await;
+            let actual = crate::shell_file_operation::rename_file(
+                from.clone(), to.clone(), op_id, tx, affected, owner, false,
+            ).await;
             #[cfg(not(windows))]
-            fldr_core::fs::ops::rename_file(from, to, op_id, tx, affected).await;
+            let actual = fldr_core::fs::ops::rename_file(
+                from.clone(), to.clone(), op_id, tx, affected,
+            ).await.then(|| to.clone());
+            reconcile_rename(&tags, from, &to, actual, false);
         });
     }
 

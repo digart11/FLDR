@@ -76,7 +76,7 @@ mod tests {
         for path in [
             r"D:\Windows\System32\config-backup",
             r"D:\project\Temp",
-            r"D:\Users\me\Temp\a",
+            r"D:\Users\example\Temp\a",
             r"D:\ProgramDatabase",
             r"C:\Windows\Temp",
         ] {
@@ -87,7 +87,9 @@ mod tests {
 
 /// Automatic statistics only: explicit manual calculations keep their existing policy.
 pub fn is_statistics_excluded(path: &Path) -> bool {
-    if is_scan_excluded(path) || fldr_model::automatic_stats::protected_path(path) { return true; }
+    if is_scan_excluded(path) { return true; }
+    if fldr_model::automatic_stats::system_size_path(path) { return false; }
+    if fldr_model::automatic_stats::protected_path(path) { return true; }
     #[cfg(windows)] {
         let roots = statistics_roots();
         let key = fldr_model::folder_stats::key(path);

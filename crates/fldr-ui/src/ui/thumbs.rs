@@ -9,7 +9,7 @@
 //! actually builds ask for a thumbnail.
 
 use crate::app::App;
-use crate::ui::inspector::rgba_to_render_image;
+use crate::ui::inspector::owned_rgba_to_render_image;
 use fldr_model::app_state::BgResult;
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage};
 use gpui::ColorExt as _;
@@ -222,7 +222,27 @@ mod geometry_tests {
     }
 }
 
+fn thumbnail_limits(minimized: bool, eco_background: bool) -> (usize, usize) {
+    if minimized { (0, 0) }
+    else if eco_background { (2, 1) }
+    else { (MAX_NATIVE_THUMB_INFLIGHT, MAX_EXT_THUMB_INFLIGHT) }
+}
+
+#[test]
+fn thumbnail_concurrency_tracks_window_activity() {
+    assert_eq!(thumbnail_limits(false, false), (16, 8));
+    assert_eq!(thumbnail_limits(false, true), (2, 1));
+    for eco in [true, false] { assert_eq!(thumbnail_limits(true, eco), (0, 0)); }
+}
+
 impl App {
+    fn thumbnail_limits(&self) -> (usize, usize) {
+        if self.eco_cleared && !self.thumb_textures.has_decode_headroom() {
+            return (0, 0);
+        }
+        thumbnail_limits(self.stats_minimized, self.was_inactive && self.state.settings.eco_mode)
+    }
+
     pub(crate) fn request_recycle_bin_status(&mut self, refresh: bool) {
         if !refresh && self.recycle_bin_status_checked { return; }
         if self.recycle_bin_status_inflight {
@@ -350,9 +370,10 @@ impl App {
     /// Apply a finished multi-tier Shell icon (called from the bg-result drain).
     #[cfg(target_os = "windows")]
     pub(crate) fn apply_shell_icon(&mut self, key: PathBuf, ticket: u64, tiers: Vec<(Vec<u8>, usize, usize)>) {
+        let tier_count = tiers.len();
         let imgs: Vec<_> = tiers
-            .iter()
-            .filter_map(|(rgba, w, h)| rgba_to_render_image(rgba, *w, *h))
+            .into_iter()
+            .filter_map(|(rgba, w, h)| owned_rgba_to_render_image(rgba, w, h))
             .collect();
         let icon = match imgs.len() {
             4 => Some(Arc::new(crate::icon_theme::MultiResIcon {
@@ -362,7 +383,7 @@ impl App {
                 full: imgs[3].clone(),
             })),
             // Grid-only native artwork: 32, 48 and jumbo, without resampling.
-            3 if key.to_string_lossy().starts_with("__fldr_grid__") && tiers.len() == 3 => Some(Arc::new(crate::icon_theme::MultiResIcon {
+            3 if key.to_string_lossy().starts_with("__fldr_grid__") && tier_count == 3 => Some(Arc::new(crate::icon_theme::MultiResIcon {
                 small: imgs[0].clone(),
                 medium: imgs[1].clone(),
                 large: imgs[2].clone(),
@@ -468,7 +489,7 @@ impl App {
     fn load_place_icon(&mut self, key: PathBuf, parsing_name: &'static str, refresh: bool) {
         if (!refresh && self.thumb_textures.contains_key(&key))
             || self.ext_thumb_inflight.contains(&key)
-            || self.ext_thumb_inflight.len() >= MAX_EXT_THUMB_INFLIGHT
+            || self.ext_thumb_inflight.len() >= self.thumbnail_limits().1
         {
             return;
         }
@@ -520,7 +541,7 @@ impl App {
         {
             return;
         }
-        if self.native_thumb_inflight.len() >= MAX_NATIVE_THUMB_INFLIGHT {
+        if self.native_thumb_inflight.len() >= self.thumbnail_limits().0 {
             self.thumbnail_waiting_for_slot = true;
             return;
         }
@@ -581,7 +602,7 @@ impl App {
         {
             return;
         }
-        if self.ext_thumb_inflight.len() >= MAX_EXT_THUMB_INFLIGHT {
+        if self.ext_thumb_inflight.len() >= self.thumbnail_limits().1 {
             self.thumbnail_waiting_for_slot = true;
             return;
         }
@@ -684,7 +705,7 @@ impl App {
         {
             return;
         }
-        if self.ext_thumb_inflight.len() >= MAX_EXT_THUMB_INFLIGHT {
+        if self.ext_thumb_inflight.len() >= self.thumbnail_limits().1 {
             self.thumbnail_waiting_for_slot = true;
             return;
         }
@@ -760,7 +781,7 @@ impl App {
             self.thumb_textures.remove(&path);
             return;
         }
-        let texture = (!rgba.is_empty()).then(|| rgba_to_render_image(&rgba, width, height)).flatten();
+        let texture = owned_rgba_to_render_image(rgba, width, height);
         let state = match texture {
             Some(texture) => ThumbState::Ready(texture),
             None => ThumbState::after_failure(previous.as_ref(), || self.schedule_thumbnail_retry()),
@@ -790,8 +811,9 @@ fn gif_thumbnail(path: &std::path::Path, edge: u32) -> Option<(Vec<u8>, usize, u
 
     let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let mut decoder = image::codecs::gif::GifDecoder::new(reader).ok()?;
-    let limits = image::Limits::default();
+    let limits = fldr_core::fs::preview::raster_limits();
     let (width, height) = decoder.dimensions();
+    limits.check_dimensions(width, height).ok()?;
     // A frame, the retained composition, and the decoded subframe can coexist.
     let frame_bytes = u64::from(width) * u64::from(height) * 4;
     if limits.max_alloc.is_some_and(|limit| frame_bytes.saturating_mul(4) > limit) {
@@ -851,28 +873,12 @@ fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
         fldr_core::fs::preview::decode_svg(path, max_edge)
     } else if fldr_model::preview_cache::is_model_ext(&ext) {
         fldr_core::fs::preview::model_thumbnail(path, max_edge)
-    } else if matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
-        // Retain the grid's existing raw-orientation policy. Multi-selection
-        // previews request their established EXIF orientation in core instead.
-        fldr_core::fs::preview::raster_thumbnail(path, max_edge, false).ok()
-            .or_else(|| {
-                // A JPEG extension sometimes survives a conversion. Only try
-                // another decoder when the signature identifies a different format.
-                let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-                let format = reader.format()?;
-                if format == image::ImageFormat::Jpeg { return None; }
-                let thumb = reader.decode().ok()?.thumbnail(max_edge, max_edge).into_rgba8();
-                let (w, h) = thumb.dimensions();
-                Some((thumb.into_raw(), w as usize, h as usize))
-            })
     } else if ext == "gif" {
         gif_thumbnail(path, max_edge)
     } else {
-        image::open(path).ok().map(|img| {
-            let thumb = img.thumbnail(max_edge, max_edge).to_rgba8();
-            let (w, h) = (thumb.width() as usize, thumb.height() as usize);
-            (thumb.into_raw(), w, h)
-        })
+        // The core path sniffs the actual format, applies EXIF once and
+        // preserves the reduced WIC fast path for eligible JPEGs.
+        fldr_core::fs::preview::raster_thumbnail(path, max_edge, true).ok()
     };
 
     #[cfg(target_os = "linux")]
@@ -893,5 +899,26 @@ fn decode_thumbnail(path: &std::path::Path, max_edge: u32) -> BgResult {
             width: 0,
             height: 0,
         },
+    }
+}
+
+
+#[test]
+fn grid_thumbnail_uses_camera_orientation_and_detects_mislabeled_files() {
+    use image::ImageEncoder as _;
+    let dir = tempfile::tempdir().unwrap();
+    let pixels = image::RgbImage::from_pixel(40, 20, image::Rgb([30, 60, 90]));
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+    let mut exif = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+    encoder.set_exif_metadata(exif).unwrap();
+    encoder.encode_image(&pixels).unwrap();
+    drop(encoder);
+    for name in ["camera.jpg", "camera.png"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let BgResult::GridThumbnailReady { width, height, .. } = decode_thumbnail(&path, 80) else { panic!() };
+        assert_eq!((width, height), (40, 80));
     }
 }

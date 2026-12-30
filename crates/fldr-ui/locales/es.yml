@@ -1317,8 +1317,8 @@ sp_inspector_width: "Ancho del inspector"
 sp_thumbnail_size: "Tamaño de miniaturas"
 sp_eco: "Modo eco"
 sp_eco_desc: "Libera memoria mientras FLDR está en segundo plano."
-sp_goto_index: "Indexar todas las unidades para Ir a"
-sp_goto_index_desc: "Incluye todas las unidades y distros WSL; usa más memoria."
+sp_goto_index: "Buscar en todas las unidades en Ir a"
+sp_goto_index_desc: "Busca carpetas en memoria sin cambiar el índice guardado."
 sp_thumb_cache: "Memoria de miniaturas"
 sp_thumb_cache_desc: "Presupuesto de memoria GPU para miniaturas. Se aplica al reiniciar."
 sp_version: "Versión"
@@ -1411,3 +1411,10 @@ sp_build_identity: Build identity
 sp_build_date: Build date (UTC)
 sp_build_configuration: Build configuration
 sp_copy_version: Copy Version Information
+goto_here: "Aquí"
+goto_quick: "Rápida"
+goto_indexed: "Índice"
+goto_reveal: "Mostrar en carpeta"
+goto_here_tip: "Carpeta actual y subcarpetas. Sin índice guardado, se comprueban hasta 50.000 elementos en seis niveles. Ctrl+Espacio cambia el ámbito."
+goto_indexed_tip: "Busca en las ubicaciones guardadas. Los permisos pueden limitar los resultados. Ctrl+Espacio busca aquí."
+goto_quick_tip: "Sugerencias temporales de carpetas comunes y hasta 10.000 archivos cercanos. Ctrl+Espacio busca aquí."

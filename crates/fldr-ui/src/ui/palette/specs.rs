@@ -17,7 +17,9 @@ use std::path::PathBuf;
 
 /// How many local matches to include in each query's snapshot.
 const GOTO_LIMIT: usize = 100;
-/// Per-section cap for goto results (Carpetas / Archivos).
+/// Rank the full candidate window but construct widgets for one page only.
+const GOTO_PAGE: usize = 40;
+#[cfg(not(windows))]
 const GOTO_SECTION_LIMIT: usize = 25;
 /// Per-category cap for the goto's empty-query home sections.
 const GOTO_HOME_LIMIT: usize = 8;
@@ -27,6 +29,20 @@ const GOTO_HOME_LIMIT: usize = 8;
 #[derive(Default)]
 pub(crate) struct GotoSnapshot {
     key: Option<(String, PathBuf, bool, bool)>,
+    catalog_revision: u64,
+    here: bool,
+    page: usize,
+    // Larger candidate windows may reorder ties. Remember which identities
+    // actually appeared on earlier pages, not just a numerical offset.
+    seen: Vec<Vec<PathBuf>>,
+    more: bool,
+    refreshing: bool,
+    pub(super) anchor: Option<PathBuf>,
+    pub(super) restore_anchor: bool,
+    #[cfg(windows)]
+    refresh_after: Option<std::time::Instant>,
+    #[cfg(windows)]
+    requested_revision: Option<u64>,
     results: Option<(Vec<fldr_core::search::nucleo_pool::IndexEntry>, bool)>,
 }
 
@@ -34,8 +50,8 @@ impl GotoSnapshot {
     fn prepare(&mut self, query: &str, root: &std::path::Path, scoped: bool, show_hidden: bool) {
         let key = (query.to_owned(), root.to_path_buf(), scoped, show_hidden);
         if self.key.as_ref() != Some(&key) {
-            self.key = Some(key);
-            self.results = None;
+            let here = self.here;
+            *self = Self { key: Some(key), here, ..Default::default() };
         }
     }
 
@@ -46,8 +62,68 @@ impl GotoSnapshot {
         *self = Self::default();
     }
 
+    // A notify wakes the maintenance task itself. Request one frame per
+    // new revision, then let rendering retire the old query and its worker.
+    #[cfg(windows)]
+    pub(crate) fn request_catalog_frame(&mut self, revision: u64) -> bool {
+        if self.key.is_none() || self.catalog_revision == revision
+            || self.requested_revision == Some(revision)
+        {
+            return false;
+        }
+        self.requested_revision = Some(revision);
+        true
+    }
+
     pub(crate) fn is_pending(&self) -> bool {
-        self.results.is_none()
+        self.results.is_none() || self.refreshing
+    }
+
+    fn window_limit(&self) -> usize {
+        (self.page + 1).saturating_mul(GOTO_PAGE).saturating_add(1)
+    }
+
+    fn move_page(&mut self, next: bool) -> bool {
+        if next {
+            if !self.more { return false; }
+            let Some((entries, _)) = self.results.as_ref() else { return false };
+            self.seen.push(entries.iter().map(|e| e.path.clone()).collect());
+        } else if self.seen.pop().is_none() {
+            return false;
+        }
+        self.page = self.seen.len();
+        self.anchor = None;
+        self.restore_anchor = false;
+        self.results = None;
+        self.refreshing = false;
+        self.more = false;
+        true
+    }
+
+    fn publish_page(&mut self, entries: &[fldr_core::search::nucleo_pool::IndexEntry], order: Vec<usize>) {
+        let seen: std::collections::HashSet<_> = self.seen.iter().flatten().collect();
+        let mut unseen = order.into_iter().filter(|&idx| !seen.contains(&entries[idx].path));
+        let page = unseen.by_ref().take(GOTO_PAGE).map(|idx| entries[idx].clone()).collect();
+        self.more = unseen.next().is_some();
+        self.publish(page, false);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refresh_delay(&self, revision: u64) -> Option<std::time::Duration> {
+        if self.key.is_none() || self.catalog_revision == revision
+            || self.requested_revision == Some(revision) || self.is_pending() {
+            return None;
+        }
+        self.refresh_after.map(|due| due.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    #[cfg(windows)]
+    fn consume_revision(&mut self, revision: u64) {
+        self.catalog_revision = revision;
+        self.requested_revision = None;
+        // Collapse a burst into the last committed generation. A sufficiently
+        // quiet palette has no timer, and never interrupts an in-flight query.
+        self.refresh_after = Some(std::time::Instant::now() + std::time::Duration::from_millis(240));
     }
 
     fn publish(
@@ -56,7 +132,9 @@ impl GotoSnapshot {
         files_first: bool,
     ) {
         if self.is_pending() {
+            self.restore_anchor = self.results.is_some() && self.anchor.is_some();
             self.results = Some((entries, files_first));
+            self.refreshing = false;
         }
     }
 }
@@ -336,7 +414,7 @@ fn split_query_base(query: &str) -> Option<(PathBuf, String)> {
     }
     let pos = q.rfind(['/', '\\'])?;
     let (base, rest) = q.split_at(pos + 1);
-    let base_trimmed = if base.len() > 1 && (base.ends_with('/') || base.ends_with('\\')) && !base.ends_with("://") && base != "/" {
+    let base_trimmed = if !(base.len()==3 && bytes[1]==b':') && base.len() > 1 && (base.ends_with('/') || base.ends_with('\\')) && !base.ends_with("://") && base != "/" {
         base.trim_end_matches(['/', '\\'])
     } else {
         base
@@ -431,6 +509,79 @@ mod goto_query_tests {
         assert_eq!(goto_location_label(&path, Some(home)), format!("~{0}developer{0}git", std::path::MAIN_SEPARATOR));
         assert_eq!(goto_location_label(&home.join("pexer"), Some(home)), "~");
         assert_eq!(goto_location_label(Path::new("D:\\Projects\\egui-app"), Some(home)), "D:\\Projects");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn catalog_wake_cannot_starve_the_frame_that_consumes_it() {
+        let mut snapshot = GotoSnapshot::default();
+        assert!(!snapshot.request_catalog_frame(1));
+        snapshot.prepare("needle", std::path::Path::new(r"D:\test"), true, false);
+        assert!(snapshot.request_catalog_frame(1));
+        // The self-observer wakes us again before paint.
+        assert!(!snapshot.request_catalog_frame(1));
+        assert!(snapshot.request_catalog_frame(2));
+        assert!(!snapshot.request_catalog_frame(2));
+        snapshot.invalidate(&std::sync::atomic::AtomicU64::new(0));
+        snapshot.prepare("needle", std::path::Path::new(r"D:\test"), true, false);
+        // Rendering prepares a fresh key before recording the revision.
+        snapshot.consume_revision(2);
+        assert_eq!(snapshot.refresh_delay(3), None); // in flight
+        snapshot.publish(Vec::new(), false);
+        assert_eq!(snapshot.refresh_delay(2), None);
+        assert!(snapshot.refresh_delay(3).is_some());
+        assert!(!snapshot.request_catalog_frame(2));
+        assert!(snapshot.request_catalog_frame(3));
+    }
+
+    #[test]
+    fn goto_pages_retain_selection_only_on_same_query_and_scope() {
+        use super::GOTO_PAGE;
+        let mut snap = GotoSnapshot::default();
+        snap.here = true;
+        let root = Path::new("folder");
+        snap.prepare("report", root, true, false);
+        assert!(snap.here);
+        assert_eq!(snap.window_limit(), GOTO_PAGE+1);
+        snap.publish(Vec::new(), false);
+        snap.anchor = Some(root.join("report.txt"));
+        snap.page = 1;
+        snap.refreshing = true;
+        snap.publish(Vec::new(), false);
+        assert!(snap.restore_anchor);
+        assert!(!snap.is_pending());
+        assert_eq!(snap.window_limit(), 2*GOTO_PAGE+1);
+        snap.prepare("new", root, true, false);
+        assert_eq!(snap.page, 0);
+        assert!(snap.anchor.is_none() && snap.here);
+    }
+
+    #[test]
+    fn goto_growth_and_reranking_do_not_duplicate_or_skip_a_page() {
+        use fldr_core::search::nucleo_pool::IndexEntry;
+        use super::GOTO_PAGE;
+        let mut snap = GotoSnapshot::default();
+        let entries: Vec<_> = (0..GOTO_PAGE * 2 + 1).map(|i| IndexEntry {
+            path: format!("folder/project_{i}.txt").into(), is_dir: false
+        }).collect();
+        snap.publish_page(&entries, (0..GOTO_PAGE+1).collect());
+        assert!(snap.more && snap.move_page(true));
+        snap.publish_page(&entries, (0..entries.len()).rev().collect());
+        assert!(snap.more && snap.move_page(true));
+        snap.publish_page(&entries, (0..entries.len()).collect());
+        assert!(!snap.more);
+        let tail = &snap.results.as_ref().unwrap().0;
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].path, entries[GOTO_PAGE].path);
+        assert!(snap.move_page(false));
+        assert_eq!(snap.page, 1);
+    }
+
+    #[test]
+    fn drive_search_preserves_the_root_separator() {
+        let (root, q) = split_query_base(r"D:\photos").unwrap();
+        assert_eq!(root, Path::new(r"D:\"));
+        assert_eq!(q, "photos");
     }
 
     #[test]
@@ -687,7 +838,7 @@ impl App {
 
         let mut search_prefix: Option<gpui::AnyElement> = None;
         let mut sections = if trimmed.is_empty() {
-            self.goto_snapshot = Default::default();
+            self.goto_snapshot = GotoSnapshot { here: self.goto_snapshot.here, ..Default::default() };
             self.goto_home_sections(focused_tile, pane)
         } else if content_mode {
             self.goto_snapshot = Default::default();
@@ -721,16 +872,27 @@ impl App {
             // Scoped fuzzy: an absolute-path prefix moves the index root into
             // that folder (relative-path haystacks, files included) and
             // matches the remainder inside it.
-            let scoped = split_query_base(trimmed);
+            let scoped = split_query_base(trimmed).or_else(|| self.goto_snapshot.here
+                .then(|| (self.goto_default_root(), trimmed.to_owned())));
             let (root, needle) = scoped
                 .clone()
                 .unwrap_or_else(|| (self.goto_default_root(), trimmed.to_string()));
-            self.goto_snapshot.prepare(
-                trimmed,
-                &root,
-                scoped.is_some(),
-                self.state.settings.show_hidden,
-            );
+            let key_changed = self.goto_snapshot.key.as_ref().is_none_or(|k|
+                k.0 != trimmed || k.1 != root || k.2 != scoped.is_some() || k.3 != self.state.settings.show_hidden);
+            self.goto_snapshot.prepare(trimmed, &root, scoped.is_some(), self.state.settings.show_hidden);
+            #[cfg(windows)]
+            let refresh = self.goto_snapshot.requested_revision.is_some();
+            #[cfg(not(windows))]
+            let refresh = false;
+            if key_changed || refresh {
+                if refresh {
+                    self.goto_snapshot.refreshing = true;
+                }
+                #[cfg(windows)]
+                self.goto_snapshot.consume_revision(fldr_core::search::native::revision());
+                self.retire_goto_request();
+            }
+            let window_limit = self.goto_snapshot.window_limit();
             let current_root = self.goto_default_root();
             let recent = self.recent_folders();
             let bookmarks: Vec<_> = self
@@ -745,22 +907,17 @@ impl App {
                 search_prefix = Some(goto_scope_pill(base, cx));
             }
 
-            let service_entries = if scoped.is_none() {
-                if let Some((cached_query, items, complete)) = &self.goto_service_cache {
-                    if cached_query == trimmed {
-                        Some((items.as_ref().clone(), *complete))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            #[cfg(windows)]
+            let native = fldr_core::search::native::enabled() &&
+                (scoped.is_none() || fldr_core::search::native::has_hints(&root));
+            #[cfg(not(windows))]
+            let native = false;
+            let service_entries = self.goto_service_cache.as_ref()
+                .filter(|(cached, _, _)| cached == trimmed && (native || (cfg!(not(windows)) && scoped.is_none())))
+                .map(|(_, items, complete)| (items.clone(), *complete));
 
             if self.state.overlay.show_goto_bar
-                && scoped.is_none()
+                && (native || (cfg!(not(windows)) && scoped.is_none()))
                 && self.goto_snapshot.is_pending()
                 && service_entries.is_none()
                 && self.goto_service_inflight.as_deref() != Some(trimmed)
@@ -774,13 +931,31 @@ impl App {
                 let query_str = trimmed.to_string();
                 let tx = self.tx.clone();
                 let gen_arc = self.goto_service_generation.clone();
+                #[cfg(windows)]
+                let search_base = scoped.as_ref().map(|(p,_)| p.clone());
+                #[cfg(windows)]
+                let search_text = needle.clone();
+                #[cfg(windows)]
+                let show_hidden = self.state.settings.show_hidden;
                 self.rt.spawn(async move {
+                    #[cfg(windows)]
+                    let response = {
+                        let current = gen_arc.clone();
+                        tokio::task::spawn_blocking(move || {
+                            fldr_core::search::native::search_checked(
+                                search_base.as_deref(), &search_text, show_hidden, window_limit, false,
+                                || current.load(std::sync::atomic::Ordering::Acquire) != gen,
+                            ).ok_or(())
+                        }).await
+                    };
+                    #[cfg(not(windows))]
+                    let response = {
                     let mut req = fldr_core::search::SearchQuery::text(&query_str);
                     req.generation = gen;
                     req.limit = GOTO_SECTION_LIMIT;
                     req.interactive = true;
                     let request_generation = gen_arc.clone();
-                    let response = tokio::task::spawn_blocking(move || {
+                    tokio::task::spawn_blocking(move || {
                         // Check again when the blocking worker starts so
                         // superseded keystrokes never queue service I/O.
                         if request_generation.load(std::sync::atomic::Ordering::SeqCst) != gen {
@@ -831,7 +1006,8 @@ impl App {
                             _ => Err(std::io::Error::other("goto search failed")),
                         }
                     })
-                    .await;
+                    .await
+                    };
                     if gen_arc.load(std::sync::atomic::Ordering::SeqCst) != gen {
                         return;
                     }
@@ -854,35 +1030,36 @@ impl App {
                 });
             }
 
-            // A persisted service index can miss newer folders that the live
-            // local walk already found. Keep both sources, with one row per path.
+            // The native worker overlays rolled-back changes and rechecks
+            // access. Do not recursively walk a drive for a partial branch.
             let pending = self.goto_snapshot.is_pending();
-            // A published page stays frozen until its query changes. Watcher
-            // invalidations must not restart a walk whose results can't be used.
-            if pending {
+            let local = !native || self.goto_service_failed.is_some()
+                || (scoped.is_none() && self.goto_extended_index());
+            if pending && local {
                 self.ensure_goto_index(root.clone(), scoped.is_some());
             }
-            if let (true, Some(index)) = (pending, &mut self.goto_index) {
-                index.matcher
-                    .set_pattern(&fldr_core::search::navigation::normalized_name(
-                        &needle, true,
-                    ));
-                index.matcher.tick();
-                // Publish both sources together. Showing a provisional local page
-                // first would still reorder the rows when the service page arrives.
-                // A new scoped index (or service fallback) has no other source
-                // to answer the query: wait for its walk and matcher to finish,
-                // including the empty-directory case.
-                let local_ready = if scoped.is_some() || service_entries.is_none() {
-                    index.matcher.is_complete()
-                } else {
-                    !index.matcher.is_pending()
-                };
-                if local_ready && self.goto_service_inflight.is_none() {
-                    let mut entries = merge_goto_entries(
-                        index.matcher.results(GOTO_LIMIT),
-                        service_entries.map_or_else(Vec::new, |(items, _)| items),
-                    );
+            if pending && self.goto_service_inflight.is_none() {
+                let mut streamed = false;
+                let mut local_rows = Vec::new();
+                if local {
+                    if let Some(index) = &mut self.goto_index {
+                        index.matcher.set_pattern(&fldr_core::search::navigation::normalized_name(
+                            &needle, true,
+                        ));
+                        index.matcher.tick();
+                        streamed = !index.matcher.is_complete();
+                        local_rows = index.matcher.results(window_limit);
+                        #[cfg(windows)]
+                        if native && service_entries.is_some() {
+                            local_rows.retain(|e| !fldr_core::search::native::has_hints(
+                                e.path.parent().unwrap_or(&e.path)));
+                        }
+                    }
+                }
+                // Provisional suggestions only until the local matcher finishes.
+                if !streamed || !local_rows.is_empty() || service_entries.is_some() {
+                    let entries = merge_goto_entries(local_rows,
+                        service_entries.map_or_else(Vec::new, |(items, _)| items.as_ref().clone()));
                     let preference_root = scoped.as_ref().map(|(base, _)| base.as_path());
                     let relative_path = |path: &PathBuf| {
                         preference_root
@@ -890,11 +1067,9 @@ impl App {
                             .unwrap_or(path.as_path())
                             .to_path_buf()
                     };
-                    entries.retain(|entry| {
-                        let noise = path_noise(&relative_path(&entry.path), &needle);
-                        (scoped.is_some() || noise < 3)
-                            && (self.state.settings.show_hidden || noise < 2)
-                    });
+                    // Noise changes the score, never the visibility of an
+                    // authorized catalog match. Hidden entries were filtered
+                    // by the source before building its candidate heap.
                     let noise: Vec<_> = entries
                         .iter()
                         .map(|entry| path_noise(&relative_path(&entry.path), &needle))
@@ -936,64 +1111,27 @@ impl App {
                     } else {
                         vec![None; entries.len()]
                     };
+                    let quality: Vec<_> = names.iter().map(|n| filename_match_quality(n, &needle)).collect();
                     let mut order: Vec<usize> = (0..entries.len()).collect();
                     order.sort_by(|&a, &b| {
-                        segment_scores[b]
-                            .cmp(&segment_scores[a])
-                            .then_with(|| {
-                                filename_match_quality(&names[b], &needle)
-                                    .min(2)
-                                    .cmp(&filename_match_quality(&names[a], &needle).min(2))
-                            })
+                        quality[b].cmp(&quality[a])
+                            .then_with(|| segment_scores[b].cmp(&segment_scores[a]))
                             .then_with(|| noise[a].cmp(&noise[b]))
-                            .then_with(|| {
-                                filename_match_quality(&names[b], &needle)
-                                    .cmp(&filename_match_quality(&names[a], &needle))
-                            })
                             .then_with(|| familiarity[a].cmp(&familiarity[b]))
-                            .then_with(|| match (name_scores[a], name_scores[b]) {
-                                (Some(x), Some(y)) => y.cmp(&x),
-                                (Some(_), None) => std::cmp::Ordering::Less,
-                                (None, Some(_)) => std::cmp::Ordering::Greater,
-                                (None, None) => std::cmp::Ordering::Equal,
-                            })
-                            .then_with(|| {
-                                entries[a]
-                                    .path
-                                    .components()
-                                    .count()
-                                    .cmp(&entries[b].path.components().count())
-                            })
+                            .then_with(|| name_scores[b].cmp(&name_scores[a]))
+                            .then_with(|| entries[b].is_dir.cmp(&entries[a].is_dir))
+                            .then_with(|| names[a].len().cmp(&names[b].len()))
                             .then_with(|| entries[a].path.cmp(&entries[b].path))
                     });
-
-                    // Only a literal exact file match earns priority over the
-                    // folders section. This order is frozen with the entries.
-                    let files_first = order.first().is_some_and(|&i| {
-                        !entries[i].is_dir && filename_match_quality(&names[i], &needle) == 4
-                    });
-                    let ranked = order.into_iter().map(|idx| entries[idx].clone()).collect();
-                    self.goto_snapshot.publish(ranked, files_first);
+                    let snap = &mut self.goto_snapshot;
+                    snap.publish_page(&entries, order);
+                    snap.refreshing = streamed;
                 }
             }
-            let (entries, files_first) = self.goto_snapshot.results.clone().unwrap_or_default();
-
-            // Each category capped — and the matched characters of the name
-            // tinted for scanability.
-            let mut folders: Vec<PaletteItem> = Vec::new();
-            let mut files: Vec<PaletteItem> = Vec::new();
-            for entry in &entries {
-                let bucket = if entry.is_dir {
-                    &mut folders
-                } else {
-                    &mut files
-                };
-                if bucket.len() >= GOTO_SECTION_LIMIT {
-                    if folders.len() >= GOTO_SECTION_LIMIT && files.len() >= GOTO_SECTION_LIMIT {
-                        break;
-                    }
-                    continue;
-                }
+            let entries = self.goto_snapshot.results.as_ref()
+                .map_or(&[][..], |(items, _)| items.as_slice());
+            let mut matches = Vec::with_capacity(entries.len());
+            for entry in entries {
                 let mut item = goto_index_item(entry.clone(), focused_tile, pane);
                 item.highlight = self.fuzzy_scorer.match_ranges(&needle, &item.title);
                 if item.highlight.is_none() {
@@ -1002,46 +1140,30 @@ impl App {
                 if let Some(desc) = &item.description {
                     item.description_highlight = Some(match_path_tokens(&needle, desc).ranges);
                 }
-                bucket.push(item);
+                matches.push(item);
             }
             let direct_path = dirs::home_dir()
                 .and_then(|h| expand_home_query(trimmed, &h))
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(trimmed));
-            let direct_exists = direct_path.exists();
-            if direct_exists && !entries.iter().any(|e| e.path == direct_path) {
+            let direct_exists = direct_path.is_absolute()
+                && !trimmed.starts_with(r"\\")
+                && direct_path.exists();
+            if self.goto_snapshot.page == 0 && direct_exists && !entries.iter().any(|e| e.path == direct_path) {
                 let is_dir = direct_path.is_dir();
-                let direct_item = goto_item(direct_path.clone(), focused_tile, pane);
-                if is_dir {
-                    folders.insert(0, direct_item);
-                } else {
-                    files.insert(0, direct_item);
-                }
+                matches.insert(0, goto_index_item(fldr_core::search::nucleo_pool::IndexEntry {
+                    path: direct_path, is_dir,
+                }, focused_tile, pane));
             }
-
-            let dirs_sec = section_or_empty(
-                "dirs",
-                FldrIcon::Folder,
-                rust_i18n::t!("palette_sec_folders"),
-                folders,
-            );
-            let files_sec = section_or_empty(
-                "files",
-                FldrIcon::File,
-                rust_i18n::t!("palette_sec_files"),
-                files,
-            );
             let mut sections = Vec::new();
-            if files_first {
-                sections.extend(files_sec);
-                sections.extend(dirs_sec);
-            } else {
-                sections.extend(dirs_sec);
-                sections.extend(files_sec);
+            if !matches.is_empty() {
+                sections.push(PaletteSection::flat(matches));
             }
 
             let clean_name = needle.trim();
-            if !direct_exists && !clean_name.is_empty() {
+            if !direct_exists && !clean_name.is_empty() && !clean_name.contains(['/', '\\'])
+                && !self.goto_snapshot.is_pending() && !self.goto_snapshot.more
+                && self.goto_snapshot.page == 0 {
                 let mut create_folder_item = PaletteItem::new(
                     rust_i18n::t!("palette_create_folder", name = clean_name),
                     Action::CreateFolder {
@@ -1075,7 +1197,9 @@ impl App {
             sections
         };
 
-        if !content_mode && !trimmed.is_empty() && split_query_base(trimmed).is_none() {
+        if !content_mode && !trimmed.is_empty() && split_query_base(trimmed).is_none()
+            && !self.goto_snapshot.here && self.goto_snapshot.page == 0
+            && !self.goto_snapshot.more && !self.goto_snapshot.is_pending() {
             let mut semantic = Vec::new();
             for (icon, label, path, keywords) in [
                 (FldrIcon::TextFile, rust_i18n::t!("palette_places_documents"), dirs::document_dir(), "pdf paper docs informe text"),
@@ -1093,9 +1217,9 @@ impl App {
                     goto_entry(drive.label, drive.mount_point, icon, true, focused_tile, pane)
                 }));
             }
-            let mut places = section_or_empty("semantic-places", FldrIcon::House, rust_i18n::t!("palette_sec_places"), semantic);
-            places.append(&mut sections);
-            sections = places;
+            let places = section_or_empty("semantic-places", FldrIcon::House, rust_i18n::t!("palette_sec_places"), semantic);
+            let before_create = sections.iter().position(|s| s.id == "create").unwrap_or(sections.len());
+            sections.splice(before_create..before_create, places);
         }
 
         PaletteSpec {
@@ -1103,7 +1227,7 @@ impl App {
             kind: PaletteKind::Goto,
             sections,
             search_prefix,
-            search_buttons: vec![self.content_toggle_pill(content_mode, cx)],
+            search_buttons: self.goto_controls(content_mode, split_query_base(trimmed).is_some(), cx),
             footer: FooterSpec::Hints(vec![
                 FooterHint {
                     keys: vec![ShortcutHint::Label("Enter".into())],
@@ -1118,8 +1242,8 @@ impl App {
                     label: rust_i18n::t!("palette_footer_split").into(),
                 },
                 FooterHint {
-                    keys: vec![ShortcutHint::Label("Shift+↵".into())],
-                    label: rust_i18n::t!("palette_footer_window").into(),
+                    keys: vec![ShortcutHint::Label("Ctrl+R".into())],
+                    label: rust_i18n::t!("goto_reveal").into(),
                 },
                 FooterHint {
                     keys: vec![ShortcutHint::Label("Tab".into())],
@@ -1138,6 +1262,76 @@ impl App {
         }
     }
 
+    fn retire_goto_request(&mut self) {
+        self.goto_service_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.goto_service_cache = None;
+        self.goto_service_inflight = None;
+        self.goto_service_failed = None;
+    }
+
+    pub(super) fn switch_goto_scope(&mut self) {
+        if self.state.profiles.active().search_in_content
+            || split_query_base(&self.state.overlay.goto_state.query).is_some() {
+            return;
+        }
+        self.retire_goto_request();
+        self.goto_snapshot = GotoSnapshot { here: !self.goto_snapshot.here, ..Default::default() };
+        self.state.overlay.goto_state.selected_idx = super::INITIAL_SELECTION;
+    }
+
+    pub(super) fn change_goto_page(&mut self, next: bool) {
+        if !self.goto_snapshot.move_page(next) {
+            return;
+        }
+        self.state.overlay.goto_state.selected_idx = super::INITIAL_SELECTION;
+        self.retire_goto_request();
+    }
+
+    fn goto_controls(&mut self, content: bool, explicit: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut controls = Vec::new();
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let button = |id: &'static str, label: String, tip: String, run: fn(&mut App)| {
+            let view = cx.entity();
+            div().id(id).px_2().py(px(2.)).rounded_md().border_1().border_color(border)
+                .text_xs().text_color(muted).cursor_pointer().child(label)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    view.update(cx, |this, cx| { run(this); cx.notify(); });
+                }).into_any_element()
+        };
+        if !content {
+            if self.goto_snapshot.page > 0 {
+                controls.push(button("goto-back", "‹".into(), "Ctrl+PageUp".into(), |this| this.change_goto_page(false)));
+            }
+            if self.goto_snapshot.more || self.goto_snapshot.page > 0 {
+                controls.push(div().text_xs().text_color(muted).child((self.goto_snapshot.page + 1).to_string()).into_any_element());
+            }
+            if self.goto_snapshot.more {
+                controls.push(button("goto-next", "›".into(), "Ctrl+PageDown".into(), |this| this.change_goto_page(true)));
+            }
+            if !explicit {
+                #[cfg(windows)]
+                let indexed = fldr_core::search::native::enabled();
+                #[cfg(not(windows))]
+                let indexed = false;
+                let here = self.goto_snapshot.here;
+                let label = if here { rust_i18n::t!("goto_here") }
+                    else if indexed { rust_i18n::t!("goto_indexed") }
+                    else { rust_i18n::t!("goto_quick") };
+                let tip = if here { rust_i18n::t!("goto_here_tip") }
+                    else if indexed { rust_i18n::t!("goto_indexed_tip") }
+                    else { rust_i18n::t!("goto_quick_tip") };
+                controls.push(button("goto-scope", label.to_string(), tip.to_string(), App::switch_goto_scope));
+            }
+        }
+        controls.push(self.content_toggle_pill(content, cx));
+        controls
+    }
+
     /// The default fuzzy scope: the focused tab's directory (home as fallback).
     pub(crate) fn goto_default_root(&self) -> PathBuf {
         self.state
@@ -1153,6 +1347,11 @@ impl App {
     /// unscoped one is the global folder index.
     pub(crate) fn ensure_goto_index(&mut self, root: PathBuf, scoped: bool) {
         if self.goto_index.as_ref().is_some_and(|index| index.root == root && index.scoped == scoped) {
+            return;
+        }
+        #[cfg(windows)]
+        if !scoped && fldr_core::search::native::enabled()
+            && !self.goto_extended_index() && self.goto_service_failed.is_none() {
             return;
         }
         let matcher = fldr_core::search::nucleo_pool::NucleoPool::new();
@@ -1194,7 +1393,13 @@ impl App {
             }
         });
         if scoped {
-            fldr_core::fs::index::build_index_scoped(root.clone(), injector);
+            #[cfg(windows)]
+            let covered = fldr_core::search::native::covers(&root);
+            #[cfg(not(windows))]
+            let covered = false;
+            if !covered || self.goto_service_failed.is_some() {
+                fldr_core::fs::index::build_index_scoped(root.clone(), injector);
+            }
         } else {
             let extended = self.goto_extended_index();
             fldr_core::fs::index::build_goto_index(root.clone(), injector, extended);

@@ -10,6 +10,9 @@ pub(crate) fn builtin_document_preview(
     path: &Path,
     tools: &HashMap<String, PathBuf>,
 ) -> PreviewResult {
+    if crate::fs::preview::is_cloud_placeholder(path) {
+        return crate::fs::preview::offline_preview();
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -56,7 +59,9 @@ fn delimited_preview(path: &Path, default_delimiter: u8) -> PreviewResult {
 }
 
 pub(crate) fn delimited_bytes(bytes: &[u8], default_delimiter: u8, clipped: bool) -> PreviewResult {
-    let text = decode_delimited_text(bytes);
+    let Some((text, _)) = crate::fs::preview::encoding::decode_text(bytes, clipped) else {
+        return PreviewResult::Binary { size: bytes.len() as u64 };
+    };
     let delimiter = sniff_delimiter(&text, default_delimiter);
     let (mut rows, records_truncated) = delimited_records(&text, delimiter);
     let truncated = clipped || records_truncated;
@@ -72,38 +77,9 @@ pub(crate) fn delimited_bytes(bytes: &[u8], default_delimiter: u8, clipped: bool
     }
 }
 
-/// UTF-8 (BOM stripped) or, failing that, Windows-1252 — what Excel writes on
-/// Windows for "CSV (delimitado por comas)".
+#[cfg(test)]
 fn decode_delimited_text(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
-        let little = bytes[0] == 0xff;
-        let units: Vec<_> = bytes[2..].chunks_exact(2).map(|pair| {
-            if little { u16::from_le_bytes([pair[0], pair[1]]) }
-            else { u16::from_be_bytes([pair[0], pair[1]]) }
-        }).collect();
-        return String::from_utf16_lossy(&units);
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(e) if e.error_len().is_none() && e.valid_up_to() + 4 > bytes.len() => {
-            // Only the cut-off tail is invalid (bounded read split a char).
-            String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
-        }
-        Err(_) => bytes.iter().map(|&b| windows_1252(b)).collect(),
-    }
-}
-
-fn windows_1252(byte: u8) -> char {
-    const HIGH: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž',
-        '\u{8F}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}',
-        'ž', 'Ÿ',
-    ];
-    match byte {
-        0x80..=0x9F => HIGH[(byte - 0x80) as usize],
-        _ => byte as char,
-    }
+    crate::fs::preview::encoding::decode_text(bytes, false).unwrap().0
 }
 
 /// Locale-exported CSVs often use `;` (Spanish/European Excel) or tabs. Pick

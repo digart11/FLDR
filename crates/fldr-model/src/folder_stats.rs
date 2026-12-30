@@ -14,7 +14,26 @@ pub struct Mutation {
     pub suppress: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Change {
+    Explicit,
+    Watch(Instant),
+    Snapshot,
+}
+
 pub const CACHE_CAPACITY: usize = 512;
+// Busy system trees can change faster than their recursive totals complete.
+// Debounce only the expensive automatic fallback, never access checks, manual
+// requests, catalog responses or the initial listing of an unknown directory.
+fn watcher_delay(report: &SizeReport, pinned: bool) -> Duration {
+    if report.files.saturating_add(report.folders) >= 10_000 {
+        Duration::from_secs(8)
+    } else if pinned {
+        Duration::from_millis(1500)
+    } else {
+        Duration::from_millis(750)
+    }
+}
 pub const REFRESH_AGE: Duration = Duration::from_secs(15 * 60);
 pub const DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const MAX_REQUEST_PATHS: usize = 128;
@@ -88,6 +107,9 @@ pub struct DirectoryStats {
     pub state: State,
     pub calculated_at: SystemTime,
     pub observed_at: Instant,
+    /// The catalog still owns this branch but has overlapping watcher work.
+    /// Its checked value is for display only, never an exact or sortable result.
+    pub catalog_pending: bool,
 }
 impl DirectoryStats {
     pub fn new(path: PathBuf, report: SizeReport) -> Self {
@@ -95,7 +117,9 @@ impl DirectoryStats {
             State::Calculating
         } else if report.cancelled {
             State::Cancelled
-        } else if report.errors > 0 && report.files == 0 && report.folders == 0 {
+        } else if (report.errors > 0 || (report.skipped > 0 && report.first_error.is_some()))
+            && report.bytes == 0 && report.files == 0 && report.folders == 0
+        {
             State::Failed
         } else if report.errors > 0 || report.skipped > 0 {
             State::Partial
@@ -108,6 +132,7 @@ impl DirectoryStats {
             state,
             calculated_at: SystemTime::now(),
             observed_at: Instant::now(),
+            catalog_pending: false,
         }
     }
 }
@@ -140,6 +165,7 @@ pub struct Entry {
     pub stats: DirectoryStats,
     pub generation: u64,
     pub invalidated: bool,
+    from_catalog: bool,
     completed: Instant,
     aged: bool,
     refresh_due: bool,
@@ -263,10 +289,28 @@ impl Cache {
                 break;
             }
         }
-        if old != self.visible { self.victims = None; }
+        if old != self.visible {
+            self.victims = None;
+            // Offscreen paths no longer receive catalog revision callbacks.
+            // An access probe on return cannot prove their totals are current.
+            for path in old.difference(&self.visible) {
+                if let Some(entry) = self.entries.get_mut(path).filter(|e| e.from_catalog) {
+                    entry.invalidated = true;
+                    self.revision += 1;
+                }
+            }
+        }
     }
     pub fn visible_paths(&self) -> Vec<PathBuf> {
         self.visible.iter().cloned().collect()
+    }
+    pub fn guard_visible(&mut self) {
+        for path in &self.visible {
+            if self.entries.get(path).is_some_and(|e| e.stats.report.done) {
+                self.unverified.insert(path.clone());
+            }
+        }
+        self.revision += 1;
     }
     pub fn guard_newly_visible(&mut self, paths: &[PathBuf]) {
         for p in paths {
@@ -342,7 +386,9 @@ impl Cache {
             if !self.make_room(&path, None, true, !automatic) {
                 return None;
             }
-            if !force && self.entries.get(&path).is_some_and(|e|
+            // Manual verification can retain the same permitted snapshot as
+            // automatic verification. Access denial still discards it.
+            if !self.unverified.contains(&path) && self.entries.get(&path).is_some_and(|e|
                 matches!(e.stats.state, State::Completed | State::Partial)) {
                 if let Some(previous) = self.entries.remove(&path) { self.fallbacks.insert(path.clone(), previous); }
             }
@@ -353,6 +399,7 @@ impl Cache {
                     stats: DirectoryStats::new(path, SizeReport::default()),
                     generation: ticket.generation,
                     invalidated: false,
+                    from_catalog: false,
                     completed: now,
                     aged: false,
                     refresh_due: false,
@@ -411,6 +458,14 @@ impl Cache {
                         p.starts_with(&path) || (*subtree && path.starts_with(p)))
                 })
         };
+        // A watcher can invalidate a pinned root while its worker is still
+        // running. Publishing the snapshot must retain its quiet deadline.
+        let retry_after = if pinned && invalidated {
+            self.entries[&path].retry_after.map(|at| {
+                // The reservation did not know the size of a new tree yet.
+                at.max(now + watcher_delay(&stats.report, true))
+            })
+        } else { None };
         self.unverified.remove(&path);
         // A newly measured change is evidence against older ancestors, even
         // when the filesystem event came from outside the watched viewport.
@@ -433,10 +488,11 @@ impl Cache {
                 stats,
                 generation: ticket.generation,
                 invalidated,
+                from_catalog: false,
                 completed,
                 aged: false,
-                    refresh_due: false,
-                    retry_after: None,
+                refresh_due: false,
+                retry_after,
                 used: Cell::new(used),
                 pinned,
                 requested,
@@ -457,6 +513,15 @@ impl Cache {
         entry.used.set(self.touch());
         Some(entry)
     }
+    /// Supplement only the visible value. Never expose an access-gated
+    /// snapshot to the tooltip or accessibility layer.
+    pub fn display_snapshot(&self, path: &Path) -> Option<&DirectoryStats> {
+        let entry = self.entry(path)?;
+        if entry.stats.state == State::Calculating {
+            return self.fallbacks.get(&key(path)).map(|old| &old.stats);
+        }
+        Some(&entry.stats)
+    }
     /// Keep presentation separate from freshness and sorting decisions.
     pub fn display_metric(&self, path: &Path, metric: Metric, now: Instant) -> SizeCell {
         let state = self.metric_cell(path, metric, now);
@@ -467,6 +532,9 @@ impl Cache {
         };
         if let Some(old) = previous.filter(|e| matches!(e.stats.state, State::Completed | State::Partial)) {
             let r = &old.stats.report;
+            if metric == Metric::Bytes && old.stats.state == State::Partial && r.bytes == 0 {
+                return state;
+            }
             return SizeCell::Previous(match metric {
                 Metric::Bytes => r.bytes, Metric::Files => r.files, Metric::Folders => r.folders,
             });
@@ -483,13 +551,90 @@ impl Cache {
         stats.path = path.clone();
         let used = self.touch();
         self.entries.insert(path, Entry { stats, generation: self.generation,
-            invalidated: false, completed: now, aged: false, refresh_due: false,
+            invalidated: false, from_catalog: false, completed: now, aged: false, refresh_due: false,
             retry_after: None, used: Cell::new(used), pinned: false, requested: false, depth: 0 });
         self.victims = None;
         self.revision += 1;
     }
+    /// Catalog reads do not reserve the single manual/recursive scan slot.
+    pub fn viewport_ticket(&self) -> Ticket {
+        Ticket { generation: self.generation, change_epoch: self.epoch }
+    }
+
+    pub fn install_catalog(&mut self, ticket: Ticket, mut stats: DirectoryStats, previous: bool, now: Instant) -> bool {
+        let path = key(&stats.path);
+        if !self.visible.contains(&path) || !stats.report.done || stats.report.cancelled
+            || self.changes.front().is_some_and(|(epoch, _, _)| ticket.change_epoch + 1 < *epoch)
+            || self.changes.iter().any(|(epoch, changed, subtree)| {
+                *epoch > ticket.change_epoch && changed.as_ref().is_none_or(|p|
+                    p.starts_with(&path) || (*subtree && path.starts_with(p)))
+            })
+            || self.entries.get(&path).is_some_and(|entry|
+                entry.pinned || entry.generation > ticket.generation
+                || (previous && entry.generation != 0 && !entry.invalidated))
+            || !self.make_room(&path, None, true, false)
+        {
+            return false;
+        }
+        let pending = stats.catalog_pending;
+        let invalidated = previous || pending;
+        // Unrelated volume commits deliver the same visible summaries. Do
+        // not replace them, re-sort the pane or restart validation work.
+        if !self.unverified.contains(&path) {
+            if let Some(old) = self.entries.get_mut(&path).filter(|e|
+                e.from_catalog && e.invalidated == invalidated
+                && e.stats.catalog_pending == pending && e.stats.state == stats.state
+                && e.stats.report == stats.report)
+            {
+                if !invalidated {
+                    old.completed = now;
+                    old.aged = false;
+                    old.refresh_due = false;
+                }
+                return false;
+            }
+        }
+        stats.path = path.clone();
+        self.unverified.remove(&path);
+        self.fallbacks.remove(&path);
+        let used = self.touch();
+        self.entries.insert(path, Entry { stats, generation: ticket.generation,
+            invalidated, from_catalog: true, completed: now, aged: false, refresh_due: false,
+            // Let a pending commit settle rather than racing a second recursive
+            // walk. A lost wake or stalled writer can still fall back once.
+            retry_after: pending.then(|| now + Duration::from_secs(8)),
+            used: Cell::new(used), pinned: false, requested: true, depth: 0 });
+        self.victims = None;
+        self.revision += 1;
+        true
+    }
+
+    pub fn retire_catalog(&mut self, path: &Path) -> bool {
+        let p = key(path);
+        let Some(entry) = self.entries.get_mut(&p)
+            .filter(|e| e.from_catalog && !e.pinned)
+        else { return false };
+        // A definite miss (including loss of list rights) must gate even a
+        // provisional result. Retire ownership once, avoiding repeated probes.
+        entry.from_catalog = false;
+        entry.invalidated = true;
+        entry.stats.catalog_pending = false;
+        entry.retry_after = None;
+        self.unverified.insert(p);
+        self.revision += 1;
+        true
+    }
+
     pub fn guard_restored(&mut self) {
-        self.unverified.extend(self.entries.iter().filter(|(_,e)| e.generation == 0).map(|(p,_)| p.clone()));
+        // A disk snapshot is useful for display after the access check, but
+        // time alone cannot establish that no edits happened while closed.
+        for (p, e) in &mut self.entries {
+            // A checked viewport may already have arrived before disk IO.
+            if e.generation == 0 && !e.from_catalog {
+                e.invalidated = true;
+                self.unverified.insert(p.clone());
+            }
+        }
     }
     pub fn validation_paths(&self) -> Vec<PathBuf> {
         self.unverified.intersection(&self.visible).cloned().collect()
@@ -541,17 +686,35 @@ impl Cache {
     /// Scope invalidation covers known ancestors and descendants (rename/delete/overflow).
     /// None is conservative invalidation for operation messages without path information.
     pub fn invalidate(&mut self, path: Option<&Path>) {
-        self.change(path, true);
+        self.change(path, true, Change::Explicit);
     }
     pub fn mutation(&mut self, event: &Mutation) {
+        self.observe_change(event, Change::Explicit);
+    }
+    /// Our own cache write may change an ancestor's size, but must neither
+    /// trigger its own recursive scan nor cancel an existing quiet interval.
+    pub fn snapshot_mutation(&mut self, event: &Mutation) -> bool {
+        self.observe_change(event, Change::Snapshot)
+    }
+    /// Recursive watcher bursts invalidate immediately. Only the automatic
+    /// recursive fallback waits for a quiet interval on the affected branch.
+    /// Return whether presentation or persistence needs a wake. Subsequent
+    /// events still extend a dirty row's deadline and invalidate older tickets.
+    pub fn watch_mutation(&mut self, event: &Mutation, now: Instant) -> bool {
+        self.observe_change(event, Change::Watch(now))
+    }
+    fn observe_change(&mut self, event: &Mutation, observed: Change) -> bool {
         let path = key(&event.path);
-        self.change(Some(&path), event.subtree);
+        let revision = self.revision;
+        let mut changed = self.change(Some(&path), event.subtree, observed);
         if event.suppress {
+            let before = self.fallbacks.len() + self.entries.len();
             self.fallbacks.retain(|p,_| !p.starts_with(&path));
             self.unverified.retain(|p| !p.starts_with(&path));
             self.entries.retain(|p,e| {
                 if !p.starts_with(&path) { return true; }
                 if !e.pinned { return false; }
+                changed = true;
                 e.stats = DirectoryStats::new(p.clone(), SizeReport { errors: 1, done: true, ..Default::default() });
                 e.invalidated = false;
                 true
@@ -564,15 +727,38 @@ impl Cache {
                 }
             }
             self.victims = None;
+            changed |= before != self.fallbacks.len() + self.entries.len();
+            if changed && self.revision == revision {
+                // Removing an already stale entry also changes selection totals.
+                self.revision += 1;
+                self.automatic_slots = self.capacity;
+            }
         }
+        changed
     }
-    fn change(&mut self, path: Option<&Path>, subtree: bool) {
-        self.automatic_slots = self.capacity;
+    pub fn next_visible_retry(&self, now: Instant) -> Option<Instant> {
+        self.visible.iter().filter_map(|p| {
+            let entry = self.entries.get(p)?;
+            entry.retry_after.filter(|at| *at > now && !entry.pinned && entry.invalidated)
+        }).min()
+    }
+    fn change(&mut self, path: Option<&Path>, subtree: bool, observed: Change) -> bool {
         self.epoch += 1;
         let path = path.map(key);
-        let dirty = |entry: &mut Entry| {
+        let mut changed = matches!(observed, Change::Explicit);
+        let mut dirty = |entry: &mut Entry| {
+            changed |= !entry.invalidated;
             entry.invalidated = true;
-            entry.retry_after = None;
+            match observed {
+                Change::Watch(now) => {
+                    changed |= entry.retry_after.is_none();
+                    let quiet = now + watcher_delay(&entry.stats.report, entry.pinned);
+                    // Never shorten an outstanding journal reconciliation window.
+                    entry.retry_after = Some(entry.retry_after.unwrap_or(quiet).max(quiet));
+                }
+                Change::Explicit => entry.retry_after = None,
+                Change::Snapshot => {}
+            }
         };
         if let Some(changed) = path.as_ref().filter(|_| !subtree) {
             for ancestor in changed.ancestors() {
@@ -588,7 +774,11 @@ impl Cache {
         while self.changes.len() > 128 {
             self.changes.pop_front();
         }
-        self.revision += 1;
+        if changed {
+            self.automatic_slots = self.capacity;
+            self.revision += 1;
+        }
+        changed
     }
     /// Request a repaint at the freshness boundary without invalidating snapshots.
     pub fn expire(&mut self, now: Instant) -> bool {
@@ -760,7 +950,7 @@ impl Cache {
             stats.calculated_at = record.calculated_at;
             let completed = now.checked_sub(age.max(self.ttl)).unwrap_or(now);
             let used = self.touch();
-            self.entries.insert(path, Entry { stats, generation: 0, invalidated,
+            self.entries.insert(path, Entry { stats, generation: 0, invalidated, from_catalog: false,
                 completed, aged: true, refresh_due: false, retry_after: None, used: Cell::new(used),
                 pinned: false, requested: false, depth: 0 });
         }
@@ -826,6 +1016,197 @@ mod tests {
         stats.observed_at = now;
         stats
     }
+    #[test]
+    fn watcher_during_scan_defers_only_stale_siblings_and_wakes_after_quiet() {
+        let now = Instant::now();
+        let hot = PathBuf::from("root/hot");
+        let cold = PathBuf::from("root/cold");
+        let mut cache = Cache::default();
+        cache.set_visible([hot.clone(), cold.clone()]);
+        let ticket = cache.begin_automatic(std::slice::from_ref(&hot), now).unwrap();
+        let event = Mutation { path: hot.join("a"), suppress: false, subtree: false };
+        cache.watch_mutation(&event, now);
+        assert!(cache.publish(ticket, completed(&hot, 17, now), now));
+        cache.finish_missing(ticket, false, now);
+        assert_eq!(cache.display_cell(&hot, now), SizeCell::Previous(17));
+        assert_eq!(cache.exact_bytes(&hot, now), None);
+        assert!(!cache.automatic_candidate(&hot, now));
+        assert!(cache.automatic_candidate(&cold, now));
+        let at = cache.next_visible_retry(now).unwrap();
+        cache.watch_mutation(&event, at - Duration::from_millis(20));
+        let later = cache.next_visible_retry(at).unwrap();
+        assert!(cache.automatic_candidate(&hot, later));
+        assert_eq!(cache.next_visible_retry(later), None);
+        // A settled, live catalog answer supersedes any queued rescan.
+        assert!(cache.install_catalog(cache.viewport_ticket(), completed(&hot, 21, at), false, at));
+        assert_eq!(cache.exact_bytes(&hot, at), Some(21));
+        assert_eq!(cache.next_visible_retry(at), None);
+        cache.watch_mutation(&event, later);
+        assert!(cache.calculate(&[hot], later).is_some());
+    }
+
+    #[test]
+    fn hot_tree_extends_one_quiet_deadline_without_rearming_work_on_each_change() {
+        let now = Instant::now();
+        let p = PathBuf::from("root/users");
+        let mut cache = Cache::default();
+        cache.set_visible([p.clone()]);
+        let ticket = cache.begin_automatic(std::slice::from_ref(&p), now).unwrap();
+        let mut report = completed(&p, 99, now);
+        report.report.files = 75_000;
+        let event = Mutation { path: p.join("log"), suppress: false, subtree: false };
+        assert!(cache.watch_mutation(&event, now));
+        assert!(cache.publish(ticket, report, now));
+        cache.finish_missing(ticket, false, now);
+        let revision = cache.revision;
+        let outstanding = cache.viewport_ticket();
+        for i in 1..=10 {
+            let t = now + Duration::from_secs(i * 2);
+            assert!(!cache.watch_mutation(&event, t));
+            assert!(!cache.automatic_candidate(&p, t));
+            assert_eq!(cache.display_cell(&p, t), SizeCell::Previous(99));
+            assert_eq!(cache.exact_bytes(&p, t), None);
+        }
+        assert_eq!(cache.revision, revision);
+        assert!(!cache.snapshot_mutation(&event));
+        let deadline = cache.next_visible_retry(now).unwrap();
+        assert_eq!(deadline, now + Duration::from_secs(28));
+        assert!(!cache.install_catalog(outstanding, completed(&p, 7, deadline), false, deadline));
+        assert!(cache.automatic_candidate(&p, deadline));
+        assert!(cache.calculate(&[p], now).is_some());
+    }
+
+    #[test]
+    fn suppressing_a_stale_snapshot_still_evicts_it_and_notifies_selection() {
+        let now = Instant::now();
+        let p = PathBuf::from("root/secure");
+        let mut cache = Cache::default();
+        cache.set_visible([p.clone()]);
+        cache.install_visible(completed(&p, 99, now), now);
+        let event = Mutation { path: p.join("file"), suppress: false, subtree: false };
+        assert!(cache.watch_mutation(&event, now));
+        let revision = cache.revision;
+        assert!(cache.watch_mutation(&Mutation { path: p.clone(), suppress: true, subtree: true }, now));
+        assert_ne!(cache.revision, revision);
+        assert_eq!(cache.display_cell(&p, now), SizeCell::Unknown);
+    }
+
+    #[test]
+    fn returning_to_visible_rows_requires_access_without_invalidating_fresh_totals() {
+        let p = PathBuf::from("root/secure");
+        let now = Instant::now();
+        let mut c = Cache::default();
+        c.set_visible([p.clone()]);
+        c.install_visible(completed(&p, 10, now), now);
+        c.guard_visible();
+        assert_eq!(c.display_cell(&p, now), SizeCell::Unknown);
+        assert_eq!(c.validation_paths(), vec![p.clone()]);
+        c.validated(p.clone(), true);
+        assert_eq!(c.display_cell(&p, now), SizeCell::Exact(10));
+        c.guard_visible();
+        c.validated(p.clone(), false);
+        assert_eq!(c.display_cell(&p, now), SizeCell::Unknown);
+    }
+
+    #[test]
+    fn early_catalog_row_keeps_its_own_access_and_freshness_decision() {
+        let mut cache = Cache::default();
+        let p = PathBuf::from("root/a");
+        let now = Instant::now();
+        cache.set_visible([p.clone()]);
+        assert!(cache.install_catalog(cache.viewport_ticket(), completed(&p, 99, now), false, now));
+        cache.guard_restored();
+        assert!(cache.validation_paths().is_empty());
+        assert_eq!(cache.exact_bytes(&p, now), Some(99));
+    }
+
+    #[test]
+    fn pending_catalog_permission_loss_clears_previous_and_unknown_zero() {
+        let now = Instant::now();
+        let mut c = Cache::default();
+        let p = PathBuf::from("test/child");
+        c.set_visible([p.clone()]);
+        let mut pending = completed(&p, 0, now);
+        pending.catalog_pending = true;
+        pending.state = State::Partial;
+        pending.report.skipped = 1;
+        assert!(c.install_catalog(c.viewport_ticket(), pending, false, now));
+        assert_eq!(c.display_cell(&p, now), SizeCell::Stale);
+        assert!(c.retire_catalog(&p));
+        assert!(!c.retire_catalog(&p));
+        assert!(c.display_snapshot(&p).is_none());
+        c.validated(key(&p), false);
+        assert_eq!(c.display_cell(&p, now), SizeCell::Unknown);
+    }
+
+    #[test]
+    fn viewport_watcher_churn_keeps_previous_without_rescanning_or_sorting() {
+        let now = Instant::now();
+        let mut c = Cache::default();
+        let p = PathBuf::from("test/child");
+        c.set_visible([p.clone()]);
+        let t = c.viewport_ticket();
+        assert!(c.install_catalog(t, completed(&p, 42, now), false, now));
+        let old = c.revision;
+        assert!(!c.install_catalog(t, completed(&p, 42, now), false, now));
+        assert_eq!(c.revision, old);
+        let mut pending = completed(&p, 42, now);
+        pending.catalog_pending = true;
+        assert!(c.install_catalog(t, pending.clone(), false, now));
+        assert_eq!(c.display_cell(&p, now), SizeCell::Previous(42));
+        assert_eq!(c.exact_bytes(&p, now), None);
+        assert!(!c.automatic_candidate(&p, now));
+        assert!(!c.install_catalog(t, pending, false, now));
+        assert!(c.automatic_candidate(&p, now + Duration::from_secs(9)));
+        assert!(c.install_catalog(t, completed(&p, 78, now), false, now));
+        assert_eq!(c.exact_bytes(&p, now), Some(78));
+        assert!(c.retire_catalog(&p));
+        assert!(c.display_snapshot(&p).is_none());
+        c.validated(key(&p), false);
+        assert!(c.display_snapshot(&p).is_none());
+    }
+
+    #[test]
+    fn viewport_return_after_lost_coverage_requires_more_than_access() {
+        let now = Instant::now();
+        let mut c = Cache::default();
+        let p = PathBuf::from("test/child");
+        c.set_visible([p.clone()]);
+        assert!(c.install_catalog(c.viewport_ticket(), completed(&p, 42, now), false, now));
+        c.update_visible([]);
+        c.guard_newly_visible(std::slice::from_ref(&p));
+        c.set_visible([p.clone()]);
+        c.validated(key(&p), true);
+        assert_eq!(c.exact_bytes(&p, now), None);
+        assert_eq!(c.display_cell(&p, now), SizeCell::Previous(42));
+        assert!(c.automatic_candidate(&p, now));
+        assert!(c.install_catalog(c.viewport_ticket(), completed(&p, 76, now), false, now));
+        assert_eq!(c.exact_bytes(&p, now), Some(76));
+        assert!(c.retire_catalog(&p));
+        assert!(!c.retire_catalog(&p));
+        assert_eq!(c.exact_bytes(&p, now), None);
+    }
+
+    #[test]
+    fn viewport_batch_promotes_previous_and_rejects_late_rows() {
+        let now = Instant::now();
+        let mut c = Cache::default();
+        let p = PathBuf::from("test/child");
+        c.set_visible([p.clone()]);
+        let t = c.viewport_ticket();
+        assert!(c.install_catalog(t, completed(&p, 42, now), true, now));
+        assert_eq!(c.display_cell(&p, now), SizeCell::Previous(42));
+        assert_eq!(c.exact_bytes(&p, now), None);
+        assert!(c.install_catalog(t, completed(&p, 76, now), false, now));
+        assert_eq!(c.exact_bytes(&p, now), Some(76));
+        c.invalidate(Some(&p));
+        assert!(!c.install_catalog(t, completed(&p, 87, now), false, now));
+        let ticket = c.viewport_ticket();
+        assert!(c.begin(std::slice::from_ref(&p), now).is_some());
+        assert!(!c.install_catalog(ticket, completed(&p, 87, now), false, now));
+        assert_eq!(c.cell(&p, now),SizeCell::Calculating);
+    }
+
     #[test]
     fn resident_results_survive_selection_navigation_and_ordinary_time() {
         let now = Instant::now();
@@ -1107,6 +1488,23 @@ mod tests {
             .begin(&vec![root; MAX_REQUEST_PATHS + 1], now)
             .is_none());
     }
+    #[test]
+    fn unreadable_or_excluded_folder_is_unavailable_without_requeue() {
+        let now = Instant::now();
+        let path = PathBuf::from("protected");
+        let mut cache = Cache::default();
+        cache.set_visible([path.clone()]);
+        for (errors, skipped) in [(0, 1), (1, 0)] {
+            let ticket = cache.calculate(std::slice::from_ref(&path), now).unwrap();
+            let report = SizeReport { errors, skipped, done: true,
+                first_error: Some("Cannot enumerate the selected folder".into()), ..Default::default() };
+            assert!(cache.publish(ticket, DirectoryStats::new(path.clone(), report), now));
+            cache.finish_missing(ticket, false, now);
+            assert_eq!(cache.cell(&path, now), SizeCell::Failed);
+            assert!(!cache.automatic_candidate(&path, now));
+        }
+    }
+
     #[test]
     fn partial_failed_and_cancelled_results_are_never_exact() {
         let now = Instant::now();

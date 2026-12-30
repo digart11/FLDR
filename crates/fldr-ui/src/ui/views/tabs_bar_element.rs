@@ -66,6 +66,7 @@ pub(crate) struct TabsBarElement {
     drop_geometry: Rc<RefCell<TabDropGeometry>>,
     reorder: Option<crate::ui::tab_reorder::TabReorderPreview>,
     instant: bool,
+    window_count: Option<usize>,
     active: Option<TabId>,
     font: Font,
     font_size: Pixels,
@@ -92,7 +93,14 @@ struct TabGeom {
     opacity: f32,
 }
 
+struct TabCount {
+    tooltip: gpui::AnyElement,
+    pill: Slot,
+    digits: ShapedLine,
+}
+
 pub(crate) struct TabsBarPrepaint {
+    counter: Option<TabCount>,
     labels: Vec<ShapedLine>,
     geoms: Vec<TabGeom>,
     new_btn: Slot,
@@ -181,6 +189,7 @@ impl TabsBarElement {
             drop_geometry: Rc::default(),
             reorder: None,
             instant: false,
+            window_count: None,
             active,
             font,
             font_size,
@@ -195,6 +204,11 @@ impl TabsBarElement {
             outline,
             style: StyleRefinement::default(),
         }
+    }
+
+    pub(crate) fn window_count(mut self, total: Option<usize>) -> Self {
+        self.window_count = total;
+        self
     }
 
     pub(crate) fn interaction(
@@ -221,6 +235,66 @@ impl Styled for TabsBarElement {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }
+}
+
+fn count_hint(total: usize) -> String {
+    let noun = if total == 1 { "tab" } else { "tabs" };
+    format!("{total} open {noun} in this window")
+}
+
+// Keep the page and all hit regions untouched. When the add button is flush
+// right, the space above its centered plus glyph is still free.
+fn count_position(width: f32, height: f32, add_right: f32, label: f32, zoom: f32) -> (f32, f32) {
+    if width - add_right >= label + 12.0 * zoom {
+        (width - label - 8.0 * zoom, (height - 12.0 * zoom) * 0.5)
+    } else {
+        ((width - label - 4.0 * zoom).max(0.0), 0.5 * zoom)
+    }
+}
+
+// Keep the original pixel-snapped digit center independent of the fill and hit area.
+fn count_bounds(x: f32, y: f32, label: f32, zoom: f32) -> Slot {
+    let pad_y = y.min(1.5 * zoom);
+    Slot::new(x - 3.0 * zoom, y - pad_y, label + 6.0 * zoom, 12.0 * zoom + pad_y * 2.0)
+}
+
+// Above the add glyph the compact slot has only one spare pixel at the
+// right edge. In the normal gutter leave a gap next to the add button.
+fn count_capsule(anchor: &Slot, add_right: f32, zoom: f32) -> Slot {
+    let extra = if anchor.y <= 0.0 {
+        0.5 * zoom
+    } else {
+        (anchor.x - add_right - zoom).clamp(0.0, 2.5 * zoom)
+    };
+    Slot::new(anchor.x - extra, anchor.y, anchor.w + 2.0 * extra, anchor.h)
+}
+
+// DirectWrite bounds are relative to the baseline, with positive Y up.
+// Preserve shaped positions and bearings, including the narrow ink of a 1.
+fn count_ink(line: &ShapedLine, window: &Window) -> Option<Bounds<Pixels>> {
+    let mut ink: Option<Bounds<Pixels>> = None;
+    for run in &line.runs {
+        for glyph in &run.glyphs {
+            let digit = char::from(*line.text.as_bytes().get(glyph.index)?);
+            let b = window.text_system().typographic_bounds(run.font_id, line.font_size, digit).ok()?;
+            let origin = glyph.position + point(b.left(), -b.bottom());
+            let bounds = Bounds::new(origin, b.size);
+            ink = Some(ink.map_or(bounds, |previous| previous.union(&bounds)));
+        }
+    }
+    ink
+}
+
+fn count_origin(
+    pill: Bounds<Pixels>,
+    ink: Bounds<Pixels>,
+    baseline: Pixels,
+    snap: impl Fn(Pixels) -> Pixels,
+) -> gpui::Point<Pixels> {
+    // GPUI snaps the two edges of a quad separately. Center on those edges
+    // and leave the text renderer in charge of subpixel glyph placement.
+    let center = Bounds::from_corners(pill.origin.map(&snap), pill.bottom_right().map(snap)).center();
+    center - ink.center() - point(px(0.), baseline)
 }
 
 impl Element for TabsBarElement {
@@ -476,7 +550,31 @@ impl Element for TabsBarElement {
             });
         }
 
+        let counter = self.window_count.filter(|n| *n != 0 && show_add).map(|total| {
+            use gpui::prelude::*;
+            let text = total.to_string();
+            let width = (text.len() as f32 * 7.0 + 2.0) * zoom;
+            let (x, y) = count_position(bounds.size.width.into(), strip_h, new_x + new_sz, width, zoom);
+            let digits = shape_text(text, &self.font, px(10.5 * zoom), self.muted, window);
+            let mut label = gpui::div()
+                .id("window-tab-count")
+                .w(px(width))
+                .h(px(12.0 * zoom))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(count_hint(total)).build(window, cx)
+                })
+                .into_any_element();
+            label.layout_as_root(
+                size(gpui::AvailableSpace::Definite(px(width)), gpui::AvailableSpace::Definite(px(12.0 * zoom))),
+                window,
+                cx,
+            );
+            label.prepaint_at(bounds.origin + point(px(x), px(y)), window, cx);
+            TabCount { tooltip: label, pill: count_bounds(x, y, width, zoom), digits }
+        });
+
         TabsBarPrepaint {
+            counter,
             labels,
             geoms,
             new_btn,
@@ -732,6 +830,20 @@ impl Element for TabsBarElement {
                     paint_theme_icon(window, cx, origin, slot, glyph, windows_theme, plus_icon_px, muted);
                 }
             }
+            if let Some(TabCount { tooltip, pill, digits }) = &mut prepaint.counter {
+                let anchor = pill.to_bounds(origin);
+                let add = &prepaint.new_btn;
+                let bg = count_capsule(pill, add.x + add.w, zoom);
+                paint_rounded(window, bg.to_bounds(origin), bg.h * 0.5, muted.opacity(0.10));
+                let height = px(12.0 * zoom);
+                let baseline = (height + digits.ascent - digits.descent) * 0.5;
+                let ink = count_ink(digits, window).unwrap_or_else(|| {
+                    Bounds::new(point(px(0.), -baseline), size(digits.width(), height))
+                });
+                let at = count_origin(anchor, ink, baseline, |p| window.pixel_snap(p));
+                let _ = digits.paint(at, height, TextAlign::Left, None, window, cx);
+                tooltip.paint(window, cx);
+            }
             // Hit table for input
             let mut hits: Vec<(Slot, TabHit)> = Vec::with_capacity(tabs.len() * 2 + 1);
             for i in hit_order.iter().copied() {
@@ -956,6 +1068,79 @@ impl Element for TabsBarElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_tab_counter_fits_the_right_gutter_or_the_space_above_add() {
+        assert_eq!(count_hint(1), "1 open tab in this window");
+        for n in [9, 10, 100, 1000] {
+            assert_eq!(count_hint(n), format!("{n} open tabs in this window"));
+            for scale in [0.75, 1.0, 1.5, 2.0] {
+                let width = (n.to_string().len() as f32 * 7.0 + 2.0) * scale;
+                for (height, button, glyph) in [(40., 26., 13.), (46., 32., 15.)] {
+                    let (x, y) = count_position(200. * scale, height * scale, 192. * scale, width, scale);
+                    assert!(x >= (192. - button) * scale);
+                    assert!(y + 12. * scale <= (height - glyph) * 0.5 * scale);
+                    let ring = count_bounds(x, y, width, scale);
+                    assert!(ring.y >= 0. && ring.y + ring.h <= (height - glyph) * 0.5 * scale);
+                    assert!(ring.x + ring.w <= 200. * scale);
+                    let (x, y) = count_position(400. * scale, height * scale, 192. * scale, width, scale);
+                    assert!(x > 192. * scale);
+                    let ring = count_bounds(x, y, width, scale);
+                    assert!(ring.x > 192. * scale && ring.x + ring.w <= 400. * scale);
+                    assert_eq!(y, (height - 12.) * 0.5 * scale);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_tab_counter_fill_stays_centered_and_within_the_strip() {
+        for zoom in [0.75, 1.0, 1.25, 1.5, 2.0] {
+            for digits in 1..=3 {
+                let label = (digits as f32 * 7.0 + 2.0) * zoom;
+                let add = 192.0 * zoom;
+                for width in [200.0 * zoom, add + label + 12.0 * zoom, 400.0 * zoom] {
+                    let (x, y) = count_position(width, 40.0 * zoom, add, label, zoom);
+                    let slot = count_bounds(x, y, label, zoom);
+                    let fill = count_capsule(&slot, add, zoom);
+                    assert!((fill.x + fill.w * 0.5 - (x + label * 0.5)).abs() < 0.001);
+                    assert_eq!(fill.y, slot.y);
+                    assert_eq!(fill.h, slot.h);
+                    assert!(fill.x + fill.w <= width);
+                    if fill.y > 0.0 { assert!(fill.x > add); }
+                    if width == 400.0 * zoom { assert!(fill.w >= 20.0 * zoom); }
+                    assert!(fill.w >= fill.h);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_tab_counter_centers_ink_across_zoom_and_dpi() {
+        // Simulate narrow and asymmetric bearings with two- and three-digit runs.
+        for (count, left, right) in [(1, 1.4, 4.1), (18, 1.4, 11.6), (101, 1.4, 16.8)] {
+            for zoom in [0.75, 1., 1.25, 1.5, 2.] {
+                let width = (count.to_string().len() as f32 * 7. + 2.) * zoom;
+                for available in [200., 400.] {
+                    let (x, y) = count_position(available * zoom, 40. * zoom, 192. * zoom, width, zoom);
+                    let ring = count_bounds(x, y, width, zoom).to_bounds(point(px(4.2), px(7.3)));
+                    let ink = Bounds::new(point(px(left * zoom), px(-7.6 * zoom)),
+                        size(px((right - left) * zoom), px(7.8 * zoom)));
+                    let baseline = px(9.8 * zoom);
+                    for dpi in [96., 120., 144., 192.] {
+                        let scale = dpi / 96.;
+                        let snap = |p: Pixels| px((f32::from(p) * scale).round() / scale);
+                        let p = count_origin(ring, ink, baseline, snap);
+                        let target = point((snap(ring.left()) + snap(ring.right())) * 0.5,
+                            (snap(ring.top()) + snap(ring.bottom())) * 0.5);
+                        let dx = f32::from(p.x + ink.center().x - target.x) * scale;
+                        let dy = f32::from(snap(p.y + baseline) + ink.center().y - target.y) * scale;
+                        assert!(dx.abs() < 0.001 && dy.abs() <= 0.501);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn inactive_text_retains_full_coverage_and_an_intermediate_tone() {

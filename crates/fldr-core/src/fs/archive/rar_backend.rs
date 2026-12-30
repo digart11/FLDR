@@ -7,14 +7,14 @@
 //! 3. Bare `unrar` on the system PATH.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::common::{build_synthetic_ancestors, path_to_dir_key, write_to_dest};
+use super::common::{build_synthetic_ancestors, member_path, path_to_dir_key, write_new_member};
 use super::{check_cancel, make_entry, ArchiveCaps, ArchiveProvider, FileVisitor};
 use fldr_model::file_entry::FileEntry;
 
@@ -26,7 +26,8 @@ pub struct RarProvider {
     path: PathBuf,
     /// `inner_dir` (with trailing '/') -> direct children entries
     index: HashMap<String, Vec<FileEntry>>,
-    exact_names: HashMap<String, String>,
+    exact_names: HashMap<PathBuf, (String, u64)>,
+    stamp: (u64, std::time::SystemTime),
     encrypted: bool,
 }
 
@@ -37,10 +38,15 @@ impl RarProvider {
 
     pub(super) fn new_cancellable(path: &Path, cancel: &AtomicBool) -> anyhow::Result<Self> {
         check_cancel(cancel)?;
-        let archive_arg = path_arg(path);
-        let output = run_unrar(&["lt", "-c-", "-p-", "-scf", archive_arg.as_str()], cancel)?;
-        let listing = String::from_utf8_lossy(&output.stdout);
-        let encrypted = password_required(&output.stderr)
+        let archive_arg = path_arg(path)?;
+        let stamp = archive_stamp(path)?;
+        let mut bytes = Vec::new();
+        let (_, stderr) = run_unrar(
+            &["lt", "-c-", "-p-", "-scf", archive_arg.as_str()], cancel, &mut bytes, 64 * 1024 * 1024,
+        )?;
+        anyhow::ensure!(archive_stamp(path)? == stamp, "RAR changed during listing");
+        let listing = std::str::from_utf8(&bytes)?;
+        let encrypted = password_required(&stderr)
             || listing
                 .lines()
                 .any(|line| line.to_ascii_lowercase().contains("encrypted"));
@@ -50,6 +56,7 @@ impl RarProvider {
                 path: path.to_path_buf(),
                 index: HashMap::new(),
                 exact_names: HashMap::new(),
+                stamp,
                 encrypted,
             });
         }
@@ -67,13 +74,17 @@ impl RarProvider {
         let mut exact_names = HashMap::new();
         index.entry(String::new()).or_default();
 
-        for record in technical_entries(&listing) {
+        let mut seen = std::collections::HashSet::new();
+        for record in technical_entries(listing) {
             check_cancel(cancel)?;
             let original_name = record.name;
-            let normalized = original_name.replace('\\', "/");
-            exact_names.insert(normalized.clone(), original_name.to_string());
             let is_dir = record.is_dir;
-            let inner = PathBuf::from(normalized.trim_end_matches('/'));
+            let Some(inner) = unrar_member(original_name, is_dir) else { continue };
+            anyhow::ensure!(seen.insert(inner.to_string_lossy().to_lowercase()), "Ambiguous RAR member");
+            if !is_dir {
+                let Some(size) = record.size else { continue };
+                exact_names.insert(inner.clone(), (original_name.to_owned(), size));
+            }
             let name = inner
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -98,6 +109,7 @@ impl RarProvider {
             path: path.to_path_buf(),
             index,
             exact_names,
+            stamp,
             encrypted,
         })
     }
@@ -109,40 +121,58 @@ impl RarProvider {
         Ok(())
     }
 
-    fn read_entry(&self, inner_path: &Path, cancel: &AtomicBool) -> anyhow::Result<Vec<u8>> {
+    fn read_entry(&self, inner_path: &Path, cancel: &AtomicBool) -> anyhow::Result<Box<dyn Read + Send>> {
         check_cancel(cancel)?;
         self.ensure_unencrypted()?;
-        let name = inner_path.to_string_lossy().replace('\\', "/");
-        let exact_name = match self.exact_names.get(&name) {
-            Some(n) => n,
-            None => anyhow::bail!("entry not found: {name}"),
-        };
-
-        let archive_arg = path_arg(&self.path);
-        let output = run_unrar(
-            &["p", "-inul", "-c-", "-p-", archive_arg.as_str(), exact_name],
-            cancel,
+        let key = inner_path.to_str().and_then(|s| unrar_member(s, false))
+            .ok_or_else(|| anyhow::anyhow!("Invalid RAR path"))?;
+        let (exact, size) = self.exact_names.get(&key)
+            .ok_or_else(|| anyhow::anyhow!("Missing RAR member"))?;
+        anyhow::ensure!(*size <= super::bomb_guard::BombGuard::default().max_total_bytes, "RAR entry too large");
+        anyhow::ensure!(archive_stamp(&self.path)? == self.stamp, "RAR changed since listing");
+        let archive_arg = path_arg(&self.path)?;
+        // Retain the exit-status check before exposing output. Larger entries
+        // spill into an anonymous temporary file instead of filling memory.
+        let mut data = tempfile::spooled_tempfile(8 * 1024 * 1024);
+        let (length, stderr) = run_unrar(
+            &["p", "-inul", "-c-", "-p-", archive_arg.as_str(), exact], cancel, &mut data, *size,
         )?;
-        if password_required(&output.stderr) {
+        if password_required(&stderr) {
             anyhow::bail!("PasswordRequired");
         }
-        Ok(output.stdout)
+        anyhow::ensure!(length == *size && archive_stamp(&self.path)? == self.stamp, "RAR member changed");
+        data.rewind()?;
+        Ok(Box::new(data))
     }
+}
+
+fn archive_stamp(path: &Path) -> std::io::Result<(u64, std::time::SystemTime)> {
+    let metadata = std::fs::metadata(path)?;
+    Ok((metadata.len(), metadata.modified()?))
+}
+
+fn unrar_member(name: &str, directory: bool) -> Option<PathBuf> {
+    // CLI switches, list files and glob selectors must never come from entries.
+    if name.trim_start().starts_with(['-', '@']) || name.contains(['*', '?']) {
+        return None;
+    }
+    member_path(name, directory)
 }
 
 #[derive(Default)]
 struct TechnicalEntry<'a> {
     name: &'a str,
     is_dir: bool,
+    regular: bool,
     size: Option<u64>,
 }
 
 fn technical_entries(listing: &str) -> Vec<TechnicalEntry<'_>> {
     let mut entries = Vec::new();
     let mut current = TechnicalEntry::default();
-    for line in listing.lines().map(str::trim) {
+    for line in listing.lines().map(str::trim_start) {
         if let Some(name) = line.strip_prefix("Name: ") {
-            if !current.name.is_empty() {
+            if current.regular && !current.name.is_empty() {
                 entries.push(current);
             }
             current = TechnicalEntry {
@@ -150,12 +180,13 @@ fn technical_entries(listing: &str) -> Vec<TechnicalEntry<'_>> {
                 ..Default::default()
             };
         } else if let Some(kind) = line.strip_prefix("Type: ") {
-            current.is_dir = kind == "Directory";
+            current.is_dir = kind.trim_end() == "Directory";
+            current.regular = current.is_dir || kind.trim_end() == "File";
         } else if let Some(bytes) = line.strip_prefix("Size: ") {
-            current.size = bytes.parse().ok();
+            current.size = bytes.trim().parse().ok();
         }
     }
-    if !current.name.is_empty() {
+    if current.regular && !current.name.is_empty() {
         entries.push(current);
     }
     entries
@@ -164,6 +195,25 @@ fn technical_entries(listing: &str) -> Vec<TechnicalEntry<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rar_admits_only_regular_members_and_literal_arguments() {
+        let records = technical_entries("Name: a\n Type: Symbolic link\n Name: b\n Type: Hard link\n Name: c\n Name: d\n Type: File\n Size: 1\n");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, "d");
+        for value in ["-xname", "@list", " @file", "all*", "a?", "../a", r"\root", "C:x", "aux.txt"] {
+            assert!(unrar_member(value, false).is_none(), "{value}");
+        }
+        assert_eq!(unrar_member(r"folder\é.txt", false), Some(PathBuf::from("folder/é.txt")));
+    }
+
+    #[test]
+    fn bounded_helper_drain_stops_after_one_excess_byte() {
+        let mut bytes = Vec::new();
+        assert!(bounded_copy(&mut &b"123456"[..], &mut bytes, 3).is_err());
+        assert_eq!(bytes, b"1234");
+        assert_eq!(bounded_copy(&mut &b"123"[..], &mut bytes, 3).unwrap(), 3);
+    }
 
     #[test]
     fn cancellation_precedes_resolving_or_launching_unrar() {
@@ -206,8 +256,7 @@ impl ArchiveProvider for RarProvider {
     }
 
     fn read_bytes(&self, inner_path: &Path) -> anyhow::Result<Box<dyn Read + Send>> {
-        let data = self.read_entry(inner_path, &AtomicBool::new(false))?;
-        Ok(Box::new(Cursor::new(data)))
+        self.read_entry(inner_path, &AtomicBool::new(false))
     }
 
     fn visit_files(
@@ -218,15 +267,16 @@ impl ArchiveProvider for RarProvider {
     ) -> anyhow::Result<()> {
         for path in paths {
             // Verify UnRAR's exit status before exposing any bytes to the writer.
-            let data = self.read_entry(path, cancel)?;
+            let mut data = self.read_entry(path, cancel)?;
             check_cancel(cancel)?;
-            visit(path, &mut Cursor::new(data))?;
+            visit(path, data.as_mut())?;
         }
         check_cancel(cancel)
     }
 
     fn extract_to(&self, inner_path: &Path, dest: &Path) -> anyhow::Result<()> {
-        write_to_dest(dest, &self.read_entry(inner_path, &AtomicBool::new(false))?)
+        let mut reader = self.read_entry(inner_path, &AtomicBool::new(false))?;
+        write_new_member(dest, reader.as_mut(), None)
     }
 
     fn archive_path(&self) -> &Path {
@@ -329,7 +379,9 @@ fn unrar_exe_path() -> anyhow::Result<PathBuf> {
     resolve_unrar_binary()
 }
 
-fn run_unrar(args: &[&str], cancel: &AtomicBool) -> anyhow::Result<Output> {
+fn run_unrar(
+    args: &[&str], cancel: &AtomicBool, sink: &mut (impl Write + Send), limit: u64,
+) -> anyhow::Result<(u64, Vec<u8>)> {
     check_cancel(cancel)?;
     let unrar = resolve_unrar_binary()?;
     let mut cmd = Command::new(&unrar);
@@ -349,53 +401,55 @@ fn run_unrar(args: &[&str], cancel: &AtomicBool) -> anyhow::Result<Output> {
             unrar.display()
         )
     })?;
-    let output = collect_output(child, cancel)?;
-    if output.status.success() || password_required(&output.stderr) {
-        Ok(output)
+    let (status, count, stderr) = collect_output(child, cancel, sink, limit)?;
+    if status.success() || password_required(&stderr) {
+        Ok((count, stderr))
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("unrar failed: {stderr}");
+        anyhow::bail!("unrar failed: {}", String::from_utf8_lossy(&stderr));
     }
 }
 
-/// Drain both pipes concurrently so neither can stall the other. Keep the
-/// process handle here so Cancel targets only this invocation, never other jobs.
-fn collect_output(mut child: Child, cancel: &AtomicBool) -> anyhow::Result<Output> {
+fn bounded_copy(pipe: &mut dyn Read, sink: &mut dyn Write, limit: u64) -> anyhow::Result<u64> {
+    let count = std::io::copy(&mut pipe.take(limit.saturating_add(1)), sink)?;
+    anyhow::ensure!(count <= limit, "UnRAR exceeded its output limit");
+    Ok(count)
+}
+
+/// Drain both pipes concurrently. On cancellation, overflow or disk failure
+/// terminate only this invocation and reap it before returning.
+fn collect_output(
+    mut child: Child, cancel: &AtomicBool, sink: &mut (impl Write + Send), limit: u64,
+) -> anyhow::Result<(ExitStatus, u64, Vec<u8>)> {
     let mut stdout = child.stdout.take().expect("UnRAR stdout must be piped");
     let mut stderr = child.stderr.take().expect("UnRAR stderr must be piped");
     let worker = thread::current();
+    let failed = AtomicBool::new(false);
+    let drain = |pipe: &mut dyn Read, sink: &mut dyn Write, limit| {
+        let result = bounded_copy(pipe, sink, limit);
+        if result.is_err() { failed.store(true, Ordering::Release); }
+        worker.unpark();
+        result
+    };
     thread::scope(|scope| {
-        let drain = |pipe: &mut dyn Read| {
+        let out = scope.spawn(move || drain(&mut stdout, sink, limit));
+        let err = scope.spawn(move || {
             let mut bytes = Vec::new();
-            let result = pipe.read_to_end(&mut bytes);
-            worker.unpark();
-            result.map(|_| bytes)
-        };
-        let out = scope.spawn(move || drain(&mut stdout));
-        let err = scope.spawn(move || drain(&mut stderr));
+            drain(&mut stderr, &mut bytes, 1024 * 1024).map(|_| bytes)
+        });
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if cancel.load(Ordering::Relaxed) {
-                child.kill()?;
+            if cancel.load(Ordering::Relaxed) || failed.load(Ordering::Acquire) {
+                let _ = child.kill();
                 break child.wait()?;
             }
-            // Wake early on pipe closure. There is no extraction deadline.
             thread::park_timeout(Duration::from_millis(25));
         };
         check_cancel(cancel)?;
-        let stdout = out
-            .join()
-            .map_err(|_| anyhow::anyhow!("UnRAR stdout reader failed"))??;
-        let stderr = err
-            .join()
-            .map_err(|_| anyhow::anyhow!("UnRAR stderr reader failed"))??;
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        let count = out.join().map_err(|_| anyhow::anyhow!("UnRAR stdout reader failed"))??;
+        let errors = err.join().map_err(|_| anyhow::anyhow!("UnRAR stderr reader failed"))??;
+        Ok((status, count, errors))
     })
 }
 
@@ -404,6 +458,7 @@ fn password_required(stderr: &[u8]) -> bool {
     stderr.contains("password") || stderr.contains("encrypted")
 }
 
-fn path_arg(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+fn path_arg(path: &Path) -> anyhow::Result<String> {
+    std::path::absolute(path)?.into_os_string().into_string()
+        .map_err(|_| anyhow::anyhow!("Unrepresentable RAR path"))
 }

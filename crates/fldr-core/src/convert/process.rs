@@ -91,7 +91,7 @@ pub(super) fn convert(
         Tool::Opus => opus(command, conversion, plan, output, cancel),
         Tool::Ffmpeg => {
             command
-                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-i"])
                 .arg(source);
             match target {
                 "mp3" => {
