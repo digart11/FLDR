@@ -24,7 +24,7 @@ After a restart FLDR checks for changes in the locations you use. Windows can su
 
 Open the command palette with Ctrl+Shift+P and choose **Split Horizontal**. Navigate each pane to a folder and select **Compare folders**. Matching metadata determines Same by default. Right-click the comparison button to toggle SHA-256 content checks. An unbadged item is unverified.
 
-Use **Calculate Folder Size** (Ctrl+Alt+3) for an on-demand calculation. Settings lets you choose automatic calculations separately for SSDs, hard disks and network locations. The header's immediate file total can differ from recursive folder sizes.
+Use **Calculate Folder Size** (Ctrl+Alt+F3) for an on-demand calculation. Settings lets you choose automatic calculations separately for SSDs, hard disks and network locations. The header's immediate file total can differ from recursive folder sizes.
 
 Details reuses available totals for visible folders. Hover over a size to check freshness and coverage. Restricted folders, recursive links and unavailable cloud content can prevent a complete total. A blank value can mean there is no usable total yet.
 
